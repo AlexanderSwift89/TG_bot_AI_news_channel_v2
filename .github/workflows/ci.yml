@@ -11,7 +11,10 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # ubuntu-latest becomes Ubuntu 26.04 on 2026-10-19
+    # (actions/runner-images#14748). The other jobs in this workflow pin the
+    # same image so the suite does not move on its own.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -46,7 +49,7 @@ jobs:
     # dependency set is a hashed lock file (registry N-28), so a red run means
     # a package to bump -- one commit, `build(deps):`, lock re-exported --
     # not a resolution that drifted on its own.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -64,7 +67,7 @@ jobs:
         run: pip-audit --strict --desc -r requirements.lock
 
   docker-image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write

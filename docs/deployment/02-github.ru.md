@@ -173,7 +173,12 @@ Workflow делает checkout указанного SHA, поэтому frontend
 - Ошибка на *Validate deployment configuration* — пустая или не-HTTPS переменная
   из шага 3.
 - Ошибка `Permission denied (publickey)` на *Prepare backend release files* —
-  неверный `YC_SSH_PRIVATE_KEY` или ключ не добавлен на ВМ.
+  неверный `YC_SSH_PRIVATE_KEY` или ключ не добавлен на ВМ. Строка
+  `error in libcrypto` перед ней значит, что OpenSSH ключ из секрета не
+  прочитал: вставьте его заново, целиком, со строками `BEGIN` и `END`.
+  Перевод строки в конце и символы CR workflow поправляет сам
+  (`scripts/normalize_ssh_material.py`); если падает уже шаг
+  *Configure SSH trust*, секрет обрезан и поправить нечего.
 - Ошибка `Host key verification failed` — устаревший `*_SSH_KNOWN_HOSTS`
   (host key меняется при пересоздании ВМ).
 - Ошибка `denied` при pull образа — не выдан Actions-доступ к пакету (шаг 5).

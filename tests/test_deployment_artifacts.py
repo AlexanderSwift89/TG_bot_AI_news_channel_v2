@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -995,3 +996,81 @@ def test_production_documents_run_the_operator_cli_with_the_production_compose_f
         assert PRODUCTION_OPERATOR_COMMAND in text, name
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert PRODUCTION_OPERATOR_COMMAND in readme
+
+
+def test_the_deploy_runner_stays_on_ubuntu_24_04_and_repairs_the_ssh_key() -> None:
+    """ubuntu-latest moves to Ubuntu 26.04 on 2026-10-19. The deploy of
+    2026-10-16 failed before that, on the key: GitHub stores a secret without
+    its final newline, OpenSSH said ``error in libcrypto``, and the smoke test
+    then parsed the empty body of a refused connection as JSON."""
+
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "runs-on: ubuntu-latest" not in deploy
+    assert "runs-on: ubuntu-latest" not in ci
+    assert deploy.count("runs-on: ubuntu-24.04") == 1
+    assert ci.count("runs-on: ubuntu-24.04") == 3
+    assert "scripts/normalize_ssh_material.py" in deploy
+    assert "printf '%s' \"$YC_SSH_PRIVATE_KEY\"" not in deploy
+    assert "steps.backend.outcome != 'skipped'" in deploy
+
+    smoke = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+    assert '"$API_BASE_URL/healthz" | python' not in smoke
+    assert "--retry-connrefused" in smoke
+    assert "did not answer" in smoke
+
+
+def test_ssh_material_repairs_the_forms_a_github_secret_stores(tmp_path: Path) -> None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from normalize_ssh_material import normalize_ssh_material
+
+    pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nABC\n-----END OPENSSH PRIVATE KEY-----\n"
+    assert normalize_ssh_material(pem[:-1]) == pem
+    assert normalize_ssh_material(pem.replace("\n", "\r\n")) == pem
+    assert normalize_ssh_material(pem.strip("\n").replace("\n", "\\n")) == pem
+
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not available")
+    key_file = tmp_path / "id_ed25519"
+    subprocess.run(
+        [ssh_keygen, "-t", "ed25519", "-N", "", "-q", "-f", str(key_file)],
+        check=True,
+    )
+    original = key_file.read_bytes()
+    stored = original.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
+    env = os.environ.copy()
+    env["YC_SSH_PRIVATE_KEY"] = stored.decode("ascii")
+    env["YC_SSH_KNOWN_HOSTS"] = "vm.example ssh-ed25519 AAAAtest\r\n"
+    env["REG_RU_SSH_KNOWN_HOSTS"] = "sftp.example ssh-ed25519 BBBBtest"
+    out_key = tmp_path / "yc_deploy"
+    out_hosts = tmp_path / "known_hosts"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "normalize_ssh_material.py"),
+            "--private-key",
+            str(out_key),
+            "--known-hosts",
+            str(out_hosts),
+        ],
+        check=False,
+        capture_output=True,
+        env=env,
+    )
+    assert out_key.read_bytes() == original
+    hosts = out_hosts.read_bytes()
+    assert b"\r" not in hosts
+    assert hosts == b"vm.example ssh-ed25519 AAAAtest\nsftp.example ssh-ed25519 BBBBtest\n"
+    # OpenSSH on Windows rejects the POSIX 0600 this writer sets, before it
+    # reads the key. The runner is Linux, where that mode is what ssh-keygen
+    # requires; there the load has to succeed.
+    if result.returncode != 0 and os.name == "nt" and b"bad permissions" in result.stderr:
+        return
+    assert result.returncode == 0, result.stderr
+    loaded = subprocess.run(
+        [ssh_keygen, "-y", "-f", str(out_key)],
+        check=True,
+        capture_output=True,
+    )
+    assert loaded.stdout.startswith(b"ssh-ed25519 ")
