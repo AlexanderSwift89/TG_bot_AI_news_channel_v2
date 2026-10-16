@@ -106,9 +106,11 @@ def test_another_owners_rows_are_404_from_every_door(world: SimpleNamespace) -> 
         assert _code(response) == (404, "not_found"), response.request.url
     # An exclusion of the niche is cancelled from any topic of the owner (FB-04), and only of theirs.
     assert one.delete(f"{BASE}/credit/excluded/{niche_exclusion}").status_code == 200
-    # Nothing of the first owner changed through the second.
+    # Nothing of the first owner changed through the second. A section the owner
+    # added starts at its feed guess (`probing`, G-S2 P-7); a rejection would
+    # have moved it.
     rows = {row.id: row.state for row in world.service.source_catalog.rows(world.one_id, (SLUG,))}
-    assert rows[source] == "candidate"
+    assert rows[source] == "probing"
     # `?owner=all` names nobody: an action is one owner's.
     assert _code(world.admin.post(f"{BASE}/{SLUG}/sources?owner=all", json={"address": "y.example.test"})) == (422, "owner_required")
 
