@@ -870,20 +870,22 @@ S2_ROWS: dict[str, str] = {
 
 
 def test_schema_s2_is_counted_among_the_changing_in_the_release_that_brings_it() -> None:
-    """Plan §4, as for S1: what writes these tables arrives with them, and
-    `None -> N` among the preserved is a loss. The schema commit of the next
-    wave (S3a, step 3.8a) moves `owner_sources` to the counters the service
-    lowers itself, the two journals' counts likewise with their growth by
-    `sqlite_sequence`; the day counters stay changing for good."""
+    """Plan §4. Schema S3a (step DS-3.8a) moved `owner_sources` and the two
+    journals to the preserved counters the service may lower, and kept the day
+    counters changing. The shadow ratings arrive in this release, so they are
+    changing until the next schema commit."""
 
     changing = {name for name, _ in db_counters.CHANGING}
     preserved = {name for name, _ in db_counters.PRESERVED}
-    assert set(S2_ROWS) <= changing
-    assert set(S2_ROWS).isdisjoint(preserved)
-    assert set(S2_ROWS).isdisjoint(db_counters.LOWERED_BY_USE)
+    assert "discovery_quota_days" in changing
+    assert "discovery_shadow_ratings" in changing
+    moved = {"owner_sources", "discovery_runs", "discovery_operations"}
+    assert moved <= preserved
+    assert moved <= db_counters.LOWERED_BY_USE
+    assert moved.isdisjoint(changing)
 
 
-@pytest.mark.parametrize("table", sorted(S2_ROWS))
+@pytest.mark.parametrize("table", ["discovery_quota_days"])
 def test_a_schema_s2_table_changes_as_expected_and_never_as_a_loss(tmp_path: Path, capsys, table: str) -> None:
     """A case per table. Absent before the release, empty after its first
     start; a row written before the act and the same row dropped again -- a

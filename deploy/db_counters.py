@@ -151,6 +151,25 @@ PRESERVED: tuple[tuple[str, str], ...] = (
         "discovery_queries_sequence",
         "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'discovery_queries'",
     ),
+    # Schema S2's catalogue and journals, preserved from schema S3a (step
+    # DS-3.8a), as that release promised. An owner removes a source; the
+    # retention drops a run and an operation after 90 days -- the counts are
+    # in LOWERED_BY_USE. The sequences are not: nothing lowers the highest id.
+    ("owner_sources", "SELECT COUNT(*) FROM owner_sources"),
+    (
+        "owner_sources_sequence",
+        "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'owner_sources'",
+    ),
+    ("discovery_runs", "SELECT COUNT(*) FROM discovery_runs"),
+    (
+        "discovery_runs_sequence",
+        "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'discovery_runs'",
+    ),
+    ("discovery_operations", "SELECT COUNT(*) FROM discovery_operations"),
+    (
+        "discovery_operations_sequence",
+        "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'discovery_operations'",
+    ),
     ("latest_post_date", "SELECT MAX(post_date) FROM published_posts"),
     ("latest_publication_at", "SELECT MAX(created_at) FROM published_posts"),
 )
@@ -195,6 +214,10 @@ LOWERED_BY_USE: frozenset[str] = frozenset(
         "policy_sync_runs",
         "policy_decisions",
         "discovery_queries",
+        # an owner removes a source; a run and an operation leave after 90 days
+        "owner_sources",
+        "discovery_runs",
+        "discovery_operations",
     }
 )
 
@@ -236,10 +259,13 @@ CHANGING: tuple[tuple[str, str], ...] = (
     # (an owner removes their sources), the two journals' COUNT likewise with
     # their growth read from `sqlite_sequence`, as S1's journals above; the day
     # counters stay here for good: a new day is a new row, and old ones go.
-    ("owner_sources", "SELECT COUNT(*) FROM owner_sources"),
-    ("discovery_runs", "SELECT COUNT(*) FROM discovery_runs"),
-    ("discovery_operations", "SELECT COUNT(*) FROM discovery_operations"),
+    # `owner_sources`, `discovery_runs` and `discovery_operations` moved to
+    # PRESERVED in schema S3a (step DS-3.8a).
     ("discovery_quota_days", "SELECT COUNT(*) FROM discovery_quota_days"),
+    # Schema S3a (step DS-3.8a): the shadow ratings arrive with what will
+    # write them, so `None -> N` in PRESERVED would be a loss. The next schema
+    # commit preserves the count.
+    ("discovery_shadow_ratings", "SELECT COUNT(*) FROM discovery_shadow_ratings"),
 )
 
 LOSS_LABELS: frozenset[str] = frozenset({"shrank", "changed"})

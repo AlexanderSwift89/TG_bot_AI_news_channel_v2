@@ -1128,6 +1128,26 @@ class Database:
               updated_at TEXT NOT NULL,
               PRIMARY KEY(account_id, local_day, mode, kind, topic_slug)
             );
+
+            -- The shadow's blind comparison (step DS-3.8a, plan §4). One row
+            -- is one source on one of the two lists. `excerpt` is at most 300
+            -- characters (I-D7). `rating` stays null until the owner marks the
+            -- pair; `list_side` is v1 or v2, shown only after the mark.
+            -- The release that creates the table counts it in CHANGING.
+            CREATE TABLE IF NOT EXISTS discovery_shadow_ratings (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT NOT NULL,
+              run_id TEXT NOT NULL,
+              post_date TEXT NOT NULL,
+              topic_slug TEXT NOT NULL,
+              list_side TEXT NOT NULL,
+              position INTEGER NOT NULL,
+              source_url TEXT NOT NULL,
+              source_host TEXT NOT NULL,
+              excerpt TEXT NOT NULL CHECK (length(excerpt) <= 300),
+              rating TEXT CHECK (rating IS NULL OR rating IN ('better', 'same', 'worse')),
+              created_at TEXT NOT NULL
+            );
             """
         )
         # `body_en` is nullable on purpose: legacy rows created before the
