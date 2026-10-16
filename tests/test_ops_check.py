@@ -665,3 +665,28 @@ def test_a_missing_database_is_a_usage_error(tmp_path: Path, capsys) -> None:
     empty.write_bytes(b"")
     assert ops_check.main(["--database", str(empty), "--api-url", "http://127.0.0.1:9"]) == 2
     assert "empty" in capsys.readouterr().err
+
+
+def test_an_old_operation_a_wrong_payer_and_a_dear_run_need_attention(tmp_path: Path) -> None:
+    path = tmp_path / "service.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE discovery_operations (state TEXT, created_at TEXT);
+        CREATE TABLE discovery_runs (run_id TEXT, payer_account_id TEXT, cost_rub_micros INTEGER);
+        CREATE TABLE generation_usage (
+          owner_kind TEXT, owner_id TEXT, account_id TEXT, currency TEXT, cost_micros INTEGER, local_day TEXT
+        );
+        INSERT INTO discovery_operations VALUES ('submitted', '2020-01-01T00:00:00');
+        INSERT INTO discovery_runs VALUES ('run-1', 'payer', 20000000);
+        INSERT INTO generation_usage VALUES ('discovery_run', 'run-1', 'other', 'RUB', 1000, '2026-10-16');
+        INSERT INTO generation_usage VALUES ('post', 'draft-1', 'owner', 'RUB', 30000000, '2026-10-16');
+        """
+    )
+    findings = ops_check.check_discovery(conn, datetime(2026, 10, 16, tzinfo=timezone.utc), path)
+    lines = [item.line() for item in findings]
+    assert any("open for more than an hour" in line for line in lines)
+    assert any("someone other than the run's payer" in line for line in lines)
+    assert any("over 10 RUB" in line for line in lines)
+    assert any("over 25 RUB" in line for line in lines)
+    conn.close()

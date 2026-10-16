@@ -407,6 +407,26 @@ def test_the_connection_and_the_lookup_get_what_is_left(net: Net) -> None:
     assert len(net.connected) == 1
 
 
+def test_a_lookup_that_does_not_return_is_cut_by_the_fetcher_not_by_the_resolver(net: Net) -> None:
+    """G-S2 N-9: the wait is the fetcher's. The container's resolver is not involved."""
+
+    release = threading.Event()
+
+    def stuck(host: str, port: int) -> list[str]:
+        release.wait(5)
+        return [PUBLIC_V4]
+
+    fetcher = fake.fetcher(net, limits=FetchLimits(deadline=0.2))
+    fetcher.resolver = stuck
+    started = time.monotonic()
+    try:
+        assert _refused(fetcher).reason == "timeout"
+        assert time.monotonic() - started < 1.0
+        assert net.connected == []
+    finally:
+        release.set()
+
+
 def test_a_real_socket_that_trickles_its_headers_is_cut_at_the_deadline() -> None:
     """The same over loopback: a byte every 30 ms, a deadline of half a second."""
 

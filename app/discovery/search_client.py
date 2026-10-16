@@ -2298,6 +2298,11 @@ class SearchClient:
             canary = {"checked": self._canary["checked"], "tripped": self._canary["tripped"], "last": self._canary_last}
         return {
             "breakers": {name: breaker.state() for name, breaker in self.breakers.items()},
+            "open_s": {
+                name: round(opened, 1)
+                for name, breaker in self.breakers.items()
+                if (opened := breaker.opened_for()) is not None
+            },
             "hour": {name: budget.used() for name, budget in self.hourly.items()},
             "canary": canary,
         }

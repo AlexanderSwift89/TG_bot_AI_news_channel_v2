@@ -168,6 +168,18 @@ MIB = 1024 * 1024
 # higher: `FetchLimits` refuses it. They are not settings of `.env` or of the
 # console: a gate of safety is not a knob (`04-retrieval.md`, «Параметры»).
 DEADLINE_SECONDS = 10.0
+# A name lookup has no timeout a caller can set: `getaddrinfo` waits for the
+# resolver, and glibc's default -- five seconds, two tries -- lets one lookup
+# outlast the ten-second deadline the fetcher checks only when the lookup
+# returns (G-S2 N-9). The wait is this module's, and only this module's: two
+# seconds, or what is left of the deadline, whichever is less. The container's
+# resolver is not touched, so MAX and the feeds of v1 keep their own.
+DNS_LOOKUP_SECONDS = 2.0
+# A lookup that outlives the wait cannot be cancelled; it still holds a slot
+# until the resolver returns. Past this many, another name is a timeout
+# rather than one more thread.
+DNS_LOOKUP_IN_FLIGHT = 8
+_DNS_SLOTS = threading.BoundedSemaphore(DNS_LOOKUP_IN_FLIGHT)
 MAX_REDIRECTS = 5
 PAGE_BYTES = 2 * MIB
 FEED_BYTES = 10 * MIB
@@ -542,9 +554,10 @@ def resolve_host(host: str, port: int) -> list[IPAddress]:
     """The addresses of `host` from the system's resolver, each once, in its order.
 
     `AI_ADDRCONFIG`: only the families this machine has an address of, so an
-    IPv4-only VM is not handed an IPv6 address first. The lookup has the
-    resolver's own timeout (`resolv.conf`), which a thread-less module cannot
-    cut short; the fetcher checks its deadline the moment it returns.
+    IPv4-only VM is not handed an IPv6 address first. The lookup itself has
+    the resolver's timeout; the fetcher stops waiting after `DNS_LOOKUP_SECONDS`
+    or what is left of its deadline (G-S2 N-9). The container's `resolv.conf`
+    is not changed.
     """
 
     found: list[IPAddress] = []
@@ -1354,14 +1367,57 @@ class Fetcher:
             name = _ascii_name(host)
         return _Target(url=text, scheme=scheme, host=name, port=port, path=_request_target(parts.path, parts.query))
 
+    def _names(self, host: str, port: int, budget: float) -> list[IPAddress | str]:
+        """The resolver's answer, or a timeout once `budget` of wall time is gone.
+
+        `getaddrinfo` cannot be cancelled. The thread that outlives `budget`
+        keeps its slot of `_DNS_SLOTS` until the resolver returns, and then
+        lets it go; the fetch has already stopped.
+        """
+
+        if budget <= 0:
+            raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
+        box: dict[str, object] = {}
+
+        def run() -> None:
+            try:
+                box["found"] = list(self.resolver(host, port))
+            except Exception as exc:  # noqa: BLE001 - re-raised on the caller's thread
+                box["error"] = exc
+
+        if not _DNS_SLOTS.acquire(timeout=budget):
+            raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
+        worker = threading.Thread(target=run, name="discovery-dns", daemon=True)
+        worker.start()
+        worker.join(budget)
+        if worker.is_alive():
+            threading.Thread(
+                target=lambda: (worker.join(), _DNS_SLOTS.release()),
+                name="discovery-dns-release",
+                daemon=True,
+            ).start()
+            raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
+        _DNS_SLOTS.release()
+        error = box.get("error")
+        if isinstance(error, Exception):
+            raise error
+        found = box.get("found")
+        return list(found) if isinstance(found, list) else []
+
     def _resolve(self, target: _Target, deadline: float, trace: _Trace) -> list[IPAddress]:
         """Item 3: every address of the name is global -- one lookup, and its answer is the one used."""
 
+        remaining = deadline - self.clock()
+        if remaining <= 0:
+            raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
         try:
             found = [
                 address if not isinstance(address, str) else ipaddress.ip_address(address)
-                for address in self.resolver(target.host, target.port)
+                for address in self._names(target.host, target.port, min(remaining, DNS_LOOKUP_SECONDS))
             ]
+        except FetchError as error:
+            trace.blocked(error.gate or GATE_NETWORK, error.reason)
+            raise
         except (OSError, UnicodeError, ValueError):
             trace.blocked(GATE_ADDRESS, REASON_DNS)
             raise FetchError(REASON_DNS, gate=GATE_ADDRESS) from None

@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 
 from app.api.deps import get_scheduler_marks, get_service, get_settings, get_static_dir, get_web_ui_path
 from app.config import Settings
+from app.discovery.extract import THREADS
 from app.service import AINewsService
 
 router = APIRouter()
@@ -188,4 +189,8 @@ def readiness(
     # never waits for a writer that holds `db.lock` (I-D12).
     service.db.conn.execute("SELECT 1").fetchone()
     registers = service.register_freshness.report(sync_enabled=service.settings.policy_sync_enabled)
-    return {"status": "ok", "jobs": jobs, "registers": registers}
+    # Aggregates and codes of v2, from memory (I-D12, step DS-3.9): breaker
+    # states, the hour's requests, the canary, the abandoned extraction
+    # threads. No brief, query or address.
+    discovery = {"search": service.search_client.report(), "extraction": THREADS.stats()}
+    return {"status": "ok", "jobs": jobs, "registers": registers, "discovery": discovery}
