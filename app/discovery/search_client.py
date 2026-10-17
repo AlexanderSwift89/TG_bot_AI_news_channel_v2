@@ -1022,6 +1022,10 @@ class CircuitBreaker:
         self._outcomes: deque[tuple[float, bool]] = deque()
         self._consecutive = 0
         self._opened_at: float | None = None
+        # When it left `closed`, kept through every failed probe that opens it
+        # again: `_opened_at` is the last opening, the term of `open`, and a
+        # breaker that keeps failing restarts it every quarter of an hour.
+        self._tripped_at: float | None = None
         self._probing = False
 
     def _state(self, now: float) -> str:
@@ -1034,10 +1038,17 @@ class CircuitBreaker:
             return self._state(self._monotonic())
 
     def opened_for(self) -> float | None:
-        """Seconds since the breaker opened, while it is not closed."""
+        """Seconds since the breaker left `closed`, while it has not closed again; `None` while closed.
+
+        What `/readyz` shows and `deploy/ops_check.py` holds against its 30
+        minutes (step DS-3.9): a breaker whose probes keep failing has not let
+        the day's searches through for all that time, though each failed probe
+        opened it anew -- counted from its last opening, it never looked older
+        than a quarter of an hour.
+        """
 
         with self._lock:
-            return None if self._opened_at is None else self._monotonic() - self._opened_at
+            return None if self._tripped_at is None else self._monotonic() - self._tripped_at
 
     def allow(self) -> bool:
         with self._lock:
@@ -1064,6 +1075,7 @@ class CircuitBreaker:
                 if self._opened_at is not None:
                     # The probe of a half-open breaker passed: closed, and a new count.
                     self._opened_at = None
+                    self._tripped_at = None
                     self._outcomes.clear()
             else:
                 self._consecutive += 1
@@ -1080,6 +1092,8 @@ class CircuitBreaker:
             ):
                 # A failed probe opens it again for the whole term.
                 self._opened_at = now
+                if self._tripped_at is None:
+                    self._tripped_at = now
 
 
 # --- the client -------------------------------------------------------------------------------

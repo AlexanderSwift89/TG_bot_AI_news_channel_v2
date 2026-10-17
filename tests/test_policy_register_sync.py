@@ -309,7 +309,7 @@ def test_readiness_shows_the_registers_as_codes(service: AINewsService) -> None:
     for fragment in ("Вымышленный", "union.example", "source.example"):
         assert fragment not in response.text
     discovery = response.json()["discovery"]
-    assert set(discovery) == {"search", "extraction"}
+    assert set(discovery) == {"search", "extraction", "runs"}
     assert set(discovery["search"]) >= {"breakers", "hour", "canary", "open_s"}
     assert discovery["extraction"]["abandoned_running"] == 0
     assert isinstance(discovery["extraction"]["abandoned_total"], int)

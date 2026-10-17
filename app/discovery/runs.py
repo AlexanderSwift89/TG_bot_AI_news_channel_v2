@@ -17,7 +17,9 @@ during the day is a run of its own; «Искать заново» (step 3.7) is 
 attempt. No runs on Saturday and Sunday (`day_decision`).
 
 **The day of a run** (R-D40, U-1, `99` C4), by the owner's draft window
-`G = draft_generation_time(publish_time, DRAFT_LEAD_TIME_HOURS)`, local time:
+`G = draft_generation_time(publish_time, DRAFT_LEAD_TIME_HOURS)`, local time,
+at the moments of the platform's schedule (`app/discovery/schedule.py`, step
+DS-3.9) -- by default:
 
 - the claim from 00:05: the feeds of the catalogue are read all day (plan
   §2.1), and the run is where what they give is kept -- a feed keeps its
@@ -177,6 +179,7 @@ from app.discovery.planner import (
 )
 from app.discovery.policy.index import PolicyIndex, host_key, load_index
 from app.discovery.policy.source_level import admit_url
+from app.discovery.schedule import DEFAULT_SCHEDULE, DaySchedule, load_schedule
 from app.discovery.search_client import (
     CODE_BILLING_REFUSED,
     CODE_BREAKER_OPEN,
@@ -254,10 +257,8 @@ def _again(submission: Any) -> bool:
         return submission.code in _AGAIN_CODES
     return submission.outcome == FAILED and submission.code in {f"http_{status}" for status in _AGAIN_STATUSES}
 
-# The day (R-D40, U-1, `99` C4).
-SUBMIT_LEAD = timedelta(minutes=60)
-CUTOFF_LEAD = timedelta(minutes=10)
-SITE_LEAD = timedelta(hours=3)
+# The day (R-D40, U-1, `99` C4): `S`, the cutoff and `site:` are the
+# platform's schedule (`app/discovery/schedule.py`), read at the claim.
 EARLIEST = day_time(0, 5)
 MIN_SEARCH_WINDOW = timedelta(minutes=30)
 # The lease of a run, renewed by every step; a claim the money refused is
@@ -320,7 +321,9 @@ class DayMoments:
     generate_at: datetime
 
 
-def day_moments(post_date: date, generation_time: day_time, timezone: str) -> DayMoments | None:
+def day_moments(
+    post_date: date, generation_time: day_time, timezone: str, schedule: DaySchedule = DEFAULT_SCHEDULE
+) -> DayMoments | None:
     """The day of a run by its draft window `G` (local), or `None` when its cutoff falls at 00:05 or before."""
 
     zone = ZoneInfo(timezone)
@@ -330,11 +333,11 @@ def day_moments(post_date: date, generation_time: day_time, timezone: str) -> Da
 
     generate = datetime.combine(post_date, generation_time, tzinfo=zone)
     earliest = datetime.combine(post_date, EARLIEST, tzinfo=zone)
-    submit = max(generate - SUBMIT_LEAD, earliest)
-    cutoff = generate - CUTOFF_LEAD
+    submit = max(generate - schedule.submit_lead, earliest)
+    cutoff = generate - schedule.cutoff_lead
     if cutoff <= earliest:
         return None
-    site = min(max(generate - SITE_LEAD, earliest), submit)
+    site = min(max(generate - schedule.site_lead, earliest), submit)
     return DayMoments(post_date, utc(earliest), utc(site), utc(submit), utc(cutoff), utc(generate))
 
 
@@ -699,7 +702,7 @@ class DayRuns:
             return None
         editorial = self.service.editorial_for(owner)
         generation = draft_generation_time(editorial.publish_time, settings.draft_lead_time_hours)
-        return day_moments(local.date(), generation, settings.timezone)
+        return day_moments(local.date(), generation, settings.timezone, load_schedule(self.db))
 
     # --- the checks before a step (I-D4, I-D11) -----------------------------------------------
 

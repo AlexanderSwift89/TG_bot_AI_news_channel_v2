@@ -686,6 +686,13 @@ class Settings(BaseSettings):
                         "max_api_base_url must be an https origin: the bot token "
                         "is sent to it"
                     )
+            # The key of `signal-desk-discovery` travels to these in a header,
+            # so a plaintext address would put it on the wire in clear. Checked
+            # whatever the switches of Discovery v2 say: the polls of what was
+            # paid for go out with them off (plan §2.4).
+            for name in ("discovery_search_url", "discovery_operation_url", "discovery_alice_url"):
+                if not str(getattr(self, name)).startswith("https://"):
+                    raise ValueError(f"{name} must use https in production: the discovery key is sent to it")
         return self
 
     def tls_notice(self) -> str | None:
@@ -755,6 +762,29 @@ class Settings(BaseSettings):
                 "public_site_base_url to the reader domain, or public_api_base_url "
                 "to the API domain, so publications can carry a resolvable link"
             )
+        if self.app_env == "production" and self.discovery_enabled:
+            # Discovery v2 switched on (deployment guide §13) without what it
+            # works with. Nothing here is unsafe -- v2 refuses every step it
+            # cannot pay for or may not take -- but a release that switches it
+            # on so does none of what it was switched on for, and says so only
+            # in the log of each step.
+            if not (self.discovery_yandex_api_key and self.discovery_yandex_folder_id):
+                problems.append(
+                    "discovery_enabled is true but discovery_yandex_api_key and discovery_yandex_folder_id "
+                    "are not both set: no search, no embedding and no second vote of the topic policy can go out"
+                )
+            if not self.policy_sync_enabled:
+                # I-D11: a mandatory register never synchronised is stale, and
+                # a stale register stops every search, fetch and feed poll of v2.
+                problems.append(
+                    "discovery_enabled is true but policy_sync_enabled is false: the policy registers are "
+                    "never synchronised, so v2 neither searches nor fetches anything (I-D11)"
+                )
+            if self.discovery_sqlite_path == ":memory:":
+                problems.append(
+                    "discovery_enabled is true with discovery_sqlite_path ':memory:': every restart loses the "
+                    "day's pools and texts; put the search file on the data volume"
+                )
         return problems
 
 

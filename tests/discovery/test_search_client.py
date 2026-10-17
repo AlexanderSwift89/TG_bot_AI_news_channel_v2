@@ -1073,6 +1073,30 @@ def test_half_the_requests_of_ten_minutes_failed_opens_the_breaker() -> None:
     assert breaker.state() == "open"
 
 
+def test_a_breaker_whose_probes_keep_failing_counts_from_when_it_left_closed() -> None:
+    """Step DS-3.9: `/readyz` shows, and `ops_check` holds against 30 minutes, how long
+    the breaker has not been closed. A failed probe opens it again for a quarter of
+    an hour, and counted from that last opening it never looked older than one."""
+
+    clock = Clock(NIGHT)
+    breaker = sc.CircuitBreaker(monotonic=clock.monotonic)
+    assert breaker.opened_for() is None
+    for _ in range(sc.BREAKER_CONSECUTIVE):
+        breaker.record(False)
+    assert breaker.state() == "open"
+    for _ in range(3):
+        clock.advance(sc.BREAKER_OPEN_SECONDS)
+        assert breaker.allow() is True
+        breaker.record(False)
+        assert breaker.state() == "open"
+    assert breaker.opened_for() == 3 * sc.BREAKER_OPEN_SECONDS
+    clock.advance(sc.BREAKER_OPEN_SECONDS)
+    assert breaker.allow() is True
+    breaker.record(True)
+    assert breaker.state() == "closed"
+    assert breaker.opened_for() is None
+
+
 def test_a_poll_does_not_trip_the_breaker(world: World) -> None:
     world.api.answer("async", submitted())
     world.api.answer("operation", URLError("reset"))

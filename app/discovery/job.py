@@ -50,15 +50,17 @@ shows (`PeriodicJob`); no text of an exception -- an address, a query, a brief
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from app.discovery import registries, retention
 from app.discovery.policy import registers as register_store
 from app.discovery.publishers import site_matcher
+from app.discovery.runs import ACTIVE_STATES, FINAL_STATES
 from app.email_sender import EmailDeliveryError, EmailSender, resolve_email_sender
 from app.security_audit import EVENT_EMAIL_SEND_FAILED, OUTCOME_FAILURE, record_event
 from app.time_utils import utc_now_naive
@@ -90,6 +92,15 @@ CODE_APPLY = "apply_failed"
 # the turn's budget with pages left before its cutoff -- the next turn is
 # wanted at once (`app/runtime_scheduler.py`, G-S2 F-5).
 REPORT_AGAIN = "again"
+
+# The runs' marks `/readyz` shows (I-D12, step DS-3.9): how many runs are
+# active and how many ended `ready`, `partial` or `failed` in the last day.
+# Counted from the main database by this thread, after a turn's steps, at most
+# once a minute and only when `db.lock` is free at once: a writer holding it
+# for minutes (a cover being drawn) leaves the last count in place, and no
+# turn -- no cutoff -- waits for a count. The probe reads them from memory.
+RUN_MARKS_SECONDS = 60.0
+RUN_MARKS_WINDOW = timedelta(hours=24)
 
 
 def turn_wants_another(report: object) -> bool:
@@ -148,6 +159,57 @@ class DiscoveryJob:
         self._sites_to_drop: set[str] = set()
         # The retention's next pass, on the monotonic clock: the first turn's.
         self._retention_due = 0.0
+        # The runs' marks of `/readyz` (`run_marks`): written by this thread,
+        # read by the probe's. `None` until the first count.
+        self._marks_lock = threading.Lock()
+        self._run_marks: dict[str, object] = {"active": None, "day": None, "counted_at": None}
+        self._marks_due = 0.0
+
+    def run_marks(self) -> dict[str, object]:
+        """The runs' aggregates as last counted (I-D12): numbers by state and a time, no run of anybody's."""
+
+        with self._marks_lock:
+            day = self._run_marks["day"]
+            return {**self._run_marks, "day": dict(day) if isinstance(day, dict) else day}
+
+    def count_runs(self) -> bool:
+        """Count the runs for `/readyz`, at most once a minute, never waiting for `db.lock`. Whether it counted.
+
+        Codes and numbers only: the active runs, and the runs that ended in the
+        last day by state. A count `db.lock` did not let through at once is the
+        next turn's; the last one stays meanwhile, with its time.
+        """
+
+        moment = self.monotonic()
+        if moment < self._marks_due:
+            return False
+        db = self.service.db
+        if not db.lock.acquire(blocking=False):
+            return False
+        try:
+            self._marks_due = moment + RUN_MARKS_SECONDS
+            now = self.clock()
+            since = (now - RUN_MARKS_WINDOW).isoformat()
+            rows = db.conn.execute(
+                "SELECT state, COUNT(*) AS n FROM discovery_runs "
+                f"WHERE state IN ({', '.join('?' for _ in ACTIVE_STATES)}) "
+                f"OR (state IN ({', '.join('?' for _ in FINAL_STATES)}) AND finished_at >= ?) GROUP BY state",
+                (*ACTIVE_STATES, *FINAL_STATES, since),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            logger.warning("discovery: the runs were not counted for /readyz (%s)", type(exc).__name__)
+            return False
+        finally:
+            db.lock.release()
+        counts = {str(row["state"]): int(row["n"]) for row in rows}
+        marks = {
+            "active": sum(counts.get(state, 0) for state in ACTIVE_STATES),
+            "day": {state: counts.get(state, 0) for state in FINAL_STATES},
+            "counted_at": now.isoformat(timespec="seconds"),
+        }
+        with self._marks_lock:
+            self._run_marks = marks
+        return True
 
     def request_sync(self, register: str) -> None:
         """Read `register` at the next turn whatever its schedule says: the administrator accepted its shrink."""
@@ -227,6 +289,9 @@ class DiscoveryJob:
                 self._defects.append(name)
             else:
                 self._failing.pop(name, None)
+        # After the steps, whatever they did: the marks of `/readyz` wait for
+        # the turn's work, never the other way round.
+        self.count_runs()
         if self._defects:
             raise DiscoveryTurnError("steps failed: " + ", ".join(dict.fromkeys(self._defects)))
         # Pages of a run wait before its cutoff and the fetches stopped on the

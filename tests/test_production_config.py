@@ -103,6 +103,64 @@ def test_the_scheduler_being_off_outside_production_is_not_even_reported() -> No
     assert Settings(sqlite_path=":memory:", scheduler_enabled=False).production_warnings() == []
 
 
+# --- Discovery v2 switched on: what it works with (step DS-3.9) ---
+
+DISCOVERY_ON = dict(
+    discovery_enabled=True,
+    discovery_yandex_api_key="test-yandex-key-0000",
+    discovery_yandex_folder_id="b1gtestfolder000",
+    policy_sync_enabled=True,
+    discovery_sqlite_path="/app/data/discovery.sqlite3",
+)
+
+
+def test_discovery_switched_on_with_what_it_works_with_is_accepted() -> None:
+    assert production_settings(**DISCOVERY_ON).production_warnings() == []
+
+
+def test_discovery_switched_off_asks_for_nothing() -> None:
+    """The defaults of the release: v2 off, its key empty, the registers not synchronised."""
+
+    assert production_settings(discovery_enabled=False, policy_sync_enabled=False).production_warnings() == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"discovery_yandex_api_key": ""}, "discovery_yandex_api_key and discovery_yandex_folder_id are not both set"),
+        ({"discovery_yandex_folder_id": ""}, "discovery_yandex_api_key and discovery_yandex_folder_id are not both set"),
+        ({"policy_sync_enabled": False}, "policy_sync_enabled is false"),
+        ({"discovery_sqlite_path": ":memory:"}, "discovery_sqlite_path ':memory:'"),
+    ],
+)
+def test_discovery_switched_on_without_what_it_works_with_is_reported(overrides, message) -> None:
+    """Not unsafe -- v2 refuses every step it cannot take -- so reported, and refused by preflight."""
+
+    warnings = production_settings(**{**DISCOVERY_ON, **overrides}).production_warnings()
+
+    assert len(warnings) == 1
+    assert message in warnings[0]
+
+
+def test_preflight_refuses_a_release_that_switches_discovery_on_without_its_key(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.preflight.Settings",
+        lambda: production_settings(**{**DISCOVERY_ON, "discovery_yandex_api_key": ""}),
+    )
+
+    assert any("discovery_yandex_api_key" in problem for problem in check())
+    assert main() == 1
+
+
+@pytest.mark.parametrize("name", ["discovery_search_url", "discovery_operation_url", "discovery_alice_url"])
+def test_a_discovery_address_without_tls_refuses_to_start(name: str) -> None:
+    """The key of `signal-desk-discovery` travels in a header: never in clear, whatever the switches."""
+
+    with pytest.raises(ValidationError, match=f"{name} must use https in production"):
+        production_settings(**{name: "http://api.example.test/v1"})
+    assert Settings(sqlite_path=":memory:", **{name: "http://localhost:8080"}).app_env != "production"
+
+
 # --- Preflight: the deployment's own gate ---
 
 

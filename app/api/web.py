@@ -190,7 +190,14 @@ def readiness(
     service.db.conn.execute("SELECT 1").fetchone()
     registers = service.register_freshness.report(sync_enabled=service.settings.policy_sync_enabled)
     # Aggregates and codes of v2, from memory (I-D12, step DS-3.9): breaker
-    # states, the hour's requests, the canary, the abandoned extraction
-    # threads. No brief, query or address.
-    discovery = {"search": service.search_client.report(), "extraction": THREADS.stats()}
+    # states and how long each has not been closed, the hour's requests, the
+    # canary, the abandoned extraction threads, and the runs -- active, and
+    # ended by state in the last day -- as the `discovery` job last counted
+    # them. No owner, topic, brief, query or address. The job's own last turn
+    # and its length are its marks under `jobs`.
+    discovery = {
+        "search": service.search_client.report(),
+        "extraction": THREADS.stats(),
+        "runs": service.discovery_job.run_marks(),
+    }
     return {"status": "ok", "jobs": jobs, "registers": registers, "discovery": discovery}
