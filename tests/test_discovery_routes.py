@@ -69,6 +69,9 @@ POLICY_ROUTES = {
     ("GET", "/api/admin/discovery/queries"),
     # The publisher's refusal (step DS-2.8): `/bot` promises it before v2 is on.
     ("POST", "/api/admin/discovery/publisher-refusals"),
+    # Level P's queue of doubtful matches (the review of step DS-4.4b): every
+    # post's, v1's included.
+    ("GET", "/api/admin/discovery/mentions"),
 }
 
 
@@ -179,8 +182,9 @@ def test_every_route_of_v2_waits_for_discovery_enabled_and_the_policy_routes_do_
     # exclude a site, cancel the exclusion, rebuild. 22 with the publisher's refusal.
     # 26 with the shadow's comparison (step DS-3.8b): read, mark, rate, and the
     # administrator's summary of gate G-S3. 29 with the day of `live` on the desk
-    # (step DS-3.7): read it, «Искать заново», «Собрать всё равно».
-    assert len(routes) == 29
+    # (step DS-3.7): read it, «Искать заново», «Собрать всё равно»; 30 with level P's
+    # queue of doubtful matches (the review of step DS-4.4b).
+    assert len(routes) == 30
     assert POLICY_ROUTES <= set(routes)
     for key, route in sorted(routes.items()):
         assert _depends_on(route.dependant, discovery_available) is (key not in POLICY_ROUTES), key

@@ -158,6 +158,13 @@ EVENT_TOPIC_INPUT_PAUSED = "topic_input_paused"
 # version -- never a query nor a gate (POL-02). In the filter list, as the
 # paused input is.
 EVENT_TOPIC_HELD_FOR_REVIEW = "topic_held_for_review"
+# Level P of the topic policy (step DS-4.4b, `app/discovery/policy/
+# mention_check.py`): the administrator's answer to a doubtful match of a name
+# in a material -- «поставить пометку» or «без пометки». The payload names the
+# material by its kind and key and the entry of the register by its code and
+# number, never a name or a word of the material; the material's owner is the
+# target. In the filter list: the administrator looks for it.
+EVENT_POLICY_MENTION_DECIDED = "policy_mention_decided"
 # The catalogue of a topic's sources (Discovery v2, step DS-2.8;
 # `app/discovery/catalog.py`): the owner's «Добавить свой», «Не подходит»,
 # «Исключить сайт» and its cancellation, a rebuild at its confirmed price. They
@@ -233,6 +240,7 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_POLICY_SYNC_ACCEPTED,
     EVENT_TOPIC_INPUT_PAUSED,
     EVENT_TOPIC_HELD_FOR_REVIEW,
+    EVENT_POLICY_MENTION_DECIDED,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

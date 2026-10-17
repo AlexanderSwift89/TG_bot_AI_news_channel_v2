@@ -35,9 +35,9 @@ The registers are synthetic and synchronised into each test's own database
 (`tests/test_policy_level_p.py`). «Мемориал» is the review's own example of a
 one-word name; the entry here is invented around it.
 
-Written before the code, `xfail(strict=True)`: the footnotes of a message are
-decided in `app/surface_service.py` and printed by `app/surfaces/*`, which
-change only after a test (`CLAUDE.md`).
+Written before the code, `xfail(strict=True)`, and lifted with it: the
+footnotes of a message are decided in `app/surface_service.py` and printed by
+`app/surfaces/*`, which change only after a test (`CLAUDE.md`).
 """
 
 from __future__ import annotations
@@ -53,8 +53,9 @@ from fastapi.testclient import TestClient
 from app.auth_accounts import ROLE_MODERATOR, new_account_id
 from app.auth_passwords import hash_password
 from app.db import Database
-from app.discovery.policy.index import load_index
-from app.discovery.policy.post_level import PostLevel
+from app.discovery.policy.index import IndexedName, load_index, name_key
+from app.discovery.policy.mentions import EXCERPT_CHARS, MentionIndex, declensions, excerpt, person_forms
+from app.discovery.policy.post_level import DISMISS, MARK, MentionDecision, PostLevel, read_decisions, write_decision
 from app.moderation_api import build_app
 from app.service import AINewsService
 from app.surface_service import STATE_FAILED, publication_slug
@@ -80,9 +81,6 @@ from tests.test_policy_marks import (
     _rewrite_post,
     _rewrite_sources,
 )
-
-REVIEW = "DS-4.4b review: doubtful matches wait for the administrator (strict until the code lands)"
-pytestmark = pytest.mark.xfail(strict=True, reason=REVIEW)
 
 PERSON = "foreign_agents:fa7"
 MEMORIAL = "foreign_agents:fa20"
@@ -198,9 +196,10 @@ def test_a_one_word_name_is_matched_by_the_forms_of_its_declension_alone(listed_
     for text in ("По данным «Мемориала», модель ошиблась.", "Мемориал опубликовал доклад."):
         assert level.footnotes([text], language="ru") == ()
         assert level.material([text]).pending == (MEMORIAL,), text
-    # The name of several words is the organisation: footnoted at once.
-    assert level.footnotes(["Доклад организации «Мемориал»"], language="ru") == (footnote(MEMORIAL_NAME, "foreign_agent"),)
-    assert level.material(["Доклад организации «Мемориал»"]).pending == ()
+    # The register's name of several words is the organisation: footnoted at once.
+    certain = "Доклад Межрегиональной организации «Мемориал» вышел вчера."
+    assert level.footnotes([certain], language="ru") == (footnote(MEMORIAL_NAME, "foreign_agent"),)
+    assert level.material([certain]).pending == ()
 
 
 @pytest.mark.parametrize(
@@ -220,6 +219,71 @@ def test_a_persons_name_is_a_doubtful_match_in_every_order(listed_db: Database, 
 
     assert level.footnotes([text], language="ru") == ()
     assert level.material([text]).pending == (PERSON,)
+
+
+def _row(register: str, ref: str, kind: str, name: str, form: str = "register") -> IndexedName:
+    return IndexedName(register, ref, kind, name, name_key(name), form, "foreign_agent")
+
+
+def test_the_reading_of_a_name_in_its_pieces() -> None:
+    """The declension of a one-word name by its ending, a person's orders, a word inside a certain name."""
+
+    assert declensions("мемориал") == {"мемориал", "мемориала", "мемориалу", "мемориалом", "мемориале"}
+    assert {"медузы", "медузе", "медузу", "медузой"} <= declensions("медуза")
+    assert {"дождя", "дождю", "дождем"} <= declensions("дождь")
+    assert {"борца", "борцом"} <= declensions("борец")
+    assert declensions("bellingcat") == {"bellingcat"}
+    assert person_forms("Вымышленный Пётр Петрович") == ("Пётр Вымышленный", "Пётр Петрович Вымышленный")
+    assert person_forms("Smith John") == ("John Smith",)
+    assert person_forms("Вымышленный") == ()
+
+    index = MentionIndex(
+        [
+            _row("foreign_agents", "v1", "resource", "Вымышленные вести"),
+            _row("undesirable", "x1", "organisation", "Вести"),
+        ]
+    )
+    [certain] = index.mentions(["«Вымышленные вести» пишут."])
+    assert (certain.label, certain.certain) == ("foreign_agents:v1", True)
+    [doubtful] = index.mentions(["Вести с полей."])
+    assert (doubtful.label, doubtful.certain) == ("undesirable:x1", False)
+
+
+def test_an_excerpt_is_the_passage_around_the_match_and_never_longer_than_300() -> None:
+    text = "Начало. " + "Модель играет. " * 60 + "Это сказал Пётр Вымышленный, чемпион города. " + "Ещё текст. " * 60
+    index = MentionIndex([_row("foreign_agents", "fa7", "person", "Пётр Вымышленный", "alias")])
+    [mention] = index.mentions([text])
+
+    found, passage = excerpt(text, mention.segment, mention.start, mention.end)
+
+    assert found == "Пётр Вымышленный"
+    assert "Это сказал Пётр Вымышленный, чемпион города." in passage
+    assert passage.startswith("…") and passage.endswith("…") and len(passage) <= EXCERPT_CHARS
+    short = "Пётр Вымышленный приехал."
+    [mention] = index.mentions([short])
+    assert excerpt(short, mention.segment, mention.start, mention.end) == ("Пётр Вымышленный", short)
+
+
+def test_a_decision_is_kept_in_the_metadata_and_a_dismissal_holds_for_its_sentences(listed_db: Database) -> None:
+    level = PostLevel(load_index(listed_db))
+    texts = ["Открытая модель.", "Пётр Вымышленный сыграл вничью."]
+    metadata: dict[str, str] = {"topic": "ai"}
+    write_decision(
+        metadata,
+        MentionDecision(PERSON, DISMISS, level.contexts(texts, PERSON), "admin:alexa", "2026-10-18T10:00:00"),
+    )
+
+    decisions = read_decisions(metadata)
+    assert metadata["topic"] == "ai" and set(decisions) == {PERSON}
+    assert level.material(texts, decisions=decisions).dismissed == {PERSON}
+    # Another sentence edited: the decision holds; the person's sentence rewritten: it does not.
+    assert level.material(["Модель открыта.", texts[1]], decisions=decisions).pending == ()
+    assert level.material([texts[0], "Пётр Вымышленный, иноагент, сыграл."], decisions=decisions).pending == (PERSON,)
+    # «Поставить пометку» holds whatever the sentence.
+    write_decision(metadata, MentionDecision(PERSON, MARK, frozenset(), "admin:alexa", "2026-10-18T10:05:00"))
+    marked = level.material([texts[0], "Пётр Вымышленный, иноагент, сыграл."], decisions=read_decisions(metadata))
+    assert marked.pending == () and PERSON in marked.marked
+    assert read_decisions({"policy_mentions_json": "not json"}) == {}
 
 
 def test_level_m_flags_what_level_p_finds_and_nothing_else(listed_db: Database) -> None:
@@ -367,7 +431,8 @@ def test_an_edit_takes_neither_a_footnote_off_nor_a_dismissal_further(registers:
     # The sentence that names the person rewritten: the footnote stays while the material names them.
     service.edit_draft(
         draft_id=marked, request_id="mentions-edit-1", actor="moderator",
-        body_ru=NAMESAKE_RU.replace("сыграл с моделью вничью", "обыграл модель"), body_en=NAMESAKE_EN,
+        body_ru=NAMESAKE_RU.replace("сыграл с моделью вничью", "обыграл модель"),
+        body_en=NAMESAKE_EN.replace("drew a game against the model", "beat the model"),
     )
     published = _client(service).get("/api/public/posts/latest").json()["item"]
     assert published["body_ru"].endswith(footnote(AGENT, "foreign_agent"))

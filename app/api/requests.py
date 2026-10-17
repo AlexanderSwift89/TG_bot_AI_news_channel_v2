@@ -348,3 +348,15 @@ class ShadowRatingRequest(BaseModel):
     """The owner's choice between the two lists of the comparison, by the side they were shown on: «А», «Б» or the same."""
 
     choice: str = Field(pattern=r"^(A|B|same)$")
+
+
+class MentionDecisionRequest(BaseModel):
+    """The administrator's answer to a doubtful match of a name in a material (level P, step DS-4.4b).
+
+    `entry` -- the entry of the register, `register:entry_ref`, as the material's
+    matches name it; `decision` -- «Это он/она — поставить пометку» (`mark`) or
+    «Совпадение имён — без пометки» (`dismiss`).
+    """
+
+    entry: str = Field(min_length=3, max_length=200)
+    decision: Literal["mark", "dismiss"]

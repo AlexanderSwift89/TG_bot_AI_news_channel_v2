@@ -29,6 +29,7 @@ from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DRAFT, IMAGE_PRO
 from app.db import Database, generating_for, synchronized
 from app.discovery.desk import META_RUN, clip_source_runs
 from app.discovery.extract import AUTHOR_LEAD_MAX
+from app.discovery.policy import mention_check
 from app.discovery.policy.post_level import PostLevel
 from app.draft_store import DraftStore
 from app.job_progress import (
@@ -962,11 +963,12 @@ class DraftDesk:
         effective_draft_id = draft_id
         if action == "approve":
             # Level P first (step DS-4.4b, I-D10): a source on an address a
-            # register excludes keeps the draft where it is, before the cover
-            # an approval may still pay for.
+            # register excludes, or a doubtful match of a name the
+            # administrator has not decided, keeps the draft where it is,
+            # before the cover an approval may still pay for.
             level = self.post_level()
             if level is not None:
-                level.ensure_approvable(row["source_links_json"])
+                mention_check.ensure_approvable(self.db, level, ENTITY_POST, draft_id)
             if self.settings.image_required:
                 self.ensure_image(draft_id)
             if current == "expired_sla":

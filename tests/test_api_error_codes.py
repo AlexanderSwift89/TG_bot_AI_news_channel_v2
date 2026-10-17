@@ -53,8 +53,12 @@ from tests import _frontend as fe
         # the disputes, a refused synchronisation.
         ("discovery is disabled on this service", 409, "discovery_disabled"),
         ("discovery is off for this owner", 409, "discovery_off"),
-        # Level P (step DS-4.4b): «Одобрить» of a material with an excluded source.
-        ("level P: a source of the material is on the list of excluded addresses", 409, "source_excluded"),
+        # Level P (step DS-4.4b): «Одобрить» of a material with an excluded source,
+        # or with a doubtful match of a name the administrator has not decided;
+        # an entry the material does not name doubtfully.
+        ("level P: a source of the material is on the list of excluded addresses", 409, "material_source_excluded"),
+        ("level P: a mention in the material awaits the administrator's check", 409, "mentions_pending"),
+        ("mention not found", 404, "not_found"),
         ("topic slug must be 2 to 40 Latin letters, digits or underscores", 422, "topic_slug_invalid"),
         ("brief not found", 404, "not_found"),
         ("brief is not awaiting a decision", 409, "brief_not_pending"),

@@ -283,20 +283,15 @@ def policy_marks(
     return tuple(marks)
 
 
-def material_marks(
-    body: str | None,
-    source_links: Sequence[object] = (),
-    *,
-    language: str,
-    title: str | None = None,
-    register: RegisterFootnotes | None = None,
-) -> tuple[str, ...]:
-    """The footnotes of a copy that shows `title`, `body` and `source_links`.
+def material_texts(
+    body: str | None, source_links: Sequence[object] = (), *, title: str | None = None
+) -> tuple[list[str | None], list[object]]:
+    """What a copy that shows `title`, `body` and `source_links` is read for: its texts, and the addresses it links to.
 
     A source counts by its headlines -- the original and the English one, as
     either edition may show them -- and by its address. A link stored as a
-    bare URL is its own headline. `register` is level P over the registers in
-    force; without it, the hand list alone.
+    bare URL is its own headline. Level P asks the same texts whether a copy
+    names someone only doubtfully (`app/discovery/policy/mention_check.py`).
     """
 
     texts: list[str | None] = [title, body]
@@ -308,6 +303,25 @@ def material_marks(
         elif isinstance(link, str):
             texts.append(link)
             urls.append(link)
+    return texts, urls
+
+
+def material_marks(
+    body: str | None,
+    source_links: Sequence[object] = (),
+    *,
+    language: str,
+    title: str | None = None,
+    register: RegisterFootnotes | None = None,
+) -> tuple[str, ...]:
+    """The footnotes of a copy that shows `title`, `body` and `source_links` (`material_texts`).
+
+    `register` is level P over the registers in force -- for one material, its
+    administrator's decisions on the doubtful matches included
+    (`PostLevel.marking`); without it, the hand list alone.
+    """
+
+    texts, urls = material_texts(body, source_links, title=title)
     return policy_marks(texts, language=language, urls=urls, register=register)
 
 

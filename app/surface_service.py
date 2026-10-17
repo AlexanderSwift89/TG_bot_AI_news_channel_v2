@@ -43,7 +43,13 @@ from app.calendar_logic import week_key_for_date
 from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS
 from app.db import Database, synchronized
-from app.discovery.policy.post_level import DISPATCH_MARK_MISSING, DISPATCH_SOURCE_EXCLUDED, PostLevel
+from app.discovery.policy import mention_check
+from app.discovery.policy.post_level import (
+    DISPATCH_MARK_MISSING,
+    DISPATCH_MENTION_PENDING,
+    DISPATCH_SOURCE_EXCLUDED,
+    PostLevel,
+)
 from app.job_progress import STAGES_SURFACE_ADAPT, JobRegistry, job_progress
 from app.material import (
     EDITORIAL_REVIEW_METADATA_KEYS,
@@ -55,7 +61,7 @@ from app.material import (
     parse_editorial_review,
     row_metadata,
 )
-from app.policy_marks import material_marks
+from app.policy_marks import RegisterFootnotes, material_marks, material_texts
 from app.security_audit import (
     EVENT_SURFACE_CHECKED,
     EVENT_SURFACE_DELETED,
@@ -300,26 +306,37 @@ def _no_post_level() -> PostLevel | None:  # pragma: no cover - replaced by the 
     return None
 
 
+def copy_texts(body: str, source_links: list[dict[str, str]], *, title: str, messenger: bool) -> list[str | None]:
+    """What a copy on a surface shows of its material: a messenger its own text, Dzen its headline, text and sources."""
+
+    if messenger:
+        return [body]
+    texts, _urls = material_texts(body, source_links, title=title)
+    return texts
+
+
 def copy_marks(
     body: str,
     source_links: list[dict[str, str]],
     *,
     title: str,
     messenger: bool,
-    level: PostLevel | None,
+    register: RegisterFootnotes | None,
 ) -> tuple[str, ...]:
     """The footnotes a copy on a surface must carry, by what the copy shows (`app/policy_marks.py`).
 
     A messenger shows its own text -- the sources stay behind the reading
-    link; Dzen shows its headline, its text and its sources. `level` adds the
-    entries of the registers in force to the hand list (step DS-4.4b). One
-    function for building a payload and for checking it before a channel, so
-    the two read the same texts.
+    link; Dzen shows its headline, its text and its sources. `register` adds
+    the entries of the registers in force to the hand list -- for one
+    material, with the administrator's decisions on its doubtful matches
+    (step DS-4.4b, `mention_check.copy_marking`). One function for building a
+    payload and for checking it before a channel, so the two read the same
+    texts.
     """
 
     if messenger:
-        return material_marks(body, language="ru", register=level)
-    return material_marks(body, source_links, language="ru", title=title, register=level)
+        return material_marks(body, language="ru", register=register)
+    return material_marks(body, source_links, language="ru", title=title, register=register)
 
 
 class SurfaceService:
@@ -1125,6 +1142,19 @@ class SurfaceService:
 
         image_absolute_url = self.absolute_image_url(image_url)
         links = source_links if isinstance(source_links, list) else []
+        level = self.post_level()
+        register = (
+            mention_check.copy_marking(
+                self.db,
+                level,
+                entity_kind,
+                entity_key,
+                copy_texts(body, links, title=title, messenger=for_messenger),
+                row=entity,
+            )
+            if level is not None
+            else None
+        )
         return SurfacePayload(
             entity_kind=entity_kind,
             entity_key=entity_key,
@@ -1140,8 +1170,10 @@ class SurfaceService:
             # messenger its own text -- the sources stay behind the reading
             # link -- and Dzen its headline, text and sources. Read from the
             # text at hand and the registers in force on every build: whatever
-            # version names an organisation is marked.
-            policy_marks=copy_marks(body, links, title=title, messenger=for_messenger, level=self.post_level()),
+            # version names an organisation is marked, and a person or a
+            # one-word name it names only doubtfully is marked when the
+            # administrator marked it in the material.
+            policy_marks=copy_marks(body, links, title=title, messenger=for_messenger, register=register),
             topic=str(metadata.get("topic") or ""),
             topic_label=str(metadata.get("topic_label") or ""),
             # The last line of every copy says a model prepared it, never which
@@ -1825,20 +1857,27 @@ class SurfaceService:
         Checked again here, for a post of v1 as for one of v2, against the
         registers as they are at the moment of sending -- not as they were at
         «Одобрить», and not trusting whatever built the payload: a source a
-        register has excluded since, or a footnote the text calls for and the
-        payload lacks, and the message is not sent. A `SurfaceError`, so the
-        publication fails without a retry: a retry would meet the same rule.
+        register has excluded since, a name the message matches only
+        doubtfully that the administrator has not decided on -- an adapted
+        version may name someone its material does not -- or a footnote the
+        text calls for and the payload lacks, and the message is not sent. A
+        `SurfaceError`, so the publication fails without a retry: a retry
+        would meet the same rule.
         """
 
         level = self.post_level()
-        if level is not None and level.excluded_sources(payload.source_links):
-            raise SurfaceError(DISPATCH_SOURCE_EXCLUDED)
+        messenger = str(account["kind"]) in MESSENGER_KINDS
+        register: RegisterFootnotes | None = None
+        if level is not None:
+            if level.excluded_sources(payload.source_links):
+                raise SurfaceError(DISPATCH_SOURCE_EXCLUDED)
+            material = mention_check.material_level(self.db, level, payload.entity_kind, payload.entity_key)
+            texts = copy_texts(payload.body, payload.source_links, title=payload.title, messenger=messenger)
+            if level.pending_in(texts, material):
+                raise SurfaceError(DISPATCH_MENTION_PENDING)
+            register = level.marking(material.marked)
         required = copy_marks(
-            payload.body,
-            payload.source_links,
-            title=payload.title,
-            messenger=str(account["kind"]) in MESSENGER_KINDS,
-            level=level,
+            payload.body, payload.source_links, title=payload.title, messenger=messenger, register=register
         )
         if any(mark not in payload.policy_marks for mark in required):
             raise SurfaceError(DISPATCH_MARK_MISSING)

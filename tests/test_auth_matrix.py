@@ -421,7 +421,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # of the policy and its texts out of the search file: the administrator's.
     # 44: the owners' comparisons of the shadow with gate G-S3 (step DS-3.8b) --
     # everybody's marks and ratings, read by a named administrator.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 44
+    # 47: level P's check of a doubtful match of a name (the review of step
+    # DS-4.4b) -- the queue, a material's matches and the decision on one: a
+    # statement about a person, the administrator's, never the token's.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 47
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2

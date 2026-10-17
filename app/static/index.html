@@ -248,6 +248,10 @@
         </details>
         <label for="comment" class="label" data-i18n="common.note">Moderator note (optional)</label>
         <textarea id="comment" maxlength="4000" data-i18n-placeholder="desk.notePlaceholder" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
+        <!-- Level P (step DS-4.4b): why Approve waits -- an excluded source, a doubtful match of a name -- and, for
+             the administrator, the matches to decide. Drawn by `renderLevelP`. -->
+        <p class="notice level-p-note hidden" id="deskLevelPNote" role="status"></p>
+        <div class="level-p-mentions hidden" id="deskLevelPMentions"></div>
 
         <div class="buttons">
           <div class="button-group" role="group" data-i18n-aria="desk.groupDecision" aria-label="Decision">
@@ -482,6 +486,25 @@
 
           </div>
         </details>
+        <!-- Level P (step DS-4.4b): the administrator's queue of doubtful matches of a name, every owner's,
+             and what is out with a source a register excluded since. Drawn by `loadMentionsQueue`. -->
+        <details class="md-expansion admin-only hidden" id="mentionsPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="mentions.title">Проверка упоминаний</h3>
+            <p class="md-expansion__state" id="mentionsState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
+            <p class="provider-hint" data-i18n="mentions.lede">Имя в тексте совпало с записью реестра, но не наверняка: это имя человека или название из одного слова. Решите, о нём ли речь. Решение действует во всех копиях материала: на сайте, в витрине и в каналах.</p>
+            <div class="level-p-queue" id="mentionsQueue"></div>
+            <p class="provider-hint level-p-status" id="mentionsStatus" role="status" aria-live="polite"></p>
+            <div class="level-p-queue hidden" id="mentionsExcludedBlock">
+              <h4 class="md-expansion__title" data-i18n="mentions.excludedTitle">Одобрено или опубликовано с источником из списка исключённых</h4>
+              <p class="provider-hint" data-i18n="mentions.excludedLede">Источник этих материалов попал в реестр после одобрения или публикации. Сами они не снимаются, в каналы не отправляются: решите, скрыть их, снять с публикации или оставить.</p>
+              <div class="level-p-queue" id="mentionsExcluded"></div>
+            </div>
+          </div>
+        </details>
         <div class="md-section-head">
           <h3 class="md-expansion__title" data-i18n="desk.queue">Review queue</h3>
           <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="generateHintTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="generateHintTip"><p class="md-tooltip__text" data-i18n="desk.generateHint">Готовит черновик дня из актуальных источников. Каждый запуск создаёт новую версию; предыдущая остаётся в очереди как superseded. Генерация может занять несколько минут.</p></div></span>
@@ -544,6 +567,9 @@
         </details>
         <label for="digestComment" class="label" data-i18n="common.note">Moderator note (optional)</label>
         <textarea id="digestComment" maxlength="4000" data-i18n-placeholder="digest.notePlaceholder" placeholder="For example: clarify the weekly conclusion."></textarea>
+        <!-- Level P (step DS-4.4b), as on the desk. -->
+        <p class="notice level-p-note hidden" id="digestLevelPNote" role="status"></p>
+        <div class="level-p-mentions hidden" id="digestLevelPMentions"></div>
 
         <div class="buttons">
           <div class="button-group" role="group" data-i18n-aria="digest.groupDecision" aria-label="Digest decision">

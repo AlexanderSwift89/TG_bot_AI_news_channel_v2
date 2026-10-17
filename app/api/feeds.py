@@ -24,8 +24,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.api.deps import get_service, get_settings
 from app.config import Settings
+from app.discovery.policy import mention_check
 from app.edition import NEWS_EDITION
-from app.policy_marks import material_marks
+from app.material import ENTITY_DIGEST, ENTITY_POST
+from app.policy_marks import material_marks, material_texts
 from app.service import AINewsService
 from app.surfaces.base import SurfaceError
 from app.surfaces.dzen import MAX_FEED_BYTES, build_feed, build_item
@@ -33,16 +35,20 @@ from app.surfaces.dzen import MAX_FEED_BYTES, build_feed, build_item
 router = APIRouter()
 
 
-def _marks_html(service: AINewsService, body: str, links: list) -> str:
+def _marks_html(service: AINewsService, body: str, links: list, material: tuple[str, str]) -> str:
     """The footnotes on organisations from the registers, right after the text.
 
     The same paragraphs the Dzen item carries (`app/policy_marks.py`), by the
-    registers in force (level P, step DS-4.4b): the page is the reader's copy
-    of a channel's message. Empty -- and the page byte for byte what it was --
+    registers in force and the administrator's decisions on the material's
+    doubtful matches (level P, step DS-4.4b): the page is the reader's copy of
+    a channel's message. Empty -- and the page byte for byte what it was --
     when the material names nobody.
     """
 
-    marks = material_marks(body, links, language="ru", register=service.post_level.current())
+    level = service.post_level.current()
+    texts, _urls = material_texts(body, links)
+    register = mention_check.copy_marking(service.db, level, material[0], material[1], texts)
+    marks = material_marks(body, links, language="ru", register=register)
     return "".join(f"<p><i>{html.escape(mark)}</i></p>" for mark in marks)
 
 
@@ -226,7 +232,8 @@ def publication_page(
             else ""
         ),
         cover=f'<img src="{html.escape(cover, quote=True)}" alt="" />' if cover else "",
-        body=body_to_html(body) + _marks_html(service, body, links if isinstance(links, list) else []),
+        body=body_to_html(body)
+        + _marks_html(service, body, links if isinstance(links, list) else [], (ENTITY_POST, str(row["draft_id"]))),
         sources=sources_to_html(links if isinstance(links, list) else []),
         credit=html.escape(credit),
     )
@@ -297,7 +304,8 @@ def digest_page(
             else ""
         ),
         cover=f'<img src="{html.escape(cover, quote=True)}" alt="" />' if cover else "",
-        body=body_to_html(body) + _marks_html(service, body, links if isinstance(links, list) else []),
+        body=body_to_html(body)
+        + _marks_html(service, body, links if isinstance(links, list) else [], (ENTITY_DIGEST, str(row["digest_id"]))),
         sources=sources_to_html(links if isinstance(links, list) else []),
         credit=html.escape(
             ai_disclosure_ru(

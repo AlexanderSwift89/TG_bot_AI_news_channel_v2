@@ -37,13 +37,21 @@ Starlette matches in the order of registration.
   refused synchronisation of a register as a real shrink, a publisher's
   refusal -- the site into the manual register, its texts out of the search
   file -- and the owners' comparisons of the shadow with gate G-S3.
+- Level P's check of a doubtful match of a name (step DS-4.4b,
+  `app/discovery/policy/mention_check.py`): the queue is the administrator's
+  across every owner; a material's matches and the decision on one -- «Это
+  он/она — поставить пометку» or «Совпадение имён — без пометки» -- are on
+  the desk of the material's owner, reached through `?owner=` like every
+  owned route, on `ADMIN_SCOPE`: another owner's material, or none, is
+  `404 not_found`, and a moderator is refused all three. A moderator learns
+  that a material waits from its card, never whom it names.
 
 **The switch.** While `DISCOVERY_ENABLED` is off -- the default -- every route
 of v2 answers `409 discovery_disabled` (`discovery_available`). The switch is
 read after the gate, so an anonymous caller still gets its `401` and a
 moderator without rights their `403`. The policy's own routes -- the three
-journals, the acceptance of a synchronisation and a publisher's refusal --
-stay open: the registers and the gates of GNews work in production from wave
+journals, the acceptance of a synchronisation, a publisher's refusal and level
+P's check of a name -- stay open: the registers and the gates of GNews work in production from wave
 1, before v2 does (plan §6), and `/bot` promises the refusal already. In the
 owner's effective mode `off` a parse or a save is refused with
 `409 discovery_off` before any call (`app/discovery/modes.py`), and while the
@@ -71,6 +79,7 @@ its name, so the payloads say `category`, never `primary_code`.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -78,7 +87,7 @@ from fastapi.responses import JSONResponse
 from app.api.auth import AuthContext, admin_auth, client_ip, user_agent
 from app.api.deps import get_service, get_settings
 from app.api.errors import ModerationError, moderation_error
-from app.api.owner_scope import MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
+from app.api.owner_scope import ADMIN_SCOPE, MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope, require_own_material
 from app.api.requests import (
     BriefDecisionRequest,
     BriefParseRequest,
@@ -90,6 +99,7 @@ from app.api.requests import (
     DiscoverySwitchRequest,
     DisputeDecisionRequest,
     DisputeRequest,
+    MentionDecisionRequest,
     PublisherRefusalRequest,
     ShadowLabelRequest,
     ShadowRatingRequest,
@@ -124,6 +134,7 @@ from app.discovery.catalog import rub_micros, rub_text
 from app.discovery.disputes import COMMENT_MAX_CHARS, DisputeDesk
 from app.discovery.limits import local_day
 from app.discovery.policy import decisions as journal
+from app.discovery.policy import mention_check
 from app.discovery.policy import registers as register_store
 from app.discovery.policy.catalogue import CATALOGUE
 from app.discovery.policy.gnews import query_journal
@@ -138,6 +149,7 @@ from app.security_audit import (
     EVENT_CATALOG_SOURCE_REJECTED,
     EVENT_DISCOVERY_MODE_SET,
     EVENT_DISCOVERY_SWITCH_SET,
+    EVENT_POLICY_MENTION_DECIDED,
     EVENT_POLICY_SYNC_ACCEPTED,
     EVENT_PUBLISHER_REFUSED,
     EVENT_TOPIC_BRIEF_DECIDED,
@@ -1175,3 +1187,78 @@ def admin_discovery_queries(
 
     rows = query_journal(service.db, account_id=account, channel=channel, outcome=outcome, before_id=before, limit=limit)
     return {"items": rows, "next_before": rows[-1]["id"] if len(rows) == limit else None}
+
+
+# --- Level P: the administrator's check of a doubtful match of a name (step DS-4.4b) ---------------
+
+# A material of the desk: a daily post by its draft, a digest by its key (`app.material`).
+MaterialKind = Literal["post", "digest"]
+
+
+def _mention_material(service: AINewsService, scope: OwnerScope, kind: str, key: str) -> str:
+    """The owner of a material the scope may address -- the administrator for one without -- else `404 not_found`."""
+
+    try:
+        owner = mention_check.owner_of(service.db, kind, key)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    require_own_material(service, scope, owner)
+    return str(owner or service.admin_account_id)
+
+
+@router.get("/api/admin/discovery/mentions")
+def admin_mentions_queue(
+    auth: AuthContext = Depends(admin_auth),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """Every material whose doubtful match waits -- awaiting moderation, approved or out -- and those out with a
+    source a register has excluded since (the owner's decision 5 of the review: listed, not taken down)."""
+
+    return mention_check.queue(service.db, service.post_level.current(), admin_account_id=service.admin_account_id)
+
+
+@router.get("/api/moderation/mentions/{kind}/{key}")
+def material_mentions(
+    kind: MaterialKind,
+    key: str = Path(max_length=200),
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """A material's doubtful matches, waiting and decided: the entry, where and how the material names it."""
+
+    _mention_material(service, scope, kind, key)
+    item = mention_check.describe(
+        service.db, service.post_level.current(), kind, key, admin_account_id=service.admin_account_id
+    )
+    return {"item": item}
+
+
+@router.post("/api/moderation/mentions/{kind}/{key}")
+def decide_mention(
+    kind: MaterialKind,
+    payload: MentionDecisionRequest,
+    request: Request,
+    key: str = Path(max_length=200),
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Это он/она — поставить пометку» or «Совпадение имён — без пометки»: the material's, in every copy of it."""
+
+    owner = _mention_material(service, scope, kind, key)
+    level = service.post_level.current()
+    try:
+        previous, _material = mention_check.decide(
+            service.db, level, kind, key, payload.entry, payload.decision, actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_POLICY_MENTION_DECIDED,
+        target=owner,
+        payload={"material": kind, "key": key, "entry": payload.entry, "decision": payload.decision, "previous": previous},
+    )
+    item = mention_check.describe(service.db, level, kind, key, admin_account_id=service.admin_account_id)
+    return {"item": item}

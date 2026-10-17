@@ -29,7 +29,10 @@ stem. A name of the registers is not a term: its words are declined in a
 query («книга Вымышленного союза»), so a Cyrillic word of it matches by its
 first letters -- all but the last two from six letters on, all but the last one
 at four or five. A name of one word declines from six letters only: a short one
-would match half the language by its stem.
+would match half the language by its stem. That is the gates' reading, which
+errs on the side of a match; a footnote reads a name its own way
+(`app.discovery.policy.mentions`): a name of one word by the forms of its
+declension alone, never by a stem.
 """
 
 from __future__ import annotations

@@ -33,6 +33,7 @@ from app.content_generation import (
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DIGEST, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
 from app.dedup import unique_source_links
+from app.discovery.policy import mention_check
 from app.discovery.policy.post_level import PostLevel
 from app.draft_desk import _edit_stages, _no_post_level
 from app.job_progress import (
@@ -500,8 +501,9 @@ class DigestDesk:
         level = self.post_level() if action == "approve" else None
         if level is not None:
             # Level P (step DS-4.4b, I-D10): a source on an address a register
-            # excludes keeps the digest where it is.
-            level.ensure_approvable(row["source_links_json"])
+            # excludes, or a doubtful match of a name the administrator has not
+            # decided, keeps the digest where it is.
+            mention_check.ensure_approvable(self.db, level, ENTITY_DIGEST, digest_id)
         if current == "expired_sla":
             current = transition_state(current, "awaiting_moderation")
         target: DraftState

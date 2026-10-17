@@ -27,13 +27,14 @@ from app.discovery.catalog import STATE_REFUSED as CATALOG_STATE_REFUSED
 from app.discovery.desk import DAY_DETAIL as DISCOVERY_DAY_DETAIL
 from app.discovery.disputes import Dispute, overturn_allowed
 from app.discovery.policy import decisions as journal
+from app.discovery.policy import mention_check
 from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL
 from app.discovery.shadow import DAY_FAILED as SHADOW_DAY_FAILED
 from app.discovery.shadow import LIST_V2 as SHADOW_LIST_V2
 from app.discovery.shadow import Comparison, ShadowDay, ShadowSource
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
-from app.policy_marks import material_marks, with_marks
+from app.policy_marks import material_marks, material_texts, with_marks
 from app.service import AINewsService
 from app.time_utils import format_local_datetime
 from app.topic_plan import EMPTY_PLAN_DETAIL
@@ -120,7 +121,13 @@ class Serializers:
             links.append(link)
         return links
 
-    def public_edition(self, text: str | None, source_links: list[dict[str, str]], language: str) -> str | None:
+    def public_edition(
+        self,
+        text: str | None,
+        source_links: list[dict[str, str]],
+        language: str,
+        material: tuple[str, str] | None = None,
+    ) -> str | None:
         """One language edition of a material as a reader gets it.
 
         The footnote on an organisation from the registers follows the text
@@ -128,20 +135,37 @@ class Serializers:
         site in both languages and the channel showcase carry it however old
         the stored text is, and nobody can edit it away. The registers are the
         ones in force now (level P, step DS-4.4b, POL-07): an entry listed
-        after publication marks the post the next time it is shown. A text
-        that names nobody comes back as stored, byte for byte.
+        after publication marks the post the next time it is shown. A name the
+        text matches only doubtfully -- a person, a one-word name -- is
+        footnoted when the administrator marked it in `material`, `(kind, key)`
+        (`app/discovery/policy/mention_check.py`). A text that names nobody
+        comes back as stored, byte for byte.
         """
 
         if not text:
             return text
         level = self.service.post_level.current()
-        return with_marks(text, material_marks(text, source_links, language=language, register=level))
+        register = level
+        if material is not None:
+            texts, _urls = material_texts(text, source_links)
+            register = mention_check.copy_marking(self.service.db, level, material[0], material[1], texts)
+        return with_marks(text, material_marks(text, source_links, language=language, register=register))
 
-    def level_p(self, source_links: list[dict[str, str]]) -> dict[str, object]:
-        """What level P says of «Одобрить» for a card (step DS-4.4b): allowed, or which sources hold it back."""
+    def level_p(self, kind: str, key: str, row: object) -> dict[str, object]:
+        """What level P says of «Одобрить» for a card (step DS-4.4b).
 
-        excluded = self.service.post_level.current().excluded_sources(source_links)
-        return {"approve_allowed": not excluded, "excluded_sources": [source.as_dict() for source in excluded]}
+        Allowed or not, which sources hold it back, and how many doubtful
+        matches of a name wait for the administrator -- how many, never whom:
+        the names and the excerpts are the administrator's
+        (`GET /api/moderation/mentions/{kind}/{key}`).
+        """
+
+        material = mention_check.material_level(self.service.db, self.service.post_level.current(), kind, key, row=row)
+        return {
+            "approve_allowed": material.approvable,
+            "excluded_sources": [source.as_dict() for source in material.excluded],
+            "mentions_pending": len(material.pending),
+        }
 
     def moderation_label(self, state: str) -> str:
         labels = {
@@ -236,8 +260,8 @@ class Serializers:
             "title": self.build_title(row["body_ru"]),
             "title_ru": self.build_title(row["body_ru"]),
             "title_en": self.build_title(body_en, "en") if body_en else None,
-            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
-            "body_en": self.public_edition(body_en, source_links, "en"),
+            "body_ru": self.public_edition(row["body_ru"], source_links, "ru", (ENTITY_POST, row["draft_id"])),
+            "body_en": self.public_edition(body_en, source_links, "en", (ENTITY_POST, row["draft_id"])),
             "image_url": image_url,
             "source_links": source_links,
             "post_date": post_date,
@@ -303,9 +327,10 @@ class Serializers:
         site_allowed = (owner_account_id or admin_account_id) == admin_account_id
         source_links = self.parse_source_links(row["source_links_json"])
         # Level P of the topic policy (step DS-4.4b): a source on an address a
-        # register excludes takes «Одобрить» off the card, as `site_allowed`
+        # register excludes, or a doubtful match of a name the administrator
+        # has not decided, takes «Одобрить» off the card, as `site_allowed`
         # takes the site's actions (`app/state_machine.py::POLICY_ACTIONS`).
-        level_p = self.level_p(source_links)
+        level_p = self.level_p(ENTITY_POST, row["draft_id"], row)
         actions = self.service.actions_for_publication(
             row["state"],
             visibility,
@@ -551,12 +576,14 @@ class Serializers:
         window_start, window_end = digest_window_bounds(row["week_key"])
         image_url = self.public_cover_url(row["image_url"])
         source_links = self.parse_source_links(row["source_links_json"])
+        # The site's digests are the administrator's, filed under the bare week.
+        material = (ENTITY_DIGEST, row["digest_id"] if "digest_id" in row_keys else row["week_key"])
         return {
             "week_key": row["week_key"],
             "window_start": window_start,
             "window_end": window_end,
-            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
-            "body_en": self.public_edition(body_en, source_links, "en"),
+            "body_ru": self.public_edition(row["body_ru"], source_links, "ru", material),
+            "body_en": self.public_edition(body_en, source_links, "en", material),
             "image_url": image_url,
             "source_links": source_links,
             "published_at": row["created_at"],
@@ -590,7 +617,9 @@ class Serializers:
             "kind": ENTITY_DIGEST if is_digest else ENTITY_POST,
             "anchor": row["anchor"],
             "title": digest_headline(row["body_ru"]) if is_digest else self.build_title(row["body_ru"]),
-            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
+            "body_ru": self.public_edition(
+                row["body_ru"], source_links, "ru", (str(row["entity_kind"]), str(row["entity_key"]))
+            ),
             "image_url": image_url,
             "source_links": source_links,
             "post_date": None if is_digest else row["post_date"],
@@ -639,7 +668,11 @@ class Serializers:
         site_allowed = (owner or self.service.admin_account_id) == self.service.admin_account_id
         source_links = self.parse_source_links(digest["source_links_json"] if digest is not None else None)
         # Level P (step DS-4.4b): the same rule as a post's card.
-        level_p = self.level_p(source_links)
+        level_p = (
+            self.level_p(ENTITY_DIGEST, digest_id, digest)
+            if digest is not None
+            else {"approve_allowed": True, "excluded_sources": [], "mentions_pending": 0}
+        )
         actions: list[str] = []
         if post_dates:
             actions.append("regenerate")

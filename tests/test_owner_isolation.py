@@ -135,7 +135,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    207; a new one names its kind in the commit that adds it."""
+    210; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -183,7 +183,9 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # three journals and the acceptance of a refused synchronisation.
         # 27 with a publisher's refusal (step DS-2.8): the manual register of the policy.
         # 28 with the owners' comparisons of the shadow and gate G-S3 (step DS-3.8b).
-        PLATFORM: 28,
+        # 29 with level P's queue of doubtful matches of a name across every
+        # owner (the review of step DS-4.4b).
+        PLATFORM: 29,
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
@@ -200,10 +202,13 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 93 with the shadow's blind comparison of a day (step DS-3.8b): read it,
         # mark a source, rate it -- an owner's, the administrator's through `?owner=`.
         # 96 with the day of `live` on the desk (step DS-3.7): read it, «Искать
-        # заново» and «Собрать всё равно» of one of the owner's runs.
-        OWNED: 96,
+        # заново» and «Собрать всё равно» of one of the owner's runs; 98 with a
+        # material's doubtful matches of a name and the decision on one (the review
+        # of step DS-4.4b): the administrator's alone, on the desk of the material's
+        # owner through `?owner=`.
+        OWNED: 98,
     }
-    assert sum(counted.values()) == 207
+    assert sum(counted.values()) == 210
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

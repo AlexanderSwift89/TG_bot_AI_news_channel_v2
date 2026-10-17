@@ -97,9 +97,13 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d == "discovery is off for this owner", status.HTTP_409_CONFLICT, "discovery_off"),
     # Level P of the topic policy (step DS-4.4b, `app/discovery/policy/
     # post_level.py`): «Одобрить» of a material whose source is on an address a
-    # register excludes. A conflict: the request is fine, the material is not
-    # approvable while the source stays among its sources.
-    (lambda d: d.startswith("level P: a source of the material"), status.HTTP_409_CONFLICT, "source_excluded"),
+    # register excludes, or that names someone only doubtfully and waits for
+    # the administrator's decision. Conflicts: the request is fine, the
+    # material is not approvable until the source goes or the decision comes.
+    # Codes of their own: `source_excluded` is the catalogue's (step 2.8), and
+    # one code with two texts showed the console the catalogue's.
+    (lambda d: d.startswith("level P: a source of the material"), status.HTTP_409_CONFLICT, "material_source_excluded"),
+    (lambda d: d.startswith("level P: a mention in the material"), status.HTTP_409_CONFLICT, "mentions_pending"),
     (lambda d: d.startswith("topic slug must be"), status.HTTP_422_UNPROCESSABLE_CONTENT, "topic_slug_invalid"),
     (lambda d: d == "brief is not awaiting a decision", status.HTTP_409_CONFLICT, "brief_not_pending"),
     (lambda d: d.startswith("brief must be classified under the policy in force"), status.HTTP_409_CONFLICT, "brief_stale"),
@@ -194,6 +198,8 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "comparison not found",
         # Another owner's run of Discovery v2 -- and so its pool (step DS-3.7).
         "run not found",
+        # An entry a material does not name doubtfully (level P, step DS-4.4b).
+        "mention not found",
     }, status.HTTP_404_NOT_FOUND, "not_found"),
     # The slug in a channel showcase's address (`channel-showcase-v1`).
     (lambda d: d.startswith("showcase slug must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "showcase_slug_invalid"),

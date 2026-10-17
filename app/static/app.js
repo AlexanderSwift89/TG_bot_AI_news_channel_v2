@@ -2250,6 +2250,9 @@ function ownerScopeIsAll() {
 
 function withOwnerScope(url) {
   if (!isAdmin || ownerScope === OWNER_SCOPE_OWN) return url;
+  // A call that names its owner keeps it: the queue of level P decides on
+  // a material of whoever owns it, whatever desk is on screen (step DS-4.4b).
+  if (/[?&]owner=/.test(url)) return url;
   if (!OWNER_SCOPED_PREFIXES.some((prefix) => url.startsWith(prefix))) return url;
   return `${url}${url.includes("?") ? "&" : "?"}owner=${encodeURIComponent(ownerScope)}`;
 }
@@ -4631,6 +4634,8 @@ function renderDraftDetails(draft) {
   void loadSurfaces(draft ? draft.draft_id : null, draft ? draft.state : null);
   // The shadow's comparison of the draft's post date (step DS-3.8b), fire-and-forget like the surfaces.
   if (typeof loadShadow === "function") void loadShadow(draft);
+  // Level P: why «Одобрить» waits, and the matches the administrator decides (step DS-4.4b).
+  if (typeof renderLevelP === "function") void renderLevelP("post", draft);
   if (!draft) {
     document.getElementById("draftLabel").textContent = t("desk.draftNone");
     document.getElementById("draftTitle").textContent = t("desk.draftTitle");
@@ -5312,6 +5317,7 @@ function fillSecurityFilters() {
     "policy_sync_accepted",
     "topic_input_paused",
     "topic_held_for_review",
+    "policy_mention_decided",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;
@@ -11789,6 +11795,8 @@ function setDigestBusy(busy) {
 }
 
 function renderDigestDetails(digest) {
+  // Level P, as on the desk (step DS-4.4b).
+  if (typeof renderLevelP === "function") void renderLevelP("digest", digest);
   const label = document.getElementById("digestLabel");
   const title = document.getElementById("digestTitle");
   const meta = document.getElementById("digestMeta");
@@ -12481,6 +12489,289 @@ async function runShadowAction(context, request, doneKey, focusKey) {
       if (node) node.focus();
     }
   }
+}
+
+// --- Level P: the administrator's check of a doubtful match of a name (step DS-4.4b) -------------
+//
+// `docs/discovery/07-topic-policy.md` §6 finds a name in a text «с ручной
+// проверкой спорных совпадений администратором». A card says why «Одобрить»
+// waits -- an excluded source, a doubtful match -- to whoever reads it, and
+// names nobody: the moderator gets the count of `level_p`. The administrator
+// also gets the matches -- the entry of the register, where and how the text
+// names it, an excerpt -- and the two answers, «Это он/она — поставить пометку»
+// and «Совпадение имён — без пометки»: on the card of the material
+// (`GET`/`POST /api/moderation/mentions/{kind}/{key}`, the desk's `?owner=`) and
+// in the queue of the desk's side panel, every owner's
+// (`GET /api/admin/discovery/mentions`, the material's own `?owner=`). The
+// overview of every owner decides nothing. A name, an excerpt and a headline
+// are text nodes only.
+
+const MENTION_KINDS = new Set(["extremist", "liquidated", "terrorist", "foreign_agent", "undesirable"]);
+const MENTION_PLACES = new Set(["text_ru", "text_en", "source", "version"]);
+const MENTION_DECISIONS = [
+  ["mark", "mentions.mark", "btn tonal"],
+  ["dismiss", "mentions.dismiss", "btn"],
+];
+const LEVEL_P_TARGETS = {
+  post: { note: "deskLevelPNote", mentions: "deskLevelPMentions" },
+  digest: { note: "digestLevelPNote", mentions: "digestLevelPMentions" },
+};
+
+let mentionDecisionInFlight = false;
+const levelPTickets = { post: 0, digest: 0 };
+let mentionsQueueTicket = 0;
+
+function mentionPath(kind, key, owner) {
+  const path = `/api/moderation/mentions/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`;
+  return owner ? `${path}?owner=${encodeURIComponent(owner)}` : path;
+}
+
+function levelPNoteText(levelP) {
+  if (!levelP) return "";
+  const parts = [];
+  const excluded = Array.isArray(levelP.excluded_sources) ? levelP.excluded_sources.length : 0;
+  if (excluded) parts.push(t("levelP.sourcesExcluded", { count: excluded }));
+  const pending = Number(levelP.mentions_pending) || 0;
+  if (pending) parts.push(t("levelP.mentionsPending", { count: pending }));
+  return parts.join(" ");
+}
+
+// The registers of `app/discovery/policy/content/sources.py`, by code.
+const MENTION_REGISTERS = new Set([
+  "extremist_orgs", "extremist_materials", "undesirable", "foreign_agents", "cbr_warning", "terrorist_orgs",
+  "piracy", "manual",
+]);
+
+function mentionRegisterText(code) {
+  return MENTION_REGISTERS.has(code) ? t(`mentions.register.${code}`) : String(code || "");
+}
+
+function mentionKindText(kind) {
+  return MENTION_KINDS.has(kind) ? t(`mentions.kind.${kind}`) : String(kind || "");
+}
+
+// The excerpt with the words the match found marked: text nodes and a `<mark>`.
+function mentionExcerpt(place) {
+  const line = document.createElement("p");
+  line.className = "level-p-mention__place";
+  const where = document.createElement("span");
+  where.className = "level-p-mention__where";
+  where.textContent = t(`mentions.where.${MENTION_PLACES.has(place.where) ? place.where : "text_ru"}`);
+  line.append(where, " ");
+  const excerpt = String(place.excerpt || "");
+  const found = String(place.found || "");
+  const at = found ? excerpt.indexOf(found) : -1;
+  if (at < 0) {
+    line.append(excerpt);
+    return line;
+  }
+  const marked = document.createElement("mark");
+  marked.textContent = found;
+  line.append(excerpt.slice(0, at), marked, excerpt.slice(at + found.length));
+  return line;
+}
+
+function mentionStatusText(mention) {
+  if (mention.pending || !mention.decision) return t("mentions.pending");
+  // The service writes naive UTC; the reader's clock shows it.
+  const at = String(mention.decided_at || "");
+  const utc = at && !/[zZ]$|[+-]\d{2}:?\d{2}$/.test(at) ? `${at}Z` : at;
+  return t(mention.decision === "mark" ? "mentions.decidedMark" : "mentions.decidedDismiss", {
+    by: mention.decided_by || "n/a",
+    date: utc ? formatDate(utc) : "n/a",
+  });
+}
+
+// One material's matches, each with its two answers. `owner` -- the account a
+// decision goes out under (`?owner=`): the material's own from the queue,
+// none on a card, which rides the desk's scope.
+function renderMentionEntries(container, item, owner, onDecided) {
+  container.replaceChildren();
+  const readOnly = ownerScopeIsAll();
+  (Array.isArray(item.mentions) ? item.mentions : []).forEach((mention) => {
+    const block = document.createElement("div");
+    block.className = "level-p-mention";
+    const entry = document.createElement("p");
+    entry.className = "level-p-mention__entry";
+    entry.textContent = t("mentions.entry", { name: mention.name || "", kind: mentionKindText(mention.kind) });
+    block.appendChild(entry);
+    (Array.isArray(mention.places) ? mention.places : []).forEach((place) => block.appendChild(mentionExcerpt(place)));
+    const status = document.createElement("p");
+    status.className = "level-p-mention__status";
+    status.textContent = mentionStatusText(mention);
+    block.appendChild(status);
+    const actions = document.createElement("div");
+    actions.className = "level-p-mention__actions";
+    MENTION_DECISIONS.forEach(([decision, key, className]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.textContent = t(key);
+      const disabled = readOnly || mentionDecisionInFlight || mention.decision === decision;
+      button.disabled = disabled;
+      button.setAttribute("aria-disabled", String(disabled));
+      button.addEventListener("click", () => void decideMention(item, mention, decision, owner, onDecided));
+      actions.appendChild(button);
+    });
+    block.appendChild(actions);
+    container.appendChild(block);
+  });
+}
+
+async function decideMention(item, mention, decision, owner, onDecided) {
+  if (mentionDecisionInFlight) return;
+  mentionDecisionInFlight = true;
+  try {
+    await apiFetch(mentionPath(item.kind, item.key, owner), {
+      method: "POST",
+      body: JSON.stringify({ entry: mention.entry, decision }),
+    });
+    showToast(t("mentions.saved"), "success");
+  } catch (error) {
+    showToast(t("mentions.decideFailed", { detail: error.message }), "error");
+  } finally {
+    mentionDecisionInFlight = false;
+  }
+  if (typeof onDecided === "function") await onDecided();
+}
+
+// The material the desk or the digest tab shows, read again after a decision:
+// its card says whether «Одобрить» is open now.
+async function reloadAfterMentionDecision(kind) {
+  await loadMentionsQueue();
+  if (kind === "digest") {
+    await loadDigests();
+  } else {
+    await loadPendingDrafts();
+  }
+}
+
+// Called with every material a card shows: the reason line, and the matches for the administrator.
+async function renderLevelP(kind, material) {
+  const target = LEVEL_P_TARGETS[kind];
+  if (!target) return;
+  const note = document.getElementById(target.note);
+  const box = document.getElementById(target.mentions);
+  if (!note || !box) return;
+  levelPTickets[kind] += 1;
+  const ticket = levelPTickets[kind];
+  const text = material ? levelPNoteText(material.level_p) : "";
+  note.textContent = text;
+  note.classList.toggle("hidden", !text);
+  box.replaceChildren();
+  box.classList.add("hidden");
+  const key = !material ? "" : kind === "digest" ? (material.body_ru ? digestEntityKey(material) : "") : material.draft_id;
+  if (!key || !isAdmin || !isModeratorAuthorized) return;
+  let data;
+  try {
+    data = await apiFetch(mentionPath(kind, key));
+  } catch (_) {
+    // Not this desk's material any more, or the check is unavailable: the
+    // reason line above stays, and the queue of the side panel has the rest.
+    return;
+  }
+  if (ticket !== levelPTickets[kind]) return;
+  const item = data && data.item;
+  if (!item || !Array.isArray(item.mentions) || !item.mentions.length) return;
+  const title = document.createElement("p");
+  title.className = "level-p-mentions__title";
+  title.textContent = t("mentions.cardTitle");
+  const entries = document.createElement("div");
+  entries.className = "level-p-queue";
+  renderMentionEntries(entries, item, "", () => reloadAfterMentionDecision(kind));
+  box.append(title, entries);
+  box.classList.remove("hidden");
+}
+
+function mentionMaterialLabel(item) {
+  const key = item.kind === "digest" ? "mentions.materialDigest" : "mentions.materialPost";
+  return t(key, { date: item.date || "n/a", title: item.title || "—" });
+}
+
+function mentionOwnerLabel(item) {
+  return t("mentions.owner", { owner: item.owner ? ownerLabel(item.owner) : "n/a" });
+}
+
+function renderMentionsQueue(data) {
+  const queue = document.getElementById("mentionsQueue");
+  const excludedBlock = document.getElementById("mentionsExcludedBlock");
+  const excludedList = document.getElementById("mentionsExcluded");
+  const status = document.getElementById("mentionsStatus");
+  if (!queue || !excludedBlock || !excludedList || !status) return;
+  queue.replaceChildren();
+  excludedList.replaceChildren();
+  const items = data && Array.isArray(data.items) ? data.items : [];
+  const excluded = data && Array.isArray(data.excluded) ? data.excluded : [];
+  const pending = items.reduce((sum, item) => sum + (Number(item.pending) || 0), 0);
+  setExpansionState("mentionsState", pending ? t("mentions.count", { count: pending }) : "", pending ? "attention" : "");
+  // Work waiting opens the panel by itself (`openExpansion`).
+  if (pending || excluded.length) openExpansion("mentionsPanel");
+  status.textContent = items.length ? "" : t("mentions.empty");
+  status.classList.remove("is-error");
+  items.forEach((item) => {
+    const card = document.createElement("div");
+    card.className = "level-p-material";
+    const head = document.createElement("p");
+    head.className = "level-p-material__head";
+    head.textContent = mentionMaterialLabel(item);
+    const meta = document.createElement("p");
+    meta.className = "level-p-material__meta";
+    meta.textContent = `${mentionOwnerLabel(item)} · ${t(`state.${item.state}`)}`;
+    const entries = document.createElement("div");
+    entries.className = "level-p-queue";
+    const owner = item.owner && item.owner.account_id ? item.owner.account_id : "";
+    renderMentionEntries(entries, item, owner, () => reloadAfterMentionDecision(item.kind));
+    card.append(head, meta, entries);
+    queue.appendChild(card);
+  });
+  excludedBlock.classList.toggle("hidden", !excluded.length);
+  excluded.forEach((item) => {
+    const card = document.createElement("div");
+    card.className = "level-p-material";
+    const head = document.createElement("p");
+    head.className = "level-p-material__head";
+    head.textContent = mentionMaterialLabel(item);
+    const meta = document.createElement("p");
+    meta.className = "level-p-material__meta";
+    meta.textContent = `${mentionOwnerLabel(item)} · ${t(`state.${item.state}`)}`;
+    card.append(head, meta);
+    (Array.isArray(item.sources) ? item.sources : []).forEach((source) => {
+      const line = document.createElement("p");
+      line.className = "level-p-mention__place";
+      line.textContent = t("mentions.excludedSource", { url: source.url || "", register: mentionRegisterText(source.register) });
+      card.appendChild(line);
+    });
+    excludedList.appendChild(card);
+  });
+}
+
+// The queue of the side panel: the administrator's alone, every owner's.
+async function loadMentionsQueue() {
+  const panel = document.getElementById("mentionsPanel");
+  if (!panel) return;
+  mentionsQueueTicket += 1;
+  const ticket = mentionsQueueTicket;
+  if (!isAdmin || !isModeratorAuthorized) {
+    renderMentionsQueue(null);
+    return;
+  }
+  let data;
+  try {
+    data = await apiFetch("/api/admin/discovery/mentions");
+  } catch (error) {
+    if (ticket !== mentionsQueueTicket) return;
+    renderMentionsQueue(null);
+    const status = document.getElementById("mentionsStatus");
+    if (status) {
+      status.textContent = t("mentions.loadFailed", { detail: error.message });
+      status.classList.add("is-error");
+    }
+    setExpansionState("mentionsState", t("mentions.stateFailed"), "error");
+    openExpansion("mentionsPanel");
+    return;
+  }
+  if (ticket !== mentionsQueueTicket) return;
+  renderMentionsQueue(data);
 }
 
 // --- Spend ----------------------------------------------------------------
@@ -15416,6 +15707,8 @@ async function signOut() {
   await loadDeskDates();
   await loadPendingDrafts();
   await loadDigests();
+  // Level P's queue of doubtful matches of a name, every owner's: the administrator's (step DS-4.4b).
+  if (typeof loadMentionsQueue === "function") await loadMentionsQueue();
   await loadProviderSettings();
   await loadGenerationProfile();
   await loadTopicPlan();
@@ -15783,6 +16076,8 @@ async function reloadOwnedViews() {
   await loadDeskDates();
   await loadPendingDrafts();
   await loadDigests();
+  // Level P's queue of doubtful matches of a name, every owner's: the administrator's (step DS-4.4b).
+  if (typeof loadMentionsQueue === "function") await loadMentionsQueue();
   await loadProviderSettings();
   await loadGenerationProfile();
   await loadTopicPlan();

@@ -68,6 +68,12 @@ once more at the cutoff by the registers of that moment (`07` §1.2, principle
   (`app/policy_marks.py`, its aliases and cases), in the titles, the lead or
   the full text, or the material on its domain. No penalty of the ranking
   (`07`, «Передать ролям», role 5): the author and the moderator are told.
+  A name is read as level P reads it (`app.discovery.policy.mentions`, step
+  DS-4.4b): an organisation's name of several words, a one-word name in the
+  forms of its declension -- never a word that only begins like it -- and a
+  person in any order of «Фамилия Имя Отчество». Level P footnotes the first
+  and asks the administrator about the other two; here each is «нужна
+  пометка» alike, so a candidate is flagged exactly when its post may need one.
 
 **Why the dictionaries read the titles and the lead, and not the full text.**
 They are the policy's words for a topic -- a request of a few lines -- and a
@@ -95,9 +101,9 @@ from app.discovery.policy.catalogue import (
     TIER_FORBIDDEN,
     Catalogue,
 )
-from app.discovery.policy.fold import PatternSet, fold, name_pattern
 from app.discovery.policy.gates import BLOCK, PASS, GateDecision, QueryGates
 from app.discovery.policy.index import ENTITY_ORGANISATION, PolicyIndex, name_key
+from app.discovery.policy.mentions import MentionIndex
 from app.discovery.policy.terms import SIGNAL_STRONG, reader
 from app.policy_marks import policy_marks
 from app.prompts.grades import LABEL_NEEDED
@@ -206,24 +212,15 @@ class MaterialGate:
             category = REGISTER_CATEGORIES.get(name.register)
             if category is not None and name.entity_kind == ENTITY_ORGANISATION and name.normalized:
                 self.publishers.setdefault(name.normalized, category)
-        self._marked: PatternSet | None = None
+        self._marked: MentionIndex | None = None
         self._operational: dict[str, frozenset[str]] | None = None
 
     @property
-    def marked(self) -> PatternSet:
-        """The names of the registers that call for a mark -- organisations, people, resources -- as the gates match them."""
+    def marked(self) -> MentionIndex:
+        """The names of the registers that call for a mark -- organisations, people, resources -- as level P reads them."""
 
         if self._marked is None:
-            self._marked = PatternSet(
-                filter(
-                    None,
-                    (
-                        name_pattern(name.normalized, f"{name.register}:{name.entry_ref}")
-                        for name in self.index.names
-                        if name.mark_kind and name.normalized
-                    ),
-                )
-            )
+            self._marked = MentionIndex(name for name in self.index.names if name.mark_kind and name.normalized)
         return self._marked
 
     def _operational_terms(self) -> dict[str, frozenset[str]]:
@@ -267,7 +264,7 @@ class MaterialGate:
             None,
         )
         texts = [*about, *([text] if text else [])]
-        named = any(self.marked.found(fold(part)) for part in texts) if self.marked.size else False
+        named = bool(self.marked.mentions(texts)) if self.marked else False
         if not named:
             named = bool(policy_marks(texts, language="ru", urls=[url for url in urls if url]))
         return MaterialCheck(forbidden=forbidden, codes=tuple(signal.code for signal in signals), label_needed=named)

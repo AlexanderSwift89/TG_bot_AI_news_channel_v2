@@ -15,9 +15,10 @@ policy v1, the same policy in code (decision R-D4; step DS-1.2 of
 
 The parts of the policy that act -- the gates Q1-Q9 (step 1.4), the
 classification of a topic at level T (step 1.5), the names index of the
-registers (step 1.3b), level P of a post (step 4.4b, `post_level.py`) --
-arrive as modules of their own beside these, so that each step changes its
-own file.
+registers (step 1.3b), level P of a post (step 4.4b, `post_level.py`; the
+reading of a name it shares with level M, `mentions.py`; a material's texts
+and the administrator's decisions, `mention_check.py`) -- arrive as modules
+of their own beside these, so that each step changes its own file.
 """
 
 from app.discovery.policy.catalogue import CATALOGUE, POLICY_VERSION

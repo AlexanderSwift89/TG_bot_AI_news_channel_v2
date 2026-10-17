@@ -4509,6 +4509,39 @@ a.shadow-source__title { color: var(--md-sys-color-primary); }
 .live-day__actions .btn { flex: 1 1 10rem; }
 .live-day__status:empty { display: none; }
 .live-day__status.is-error { color: var(--md-sys-color-error); }
+
+/* Level P (step DS-4.4b): why «Одобрить» waits, and the doubtful matches of a
+   name on a card and in the desk's queue. Attention, not failure: a match
+   waiting for a decision is work, so the warning colour marks the words alone. */
+.level-p-note { margin-top: 12px; }
+.level-p-mentions { display: grid; gap: 10px; margin-top: 10px; min-width: 0; }
+.level-p-mentions__title { margin: 0; font: var(--md-sys-typescale-title-small); }
+.level-p-queue { display: grid; gap: 12px; min-width: 0; }
+.level-p-material {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-medium);
+}
+.level-p-material__head { margin: 0; font: var(--md-sys-typescale-title-small); overflow-wrap: anywhere; }
+.level-p-material__meta { margin: 0; font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+.level-p-mention { display: grid; gap: 6px; min-width: 0; }
+.level-p-mention__entry { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.level-p-mention__place { margin: 0; font: var(--md-sys-typescale-body-small); overflow-wrap: anywhere; }
+.level-p-mention__where { color: var(--md-sys-color-on-surface-variant); }
+.level-p-mention__place mark {
+  padding: 0 2px;
+  border-radius: 4px;
+  background: var(--md-sys-color-warning-container);
+  color: var(--md-sys-color-on-warning-container);
+}
+.level-p-mention__status { margin: 0; font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+.level-p-mention__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.level-p-mention__actions .btn { flex: 1 1 12rem; }
+.level-p-status:empty { display: none; }
+.level-p-status.is-error { color: var(--md-sys-color-error); }
 /* Fields at 16 px on a touch device and in a narrow window (guide §8).
    iOS Safari zooms into a focused field whose text is under 16 px and leaves
    the page zoomed. It decides on the device, not the width: an iPhone held

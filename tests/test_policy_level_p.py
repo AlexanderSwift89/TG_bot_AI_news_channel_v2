@@ -9,14 +9,16 @@ channel; it is the condition of any `live`, the administrator's included
 §7.3 give the two rules level P checks:
 
 - «МП-1» by the *current* index of the registers (POL-07): a post that names an
-  organisation or a person of a register gets the footnote of its kind -- an
-  extremist organisation, one liquidated as extremist, a terrorist one, a
-  foreign agent, an undesirable organisation -- in every public copy, the
-  English edition and an adapted messenger version included, in the shape
-  step DS-0.11b gave the footnotes of Meta and of the LGBT movement: a
-  paragraph after the text, and in a message a service line outside the
-  editor's 700 characters. The wording waits for the lawyer (Ju-3): these are
-  the drafts of `07` §6.
+  organisation of a register gets the footnote of its kind -- an extremist
+  organisation, one liquidated as extremist, a terrorist one, a foreign agent,
+  an undesirable organisation -- in every public copy, the English edition and
+  an adapted messenger version included, in the shape step DS-0.11b gave the
+  footnotes of Meta and of the LGBT movement: a paragraph after the text, and
+  in a message a service line outside the editor's 700 characters. The wording
+  waits for the lawyer (Ju-3): these are the drafts of `07` §6. A person and a
+  one-word name are doubtful matches the administrator decides on
+  (`tests/test_policy_mentions.py`, the review of DS-4.4b): the foreign agent
+  footnoted here at once is an outlet.
 - «МП-2» by `source_links`: a source on an address a register excludes -- a
   foreign agent's site or page, an undesirable organisation's, a material of
   the federal list, the administrator's lists -- blocks «Одобрить» on the
@@ -152,9 +154,9 @@ NAMED = {
         "The model learned to spot the propaganda of the Vymyshlenny Front.",
     ),
     "foreign_agent": (
-        AGENT,
-        "Пётр Вымышленный прокомментировал выпуск модели.",
-        "Petr Vymyshlenny commented on the release.",
+        MEDIA,
+        "«Вымышленные вести» прокомментировали выпуск модели.",
+        "The Vymyshlennye Vesti commented on the release.",
     ),
     "undesirable": (
         INITIATIVE,
@@ -353,17 +355,17 @@ def test_the_site_marks_a_name_of_the_registers_by_its_kind_in_both_editions(
 def test_a_source_headline_naming_a_name_of_the_registers_marks_the_card(
     registers: AINewsService, sample_raw_items
 ) -> None:
-    """`07` §6 (3): the headline of a source in the list names the person."""
+    """`07` §6 (3): the headline of a source in the list names the organisation."""
 
     service = registers
     draft_id = _published_post(service, sample_raw_items)
     _rewrite_post(service, draft_id, PLAIN_POST_RU, PLAIN_POST_EN)
-    _rewrite_sources(service, draft_id, [{"title": "Пётр Вымышленный дал интервью", "url": "https://example.com/i"}])
+    _rewrite_sources(service, draft_id, [{"title": "«Вымышленные вести» взяли интервью", "url": "https://example.com/i"}])
 
     post = _client(service).get("/api/public/posts/latest").json()["item"]
 
-    assert post["body_ru"] == f"{PLAIN_POST_RU}\n\n{footnote(AGENT, 'foreign_agent')}"
-    assert post["body_en"] == f"{PLAIN_POST_EN}\n\n{footnote(AGENT, 'foreign_agent', 'en')}"
+    assert post["body_ru"] == f"{PLAIN_POST_RU}\n\n{footnote(MEDIA, 'foreign_agent')}"
+    assert post["body_en"] == f"{PLAIN_POST_EN}\n\n{footnote(MEDIA, 'foreign_agent', 'en')}"
 
 
 def test_one_footnote_per_entry_in_the_order_the_text_names_them(registers: AINewsService, sample_raw_items) -> None:
@@ -373,14 +375,14 @@ def test_one_footnote_per_entry_in_the_order_the_text_names_them(registers: AINe
     draft_id = _published_post(service, sample_raw_items)
     body_ru = (
         "Открытая модель для агентов\n\n«Вымышленная инициатива» опубликовала доклад.\n\n"
-        "Его прокомментировал Пётр Вымышленный, а потом Вымышленный Пётр Петрович ещё раз."
+        "Его прокомментировали «Вымышленные вести», а потом Издание «Вымышленные вести» ещё раз."
     )
     _rewrite_post(service, draft_id, body_ru, PLAIN_POST_EN)
 
     post = _client(service).get("/api/public/posts/latest").json()["item"]
 
     assert post["body_ru"] == (
-        f"{body_ru}\n\n{footnote(INITIATIVE, 'undesirable')}\n\n{footnote(AGENT, 'foreign_agent')}"
+        f"{body_ru}\n\n{footnote(INITIATIVE, 'undesirable')}\n\n{footnote(MEDIA, 'foreign_agent')}"
     )
 
 
@@ -444,7 +446,7 @@ def test_the_channel_showcase_marks_a_post_of_a_moderator(
 
     item = _showcase_item(registers, sample_raw_items, moderator_id, their_max, body_ru, body_en)
 
-    assert item["body_ru"] == f"{body_ru}\n\n{footnote(AGENT, 'foreign_agent')}"
+    assert item["body_ru"] == f"{body_ru}\n\n{footnote(MEDIA, 'foreign_agent')}"
 
 
 # --- МП-1: the messages in MAX and Telegram ------------------------------------------------------
@@ -461,10 +463,10 @@ def test_max_and_telegram_carry_the_footnotes_after_the_text_as_service_lines(
         payload = _payload(service, surface_id, "post", approved_draft.draft_id)
         rendered = publisher.render(payload)
         text = rendered.text
-        lines = [f"<i>{html.escape(footnote(UNION, 'extremist'))}</i>", f"<i>{html.escape(footnote(AGENT, 'foreign_agent'))}</i>"]
+        lines = [f"<i>{html.escape(footnote(UNION, 'extremist'))}</i>", f"<i>{html.escape(footnote(MEDIA, 'foreign_agent'))}</i>"]
         assert "\n".join(lines) in text
         # After the theses, before the reading link; outside the editor's 700.
-        assert text.index("Пётр Вымышленный прокомментировал") < text.index(lines[0]) < text.index("<a href=")
+        assert text.index("Вымышленные вести» прокомментировали") < text.index(lines[0]) < text.index("<a href=")
         assert rendered.visible_length == publisher.render(replace(payload, policy_marks=())).visible_length
 
 
@@ -587,8 +589,9 @@ def test_approve_is_refused_on_the_server_while_a_source_is_on_an_excluded_addre
     assert card["level_p"] == {
         "approve_allowed": False,
         "excluded_sources": [{"url": url, "register": "foreign_agents"}],
+        "mentions_pending": 0,
     }
-    assert (response.status_code, response.json()["code"]) == (409, "source_excluded")
+    assert (response.status_code, response.json()["code"]) == (409, "material_source_excluded")
     assert _state(service, draft.draft_id) == "awaiting_moderation"
     with pytest.raises(ValueError, match="level P"):
         service.moderate(draft.draft_id, request_id="level-p-direct", action="approve", actor="moderator")
@@ -604,7 +607,7 @@ def test_approve_passes_once_the_source_is_admissible_and_the_card_says_so(
 
     card = next(item for item in client.get("/api/moderation/pending").json()["items"] if item["draft_id"] == draft.draft_id)
 
-    assert card["level_p"] == {"approve_allowed": True, "excluded_sources": []}
+    assert card["level_p"] == {"approve_allowed": True, "excluded_sources": [], "mentions_pending": 0}
     assert "approve" in card["allowed_actions"]
     assert client.post(f"/api/moderation/{draft.draft_id}/approve", json={}).status_code == 200
 
@@ -625,7 +628,7 @@ def test_a_digest_with_a_source_on_an_excluded_address_is_not_approved(
 
     response = client.post(f"/api/moderation/digests/{WEEK_KEY}/approve", json={})
 
-    assert (response.status_code, response.json().get("code")) == (409, "source_excluded"), response.text
+    assert (response.status_code, response.json().get("code")) == (409, "material_source_excluded"), response.text
     with service.db.lock:
         state = service.db.conn.execute("SELECT state FROM weekly_summaries WHERE digest_id = ?", (WEEK_KEY,)).fetchone()["state"]
     assert state == "awaiting_moderation"
@@ -765,11 +768,16 @@ def test_the_snapshot_footnotes_the_entries_and_excludes_the_sources_by_the_inde
     level = PostLevel(load_index(listed_db))
 
     # Six entries of five kinds; the forms of one entry -- the register's,
-    # the quoted, a person's «Имя Фамилия» -- make one footnote.
+    # the quoted -- make one footnote. A person's are doubtful matches: one
+    # footnote once the administrator marked the person in the material.
     assert level.marked_entries == 6
-    assert level.footnotes(["Пётр Вымышленный и Вымышленный Пётр Петрович"], language="ru") == (
-        footnote(AGENT, "foreign_agent"),
+    assert level.footnotes(["«Вымышленные вести» и Издание «Вымышленные вести»"], language="ru") == (
+        footnote(MEDIA, "foreign_agent"),
     )
+    person = ["Пётр Вымышленный и Вымышленный Пётр Петрович"]
+    assert level.footnotes(person, language="ru") == ()
+    assert level.material(person).pending == ("foreign_agents:fa7",)
+    assert level.footnotes(person, language="ru", marked={"foreign_agents:fa7"}) == (footnote(AGENT, "foreign_agent"),)
     assert level.footnotes([None, "", "Ничего из реестров"], language="en") == ()
     # The order the copy names them in: the headline before the text.
     assert level.footnotes(["«Вымышленный фронт»", "«Вымышленный союз»"], language="en") == (
