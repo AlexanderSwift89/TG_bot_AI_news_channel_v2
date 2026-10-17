@@ -1129,24 +1129,82 @@ class Database:
               PRIMARY KEY(account_id, local_day, mode, kind, topic_slug)
             );
 
-            -- The shadow's blind comparison (step DS-3.8a, plan §4). One row
-            -- is one source on one of the two lists. `excerpt` is at most 300
-            -- characters (I-D7). `rating` stays null until the owner marks the
-            -- pair; `list_side` is v1 or v2, shown only after the mark.
-            -- The release that creates the table counts it in CHANGING.
-            CREATE TABLE IF NOT EXISTS discovery_shadow_ratings (
+            -- Schema S3a of Discovery v2 (step DS-3.8a, plan §2.3 and §4;
+            -- decisions R-D17, R-D18, R-D48): the shadow's blind comparison,
+            -- the acceptance metric of gate G-S3, kept for good. Two tables:
+            -- what is said of a whole day -- its run, the side v1 was shown
+            -- on, the one rating, who gave it and when, the run's price then --
+            -- is one row, and what is said of each source -- where it was
+            -- shown, its mark -- is a row of its own. One row a source with the
+            -- day's fields on each would let one day carry two ratings or two
+            -- sides. The release that creates them counts both in CHANGING.
+
+            -- The comparison of one shadow day of an owner. `run_id` -- the
+            -- run of the shadow whose pool gave the list of v2, or the one that
+            -- failed: no list then, and the day counts as a loss of G-S3
+            -- (`run_state = 'failed'`); the runs go after 90 days, this row
+            -- does not, so the metric is read from these two tables alone.
+            -- `run_reason` -- the run's code (I-D12). `draft_id` -- the first
+            -- draft v1 wrote for the day, whose sources are the other list;
+            -- `NULL` when v1 wrote none (a service account without the daily
+            -- draft, R-D44): the list of v2 is marked alone and nothing is
+            -- rated. `v1_side` -- 'A' or 'B', where v1 was shown, drawn at
+            -- random when the lists were taken (R-D18); `NULL` without two
+            -- lists. `k` -- the places of the issue of v2, the run's own.
+            -- `rating` -- v2 against v1 (`better`, `same`, `worse`), read from
+            -- the side the owner chose, with who and when; set once.
+            -- `cost_rub_micros` -- the run's price at the rating, in
+            -- micro-roubles (R-D48: shown with the sides, after the rating);
+            -- `NULL` before it, and when a part of the cost is in a currency
+            -- without a rate.
+            CREATE TABLE IF NOT EXISTS discovery_shadow_comparisons (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               account_id TEXT NOT NULL,
-              run_id TEXT NOT NULL,
               post_date TEXT NOT NULL,
               topic_slug TEXT NOT NULL,
-              list_side TEXT NOT NULL,
-              position INTEGER NOT NULL,
+              run_id TEXT NOT NULL UNIQUE,
+              run_state TEXT NOT NULL CHECK (run_state IN ('ready', 'partial', 'failed')),
+              run_reason TEXT,
+              draft_id TEXT,
+              v1_side TEXT CHECK (v1_side IS NULL OR v1_side IN ('A', 'B')),
+              k INTEGER NOT NULL CHECK (k >= 0),
+              rating TEXT CHECK (rating IS NULL OR rating IN ('better', 'same', 'worse')),
+              rated_by TEXT,
+              rated_at TEXT,
+              cost_rub_micros INTEGER,
+              created_at TEXT NOT NULL,
+              UNIQUE(account_id, post_date),
+              CHECK ((rating IS NULL) = (rated_at IS NULL) AND (rating IS NULL) = (rated_by IS NULL)),
+              CHECK (rating IS NULL OR v1_side IS NOT NULL),
+              CHECK (cost_rub_micros IS NULL OR (cost_rub_micros >= 0 AND rating IS NOT NULL))
+            );
+
+            -- The lists of a comparison as they were shown: one row a source of
+            -- one list, in its order -- v1's (`list_side = 'v1'`, the draft's
+            -- sources) or v2's (the issue of the run's pool). The address, the
+            -- site and the title, which plan §2.3 keeps for good (`07` §2.2),
+            -- and an excerpt of at most 300 characters (I-D7), never a text.
+            -- `label` -- the owner's mark of the source, the relevance of
+            -- `docs/discovery/09-evaluation.md` §2.4: 2 what the channel is read
+            -- for, 1 on the topic but secondary, 0 off the topic or no news;
+            -- who set it and when. Both lists are marked, so the marks do not
+            -- tell the lists apart before the rating; P@k of G-S3 is read from
+            -- the rows of v2. A row is written once, only its mark changes.
+            CREATE TABLE IF NOT EXISTS discovery_shadow_ratings (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              comparison_id INTEGER NOT NULL,
+              list_side TEXT NOT NULL CHECK (list_side IN ('v1', 'v2')),
+              position INTEGER NOT NULL CHECK (position >= 1),
               source_url TEXT NOT NULL,
               source_host TEXT NOT NULL,
+              title TEXT NOT NULL CHECK (length(title) <= 300),
               excerpt TEXT NOT NULL CHECK (length(excerpt) <= 300),
-              rating TEXT CHECK (rating IS NULL OR rating IN ('better', 'same', 'worse')),
-              created_at TEXT NOT NULL
+              label INTEGER CHECK (label IS NULL OR label IN (0, 1, 2)),
+              labeled_by TEXT,
+              labeled_at TEXT,
+              created_at TEXT NOT NULL,
+              UNIQUE(comparison_id, list_side, position),
+              CHECK ((label IS NULL) = (labeled_at IS NULL) AND (label IS NULL) = (labeled_by IS NULL))
             );
             """
         )

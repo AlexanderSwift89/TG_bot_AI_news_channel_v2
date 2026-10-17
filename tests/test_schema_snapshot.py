@@ -30,8 +30,10 @@ schema S1 of Discovery v2: the six tables of the topic policy and the brief --
 and the runs -- `owner_sources`, `discovery_runs`, `discovery_operations`,
 `discovery_quota_days` (`discovery-retrieval-v1`, step DS-2.1a). Additive as
 well: `user_version` still 4. `schema_v9.sql` is the shape before schema S3a of
-Discovery v2: `discovery_shadow_ratings`, the shadow's blind ratings
-(`discovery-modes-v1`, step DS-3.8a). Additive as well: `user_version` still 4.
+Discovery v2: the shadow's blind comparison -- `discovery_shadow_comparisons`,
+one row a day with its rating, and `discovery_shadow_ratings`, the sources of
+its two lists with their marks (`discovery-modes-v1`, step DS-3.8a). Additive
+as well: `user_version` still 4.
 The search file of Discovery v2,
 `data/discovery.sqlite3`, is another file with a version of its own and a
 snapshot of its own per version, `discovery_v<N>.sql` (`tests/test_discovery_store.py`).

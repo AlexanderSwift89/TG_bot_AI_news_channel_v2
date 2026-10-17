@@ -52,6 +52,15 @@ CREATE INDEX idx_discovery_runs_submit ON discovery_runs(state, submit_at)
 -- index sqlite_autoindex_discovery_runs_2 on discovery_runs
 (autoindex)
 
+-- index sqlite_autoindex_discovery_shadow_comparisons_1 on discovery_shadow_comparisons
+(autoindex)
+
+-- index sqlite_autoindex_discovery_shadow_comparisons_2 on discovery_shadow_comparisons
+(autoindex)
+
+-- index sqlite_autoindex_discovery_shadow_ratings_1 on discovery_shadow_ratings
+(autoindex)
+
 -- index idx_generation_usage_account on generation_usage
 CREATE INDEX idx_generation_usage_account ON generation_usage(account_id, local_day)
 
@@ -277,8 +286,11 @@ CREATE TABLE discovery_quota_days ( account_id TEXT NOT NULL, local_day TEXT NOT
 -- table discovery_runs on discovery_runs
 CREATE TABLE discovery_runs ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL UNIQUE, account_id TEXT NOT NULL, payer_account_id TEXT NOT NULL, mode TEXT NOT NULL, post_date TEXT NOT NULL, topic_slug TEXT NOT NULL, brief_version INTEGER NOT NULL, policy_version INTEGER NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, trigger TEXT NOT NULL DEFAULT 'schedule', state TEXT NOT NULL, submit_at TEXT, cutoff_at TEXT, generate_at TEXT, claimed_at TEXT, lease_until TEXT, params_json TEXT NOT NULL DEFAULT '{}', counters_json TEXT NOT NULL DEFAULT '{}', cost_rub_micros INTEGER, reason TEXT, trace_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT, UNIQUE(account_id, post_date, topic_slug, brief_version, attempt) )
 
+-- table discovery_shadow_comparisons on discovery_shadow_comparisons
+CREATE TABLE discovery_shadow_comparisons ( id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, post_date TEXT NOT NULL, topic_slug TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE, run_state TEXT NOT NULL CHECK (run_state IN ('ready', 'partial', 'failed')), run_reason TEXT, draft_id TEXT, v1_side TEXT CHECK (v1_side IS NULL OR v1_side IN ('A', 'B')), k INTEGER NOT NULL CHECK (k >= 0), rating TEXT CHECK (rating IS NULL OR rating IN ('better', 'same', 'worse')), rated_by TEXT, rated_at TEXT, cost_rub_micros INTEGER, created_at TEXT NOT NULL, UNIQUE(account_id, post_date), CHECK ((rating IS NULL) = (rated_at IS NULL) AND (rating IS NULL) = (rated_by IS NULL)), CHECK (rating IS NULL OR v1_side IS NOT NULL), CHECK (cost_rub_micros IS NULL OR (cost_rub_micros >= 0 AND rating IS NOT NULL)) )
+
 -- table discovery_shadow_ratings on discovery_shadow_ratings
-CREATE TABLE discovery_shadow_ratings ( id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, run_id TEXT NOT NULL, post_date TEXT NOT NULL, topic_slug TEXT NOT NULL, list_side TEXT NOT NULL, position INTEGER NOT NULL, source_url TEXT NOT NULL, source_host TEXT NOT NULL, excerpt TEXT NOT NULL CHECK (length(excerpt) <= 300), rating TEXT CHECK (rating IS NULL OR rating IN ('better', 'same', 'worse')), created_at TEXT NOT NULL )
+CREATE TABLE discovery_shadow_ratings ( id INTEGER PRIMARY KEY AUTOINCREMENT, comparison_id INTEGER NOT NULL, list_side TEXT NOT NULL CHECK (list_side IN ('v1', 'v2')), position INTEGER NOT NULL CHECK (position >= 1), source_url TEXT NOT NULL, source_host TEXT NOT NULL, title TEXT NOT NULL CHECK (length(title) <= 300), excerpt TEXT NOT NULL CHECK (length(excerpt) <= 300), label INTEGER CHECK (label IS NULL OR label IN (0, 1, 2)), labeled_by TEXT, labeled_at TEXT, created_at TEXT NOT NULL, UNIQUE(comparison_id, list_side, position), CHECK ((label IS NULL) = (labeled_at IS NULL) AND (label IS NULL) = (labeled_by IS NULL)) )
 
 -- table generation_usage on generation_usage
 CREATE TABLE generation_usage ( id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, local_day TEXT NOT NULL, actor TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT '', owner_kind TEXT NOT NULL DEFAULT 'none', owner_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, category TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0, provider TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, input_tokens INTEGER, input_cached_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, units INTEGER NOT NULL DEFAULT 0, currency TEXT, cost_micros INTEGER, rate_ids_json TEXT NOT NULL DEFAULT '[]', raw_usage_json TEXT NOT NULL DEFAULT '{}', error TEXT , account_id TEXT)

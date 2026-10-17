@@ -262,9 +262,12 @@ CHANGING: tuple[tuple[str, str], ...] = (
     # `owner_sources`, `discovery_runs` and `discovery_operations` moved to
     # PRESERVED in schema S3a (step DS-3.8a).
     ("discovery_quota_days", "SELECT COUNT(*) FROM discovery_quota_days"),
-    # Schema S3a (step DS-3.8a): the shadow ratings arrive with what will
-    # write them, so `None -> N` in PRESERVED would be a loss. The next schema
-    # commit preserves the count.
+    # Schema S3a (step DS-3.8a): the shadow's comparisons and the sources of
+    # their lists arrive with what will write them, so `None -> N` in
+    # PRESERVED would be a loss. Neither is ever deleted -- they are the
+    # acceptance metric of G-S3 -- so the schema commit after them preserves
+    # both counts (plan §4, step 5.2).
+    ("discovery_shadow_comparisons", "SELECT COUNT(*) FROM discovery_shadow_comparisons"),
     ("discovery_shadow_ratings", "SELECT COUNT(*) FROM discovery_shadow_ratings"),
 )
 
