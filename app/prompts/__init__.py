@@ -13,8 +13,9 @@ without a byte of text changing (step DS-0.7a of the Discovery v2 stage 2
 plan; Stage 1.1 queue item 5.10, R-50): `tests/test_prompt_snapshots.py`
 recorded every prompt the generator sends before the move and was not
 touched by it. The prompts of stage 2 -- the brief, the policy votes, the
-query plan (`app/prompts/plan.py`, step DS-2.7), the grades -- are born here,
-with a version and a schema.
+query plan (`app/prompts/plan.py`, step DS-2.7), the grades and the pairs of
+the grey zone (`app/prompts/grades.py`, step DS-3.3) -- are born here, with a
+version and a schema.
 
 A text change raises the prompt's `version`: `tests/test_prompt_catalogue.py`
 holds the version each text was recorded under and fails on a text that
@@ -27,6 +28,7 @@ from app.prompts.author import POST_SUMMARY, POST_SUMMARY_EMPTY, WEEKLY_DIGEST
 from app.prompts.brief import TOPIC_BRIEF
 from app.prompts.channel import DZEN_ADAPT, MESSENGER_ADAPT, MESSENGER_REVIEW, MESSENGER_REVISION
 from app.prompts.cover import IMAGE_PROMPT, LOCAL_COVER
+from app.prompts.grades import CANDIDATE_GRADES, STORY_PAIRS
 from app.prompts.plan import QUERY_PLAN
 from app.prompts.policy import POLICY_VERDICT
 from app.prompts.review import EDITORIAL_REVIEW, EDITORIAL_REVISION, FACT_CHECK, MODERATOR_REVISION
@@ -57,10 +59,13 @@ CATALOGUE: dict[str, PromptSpec] = {
         POLICY_VERDICT,
         TOPIC_BRIEF,
         QUERY_PLAN,
+        CANDIDATE_GRADES,
+        STORY_PAIRS,
     )
 }
 
 __all__ = [
+    "CANDIDATE_GRADES",
     "CATALOGUE",
     "DZEN_ADAPT",
     "EDITORIAL_REVIEW",
@@ -77,6 +82,7 @@ __all__ = [
     "POST_SUMMARY_EMPTY",
     "QUERY_PLAN",
     "SOURCE_TITLES",
+    "STORY_PAIRS",
     "TOPIC_BRIEF",
     "TOPIC_SELECTION",
     "TOPIC_SELECTION_LOCAL",
