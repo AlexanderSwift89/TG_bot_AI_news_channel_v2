@@ -109,6 +109,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
@@ -116,6 +117,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from app.db import lock_state
 from app.discovery import journal
+from app.discovery.paid import free_pool, submit_free
 from app.discovery.policy.catalogue import POLICY_VERSION
 from app.discovery.policy.gates import BLOCK, PASS
 from app.discovery.policy.index import PolicyIndex, load_index
@@ -177,9 +179,13 @@ DEADLINE_SECONDS = 10.0
 DNS_LOOKUP_SECONDS = 2.0
 # A lookup that outlives the wait cannot be cancelled; it still holds a slot
 # until the resolver returns. Past this many, another name is a timeout
-# rather than one more thread.
+# rather than one more queued lookup. The lookups run on a pool of
+# `app.discovery.paid` -- a thread of this module's own would be a queue past
+# the guard of `tests/test_owner_billing.py` -- with no context: a lookup spends
+# nothing.
 DNS_LOOKUP_IN_FLIGHT = 8
 _DNS_SLOTS = threading.BoundedSemaphore(DNS_LOOKUP_IN_FLIGHT)
+_DNS_POOL = free_pool(DNS_LOOKUP_IN_FLIGHT, name="discovery-dns")
 MAX_REDIRECTS = 5
 PAGE_BYTES = 2 * MIB
 FEED_BYTES = 10 * MIB
@@ -1370,39 +1376,26 @@ class Fetcher:
     def _names(self, host: str, port: int, budget: float) -> list[IPAddress | str]:
         """The resolver's answer, or a timeout once `budget` of wall time is gone.
 
-        `getaddrinfo` cannot be cancelled. The thread that outlives `budget`
-        keeps its slot of `_DNS_SLOTS` until the resolver returns, and then
-        lets it go; the fetch has already stopped.
+        `getaddrinfo` cannot be cancelled. A lookup that outlives `budget` keeps
+        its slot of `_DNS_SLOTS` and its thread of `_DNS_POOL` until the resolver
+        returns, and then lets both go; the fetch has already stopped.
         """
 
         if budget <= 0:
             raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
-        box: dict[str, object] = {}
-
-        def run() -> None:
-            try:
-                box["found"] = list(self.resolver(host, port))
-            except Exception as exc:  # noqa: BLE001 - re-raised on the caller's thread
-                box["error"] = exc
-
         if not _DNS_SLOTS.acquire(timeout=budget):
             raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
-        worker = threading.Thread(target=run, name="discovery-dns", daemon=True)
-        worker.start()
-        worker.join(budget)
-        if worker.is_alive():
-            threading.Thread(
-                target=lambda: (worker.join(), _DNS_SLOTS.release()),
-                name="discovery-dns-release",
-                daemon=True,
-            ).start()
-            raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK)
-        _DNS_SLOTS.release()
-        error = box.get("error")
-        if isinstance(error, Exception):
-            raise error
-        found = box.get("found")
-        return list(found) if isinstance(found, list) else []
+        try:
+            lookup = submit_free(_DNS_POOL, self.resolver, host, port)
+        except BaseException:
+            _DNS_SLOTS.release()
+            raise
+        lookup.add_done_callback(lambda _done: _DNS_SLOTS.release())
+        try:
+            found = lookup.result(timeout=budget)
+        except FuturesTimeout:
+            raise FetchError(REASON_TIMEOUT, gate=GATE_NETWORK) from None
+        return list(found)
 
     def _resolve(self, target: _Target, deadline: float, trace: _Trace) -> list[IPAddress]:
         """Item 3: every address of the name is global -- one lookup, and its answer is the one used."""
