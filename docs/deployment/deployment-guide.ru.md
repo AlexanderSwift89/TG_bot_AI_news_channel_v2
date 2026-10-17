@@ -488,6 +488,7 @@ apex, и отправка формы с `www` упала бы на preflight. Д
 | `PRODUCTION_API_BASE_URL` | `https://api.ainewsdesk.ru` |
 | `PRODUCTION_FRONTEND_URL` | `https://ainewsdesk.ru` |
 | `PRODUCTION_YANDEX_LOGIN_ENABLED` | `true` или не задана (`false`) |
+| `PRODUCTION_SMOKE_EXPECT_CONTENT` | необязательно; см. [02-github.ru.md](02-github.ru.md) §3 |
 | `REG_RU_REMOTE_PATH` | `/var/www/<пользователь>/data/www/ainewsdesk.ru` |
 | `REG_RU_SFTP_PORT` | `22` |
 

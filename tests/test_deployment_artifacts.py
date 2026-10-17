@@ -1014,6 +1014,7 @@ def test_the_deploy_runner_stays_on_ubuntu_24_04_and_repairs_the_ssh_key() -> No
     assert "printf '%s' \"$YC_SSH_PRIVATE_KEY\"" not in deploy
     assert "YC_SSH_KEY_PASSPHRASE" in deploy
     assert "steps.backend.outcome != 'skipped'" in deploy
+    assert "vars.PRODUCTION_SMOKE_EXPECT_CONTENT || 'false'" in deploy
 
     smoke = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
     assert '"$API_BASE_URL/healthz" | python' not in smoke

@@ -55,12 +55,13 @@ curl --fail --silent --show-error --max-time 20 --retry 3 \
   "$API_BASE_URL/api/auth/session" | python -c \
   "import json,sys; payload=json.load(sys.stdin); assert set(payload) == {'authenticated', 'role', 'password_reset'} and payload['authenticated'] is False and payload['role'] == 'guest' and isinstance(payload['password_reset'], bool), payload"
 
-# A release on a service that publishes daily must have a latest post; a
-# `null` item here is a regression (empty archive, broken serializer) that a
-# 200 hides. A brand-new instance has nothing yet: SMOKE_EXPECT_CONTENT=false.
+# A null item is an empty archive. This VM started that way: there was no
+# snapshot (2026-10-17), and deploy.yml sets SMOKE_EXPECT_CONTENT=false until
+# PRODUCTION_SMOKE_EXPECT_CONTENT is true. With the flag true, the null fails
+# the release -- a 200 that hides a query no longer returning the public post.
 curl --fail --silent --show-error --max-time 20 --retry 3 \
   "$API_BASE_URL/api/public/posts/latest" | python -c \
-  "import json,os,sys; payload=json.load(sys.stdin); assert os.environ.get('SMOKE_EXPECT_CONTENT','true') == 'false' or payload.get('item') is not None, 'posts/latest returned no item'"
+  "import json,os,sys; payload=json.load(sys.stdin); item=payload.get('item'); print('posts/latest: empty archive' if item is None else 'posts/latest: item present'); assert os.environ.get('SMOKE_EXPECT_CONTENT','true') == 'false' or payload.get('item') is not None, 'posts/latest returned no item'"
 
 # The checks above prove the process is up and serving static content. These
 # three prove the product is assembled -- each one used to pass while the service

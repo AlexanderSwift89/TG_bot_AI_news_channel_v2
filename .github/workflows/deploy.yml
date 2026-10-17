@@ -40,6 +40,10 @@ jobs:
       # не читает /runtime-config.js сервиса, у него свой, собранный здесь. Если
       # включить провайдера только на бэкенде, кнопка входа не появится.
       YANDEX_LOGIN_ENABLED: ${{ vars.PRODUCTION_YANDEX_LOGIN_ENABLED || 'false' }}
+      # This VM started with an empty database: there was no snapshot to restore
+      # (2026-10-17). A null latest post is that empty archive. Set the variable
+      # to true after the first public post; until then the smoke test allows it.
+      SMOKE_EXPECT_CONTENT: ${{ vars.PRODUCTION_SMOKE_EXPECT_CONTENT || 'false' }}
       YC_HOST: ${{ secrets.YC_HOST }}
       YC_USER: ${{ secrets.YC_USER }}
       REG_RU_HOST: ${{ secrets.REG_RU_HOST }}
