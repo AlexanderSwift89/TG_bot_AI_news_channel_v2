@@ -96,6 +96,15 @@ from tests import _frontend as fe
         ("comparison has unmarked sources: mark every source of both lists first", 409, "shadow_unmarked"),
         ("comparison cannot be rated: the day has no two lists", 409, "shadow_not_rateable"),
         ("shadow window must run forwards and span at most 366 days", 422, "shadow_window_invalid"),
+        # The day of `live` on the desk (step DS-3.7, `app/discovery/desk.py`).
+        ("discovery run of the day is still going", 409, "discovery_run_going"),
+        ("discovery day is thin: build it anyway or search again", 409, "discovery_thin_day"),
+        ("discovery found no pool for the day", 409, "discovery_no_pool"),
+        ("discovery issue is empty", 409, "discovery_issue_empty"),
+        ("discovery pool of the draft is gone", 409, "discovery_pool_gone"),
+        ("discovery is not live for this owner", 409, "discovery_not_live"),
+        ("search again is unavailable: not_today", 409, "search_again_unavailable"),
+        ("run not found", 404, "not_found"),
         (
             "window for yandexsearch web-async must be one of day, night: "
             "the pair is sold by window and has no price round the clock",

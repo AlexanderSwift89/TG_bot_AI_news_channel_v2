@@ -23,6 +23,11 @@ Starlette matches in the order of registration.
   mark of a source and the rating on `SIGNED_SCOPE` -- a person's judgement,
   the administrator's through `?owner=` for a service account of R-D44.
   Another owner's comparison, a source not of its lists: `404 not_found`.
+- The day of an owner in `live` on the desk (step DS-3.7,
+  `app/discovery/desk.py`): read on `MODERATOR_SCOPE` -- what the search did
+  for the post date, codes and numbers; «Искать заново» and «Собрать всё
+  равно» of one run on `SIGNED_SCOPE`, both paid by the owner and counted in
+  their day (R-D21). Another owner's run -- its pool -- is `404 not_found`.
 - The administrator -- `admin_auth`, which refuses the operations token that
   `moderator_auth` would count as an administrator: the queue of versions and
   disputes awaiting them, the decision on a version (with the catalogue's
@@ -142,6 +147,7 @@ from app.security_audit import (
     record_event,
 )
 from app.service import AINewsService
+from app.time_utils import format_local_datetime
 
 # The refusal of a topic by level T, as the save of a v1 plan answers it
 # (`app/api/settings.py`): `detail` the moderator's sentence, `refusal` the
@@ -691,6 +697,75 @@ def discovery_shadow_rate(
     except ValueError as exc:
         raise moderation_error(str(exc)) from exc
     return shadow_day_view(day)
+
+
+# --- the owner: the day of `live` on the desk (step DS-3.7) ---------------------------------------
+
+
+def _live_day(service: AINewsService, owner: str, post_date: str) -> dict[str, object]:
+    """`DiscoveryDesk.day_view`, with the topic's names and the run's moments in the service's local time."""
+
+    view = service.discovery_desk.day_view(owner, post_date)
+    topic = view.get("topic")
+    editorial = service.editorial_for(owner)
+    zone = service.settings.timezone
+    for name in ("cutoff_at", "generate_at"):
+        value = view.get(name)
+        view[f"{name}_local"] = format_local_datetime(datetime.fromisoformat(str(value)), zone) if value else None
+    view["topic_label"] = editorial.topic_label(str(topic)) if topic else None
+    view["topic_label_en"] = editorial.topic_label(str(topic), "en") if topic else None
+    return view
+
+
+@router.get("/api/moderation/discovery/day")
+def discovery_live_day(
+    post_date: date = Query(alias="date"),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The owner's day of `live` for a post date: running, a pool, a thin day, no pool -- and which buttons may go."""
+
+    owner = _one_owner(scope)
+    return _live_day(service, owner, post_date.isoformat())
+
+
+@router.post("/api/moderation/discovery/runs/{run_id}/search-again")
+def discovery_search_again(
+    run_id: str = Path(min_length=1, max_length=64),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Искать заново» (M5): a later attempt of the day's run, the owner's today, two a day; the day after it."""
+
+    owner = _one_owner(scope)
+    try:
+        run = service.search_day_again(run_id, owner_account_id=owner)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return {"run_id": run.run_id, "attempt": run.attempt, "day": _live_day(service, owner, run.post_date)}
+
+
+@router.post("/api/moderation/discovery/runs/{run_id}/build-anyway")
+def discovery_build_anyway(
+    run_id: str = Path(min_length=1, max_length=64),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Собрать всё равно» (`12` Д3): the day's draft from the run's thin issue, as it is; one a day."""
+
+    owner = _one_owner(scope)
+    try:
+        result = service.build_day_anyway(run_id, owner_account_id=owner, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return {
+        **result,
+        "previous_draft_id": result.get("previous_draft_id") or None,
+        "message": f"daily draft for {result['post_date']} is built from the search's few stories and queued for moderation",
+    }
 
 
 # --- the administrator: the queue and the decisions ---------------------------------------------

@@ -4496,6 +4496,19 @@ a.shadow-source__title { color: var(--md-sys-color-primary); }
 .shadow-price { display: grid; gap: 4px; }
 .shadow-status:empty { display: none; }
 .shadow-status.is-error { color: var(--md-sys-color-error); }
+/* The day of the search by the topic's description in the queue (steps DS-3.6b, DS-3.7) ----------
+   A notice where the queue would say the day is empty (`12` Д3): a state, never red -- red is an
+   action that broke (§2.4). «Собрать всё равно» and «Искать заново» are outlined buttons, the
+   desk's one filled button stays «Одобрить» (§1); at 320 px they stand one under the other (§8). */
+.live-day { display: grid; gap: 8px; min-width: 0; }
+.live-day__line,
+.live-day__note,
+.live-day__status { margin: 0; overflow-wrap: anywhere; }
+.live-day__note { font-size: 13px; }
+.live-day__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.live-day__actions .btn { flex: 1 1 10rem; }
+.live-day__status:empty { display: none; }
+.live-day__status.is-error { color: var(--md-sys-color-error); }
 /* Fields at 16 px on a touch device and in a narrow window (guide §8).
    iOS Safari zooms into a focused field whose text is under 16 px and leaves
    the page zoomed. It decides on the device, not the width: an iPhone held

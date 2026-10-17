@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -73,6 +73,7 @@ from app.prompts import (
     TRANSLATION,
     WEEKLY_DIGEST,
 )
+from app.prompts.author import SOURCE_EXCERPT_CHARS
 from app.time_utils import utc_now_naive
 from app.usage_tracking import (
     UsageRecord,
@@ -1076,6 +1077,10 @@ class ContentGenerator:
         # Protocol of the last author/editor review, persisted into draft
         # metadata and rendered as the quality panel in the Editorial desk.
         self.last_editorial_review: dict[str, object] = {}
+        # How much of a source's description the author's prompt and the
+        # editor's and fact-checker's source lines quote: v1's 400 characters,
+        # unless a block of `source_excerpts` says more (R-D29).
+        self.source_excerpt_chars = SOURCE_EXCERPT_CHARS
 
     def set_provider_overrides(
         self,
@@ -1170,6 +1175,27 @@ class ContentGenerator:
             yield definition
         finally:
             self.topic_catalogue = previous
+
+    @contextmanager
+    def source_excerpts(self, limit: int | None) -> Iterator[None]:
+        """Quote up to `limit` characters of each source's description for the block; `None` keeps v1's 400.
+
+        The issue of Discovery v2 hands the author and the fact-checker a lead
+        of 600 to 1 200 characters of the page's full text while it is kept
+        (decision R-D29, step DS-3.6b): a draft of v1 never enters such a block,
+        so its prompts stay byte for byte what they were. Put back on the way
+        out, also after an error.
+        """
+
+        if limit is None:
+            yield
+            return
+        previous = self.source_excerpt_chars
+        self.source_excerpt_chars = limit
+        try:
+            yield
+        finally:
+            self.source_excerpt_chars = previous
 
     def set_generation_profile(self, profile: GenerationProfile | None) -> None:
         """Apply the moderator's model and parameter preset.
@@ -1709,20 +1735,22 @@ class ContentGenerator:
         verdict.issues.extend(issues)
         verdict.advisory_notes.extend(notes)
 
-    @staticmethod
-    def _source_digest(items: list[NormalizedNewsItem]) -> list[str]:
+    def _source_digest(self, items: list[NormalizedNewsItem]) -> list[str]:
         """Source lines the editor and the fact-checker verify the body against."""
+        limit = self.source_excerpt_chars
         lines: list[str] = []
         for item in items:
             snippet = " ".join((item.summary or "").split())
-            if len(snippet) > 400:
-                snippet = f"{snippet[:397]}..."
+            if len(snippet) > limit:
+                snippet = f"{snippet[: limit - 3]}..."
             extra = f" Кратко: {snippet}" if snippet else ""
             lines.append(f"[{item.language}] {item.title}.{extra}")
         return lines
 
     @staticmethod
-    def source_digest_from_links(links: list[SourceLink]) -> list[str]:
+    def source_digest_from_links(
+        links: list[SourceLink], *, leads: Mapping[str, str] | None = None, limit: int = SOURCE_EXCERPT_CHARS
+    ) -> list[str]:
         """Source lines for a review of material that is already stored.
 
         A stored draft keeps its sources as title and URL; the summaries that fed
@@ -1730,6 +1758,10 @@ class ContentGenerator:
         therefore see the headlines alone on a re-review -- less than during
         generation, which is exactly why a claim they cannot confirm against a
         headline comes back as a grounding issue rather than a silent pass.
+
+        `leads` -- a draft of a pool of Discovery v2 has its sources' leads
+        again while their texts are kept (step DS-3.7), by the address of each:
+        quoted up to `limit` characters, the way the author's lines quote them.
         """
         lines: list[str] = []
         for link in links:
@@ -1738,7 +1770,11 @@ class ContentGenerator:
                 continue
             language = str(link.get("language") or "").strip()
             prefix = f"[{language}] " if language else ""
-            lines.append(f"{prefix}{title}.")
+            lead = " ".join(str((leads or {}).get(str(link.get("url") or "")) or "").split())
+            if len(lead) > limit:
+                lead = f"{lead[: limit - 3]}..."
+            extra = f" Кратко: {lead}" if lead else ""
+            lines.append(f"{prefix}{title}.{extra}")
         return lines
 
     def generate_weekly_digest(self, post_bodies: list[str], week_key: str) -> str:
@@ -3021,6 +3057,7 @@ class ContentGenerator:
             min_chars=self.settings.post_body_min_chars,
             max_chars=self.settings.post_body_max_chars,
             edition=self._topic_edition(topic),
+            excerpt_chars=self.source_excerpt_chars,
         )
 
     def _complete_text(

@@ -362,6 +362,9 @@ def moderation_generate_now(
 ) -> dict[str, object]:
     request = payload or GenerateDraftRequest()
     try:
+        # Discovery v2 (step DS-3.7, R-D13): a day of `live` without a pool is
+        # topped up here, on this thread, before the generation takes its lock.
+        service.prepare_day_generation(owner_account_id=auth.account_id, allow_skipped_day=request.allow_skipped_day)
         result = service.generate_daily_draft_now(
             allow_skipped_day=request.allow_skipped_day,
             actor=auth.audit_actor,

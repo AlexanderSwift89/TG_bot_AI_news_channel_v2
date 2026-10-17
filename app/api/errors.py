@@ -139,6 +139,18 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d.startswith("comparison has unmarked sources"), status.HTTP_409_CONFLICT, "shadow_unmarked"),
     (lambda d: d.startswith("comparison cannot be rated"), status.HTTP_409_CONFLICT, "shadow_not_rateable"),
     (lambda d: d.startswith("shadow window must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "shadow_window_invalid"),
+    # The day of an owner in `live` (step DS-3.7, `app/discovery/desk.py`): a
+    # run of the day still going, a thin day, no pool, an issue without a
+    # source, a draft's pool gone, the owner not in `live`, «Искать заново» not
+    # offered now. Conflicts: the request is well formed, and the answer
+    # changes with the day, not with the request.
+    (lambda d: d == "discovery run of the day is still going", status.HTTP_409_CONFLICT, "discovery_run_going"),
+    (lambda d: d.startswith("discovery day is thin"), status.HTTP_409_CONFLICT, "discovery_thin_day"),
+    (lambda d: d == "discovery found no pool for the day", status.HTTP_409_CONFLICT, "discovery_no_pool"),
+    (lambda d: d == "discovery issue is empty", status.HTTP_409_CONFLICT, "discovery_issue_empty"),
+    (lambda d: d == "discovery pool of the draft is gone", status.HTTP_409_CONFLICT, "discovery_pool_gone"),
+    (lambda d: d == "discovery is not live for this owner", status.HTTP_409_CONFLICT, "discovery_not_live"),
+    (lambda d: d.startswith("search again is unavailable"), status.HTTP_409_CONFLICT, "search_again_unavailable"),
     # "Everybody" is a listing notion: a card, a save or an action belongs to one
     # owner, and `?owner=all` names none of them. Every such refusal ends the
     # same way, so one rule covers the settings, a budget and a surface.
@@ -180,6 +192,8 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "excluded site not found",
         # Another owner's comparison of the shadow, or a source not of its lists (step DS-3.8b).
         "comparison not found",
+        # Another owner's run of Discovery v2 -- and so its pool (step DS-3.7).
+        "run not found",
     }, status.HTTP_404_NOT_FOUND, "not_found"),
     # The slug in a channel showcase's address (`channel-showcase-v1`).
     (lambda d: d.startswith("showcase slug must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "showcase_slug_invalid"),

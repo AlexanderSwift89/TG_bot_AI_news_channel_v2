@@ -24,6 +24,7 @@ from app.discovery.catalog import MAX_EXCLUDED as CATALOG_MAX_EXCLUDED
 from app.discovery.catalog import MAX_SOURCES as CATALOG_MAX_SOURCES
 from app.discovery.catalog import SEARCH_AWAITING as CATALOG_SEARCH_AWAITING
 from app.discovery.catalog import STATE_REFUSED as CATALOG_STATE_REFUSED
+from app.discovery.desk import DAY_DETAIL as DISCOVERY_DAY_DETAIL
 from app.discovery.disputes import Dispute, overturn_allowed
 from app.discovery.policy import decisions as journal
 from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
@@ -61,12 +62,14 @@ def _scheduler_stage(last_error: str | None, idle: dict[str, str]) -> dict[str, 
     failed run, so it waits like a desk before its window instead of turning
     red (`moderator-empty-topic-plan-v1`; red is for failures,
     `docs/design/material-guide.ru.md`, rule 2). So is a day whose rubric the
-    topic policy suspended: a decision, not a breakage (`12` K9).
+    topic policy suspended: a decision, not a breakage (`12` K9). And so is a
+    day of Discovery v2 that waits for the moderator -- thin, or without a pool
+    under the fallback `thin_day` (step DS-3.6b, `app/discovery/desk.py`).
     """
 
     if not last_error:
         return idle
-    if last_error.startswith((EMPTY_PLAN_DETAIL, TOPIC_SUSPENDED_DETAIL)):
+    if last_error.startswith((EMPTY_PLAN_DETAIL, TOPIC_SUSPENDED_DETAIL, DISCOVERY_DAY_DETAIL)):
         return {"name": "scheduler", "status": "pending", "result": last_error}
     return {"name": "scheduler", "status": "failed", "result": f"last generation failed: {last_error}"}
 

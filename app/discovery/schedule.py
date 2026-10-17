@@ -9,7 +9,11 @@ draft window (`draft_generation_time`), and counted back from it in minutes:
   over 45 minutes;
 - `cutoff_min` -- the cutoff into the pool: 10;
 - `site_min` -- the `site:` queries to the catalogue's sources the run does not
-  read by a feed, out of the draft's window: 180.
+  read by a feed, out of the draft's window: 180;
+- `grace_min` -- not a moment of the run but of the tick (step DS-3.6b, plan
+  §5): how long past `G` the tick of an owner in `live` waits for a run still
+  going before it takes the owner's fallback, 20 by default
+  (`app/discovery/desk.py`).
 
 A parameter of the platform: the operator sets it (`python -m
 app.discovery.schedule`), every value is checked against the bounds below
@@ -29,7 +33,11 @@ The bounds, each with its reason:
   `G`: an earlier search leaves the morning's news out of the day;
 - `site:` no later than `S` -- the run plans its `site:` batch with the main
   one, and `day_moments` never puts it after `S` -- and at most 360 minutes
-  before `G`.
+  before `G`;
+- the grace 5 to 60 minutes past `G`: less, and a cutoff late by a turn or two
+  sends a day with a pool on its way to the fallback; more, and the hour of the
+  moderator's review before the publication (`DRAFT_LEAD_TIME_HOURS`) is spent
+  waiting.
 """
 
 from __future__ import annotations
@@ -53,18 +61,22 @@ SCHEDULE_SETTING_KEY = "discovery_schedule"
 SUBMIT_NAME = "submit_min"
 CUTOFF_NAME = "cutoff_min"
 SITE_NAME = "site_min"
-NAMES = (SUBMIT_NAME, CUTOFF_NAME, SITE_NAME)
+GRACE_NAME = "grace_min"
+NAMES = (SUBMIT_NAME, CUTOFF_NAME, SITE_NAME, GRACE_NAME)
 
 # R-D40: `S` at G - 60, the cutoff at G - 10; `99` C4: `site:` at G - 3 h.
 DEFAULT_SUBMIT_MIN = 60
 DEFAULT_CUTOFF_MIN = 10
 DEFAULT_SITE_MIN = 180
+# Step DS-3.6b, plan §5: the tick waits for a run still going until `G` plus this.
+DEFAULT_GRACE_MIN = 20
 # R-D40's variant of `S`, when the deferred search is slow.
 SLOW_SEARCH_SUBMIT_MIN = 90
 
 CUTOFF_RANGE = (5, 30)
 SUBMIT_MAX = 180
 SITE_MAX = 360
+GRACE_RANGE = (5, 60)
 # U-1: a batch that would leave less than this before the cutoff is not sent.
 # The same 30 minutes as `MIN_SEARCH_WINDOW` of `app/discovery/runs.py`, which
 # imports this module and so cannot be imported by it
@@ -74,11 +86,12 @@ SEARCH_WINDOW_MIN = 30
 
 @dataclass(frozen=True, slots=True)
 class DaySchedule:
-    """How many minutes before `G` each moment of a run's day comes."""
+    """How many minutes before `G` each moment of a run's day comes -- and how long past it the tick waits."""
 
     submit_min: int = DEFAULT_SUBMIT_MIN
     cutoff_min: int = DEFAULT_CUTOFF_MIN
     site_min: int = DEFAULT_SITE_MIN
+    grace_min: int = DEFAULT_GRACE_MIN
 
     @property
     def submit_lead(self) -> timedelta:
@@ -91,6 +104,10 @@ class DaySchedule:
     @property
     def site_lead(self) -> timedelta:
         return timedelta(minutes=self.site_min)
+
+    @property
+    def grace(self) -> timedelta:
+        return timedelta(minutes=self.grace_min)
 
     def as_dict(self) -> dict[str, int]:
         return asdict(self)
@@ -127,6 +144,9 @@ def checked_schedule(values: Mapping[str, object]) -> DaySchedule:
             f"discovery schedule {SITE_NAME} must be no later than {SUBMIT_NAME} "
             f"({schedule.submit_min} or more) and at most {SITE_MAX}"
         )
+    low, high = GRACE_RANGE
+    if not low <= schedule.grace_min <= high:
+        raise ValueError(f"discovery schedule {GRACE_NAME} must be {low} to {high} minutes past the draft window")
     return schedule
 
 
@@ -191,7 +211,9 @@ def _database(path: str | None) -> Database:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="The moments of a Discovery v2 run's day, in minutes before the draft window.")
+    parser = argparse.ArgumentParser(
+        description="The moments of a Discovery v2 run's day, in minutes before the draft window, and the tick's grace past it."
+    )
     parser.add_argument("--database", default=None, help="the SQLite file; SQLITE_PATH by default")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("show", help="print the schedule in force")
