@@ -64,6 +64,14 @@ its free slot to another one with slots of its own, above the fill score
 material of another topic. The lead goes first: the best grade-2 card with
 a known date and a source of tier 2 or better.
 
+**The thin day** (`99` C8, `05` §3.6, step DS-3.5): `found` -- the issue's
+size -- against k decides the day: `full`; `short` from `THIN_FLOOR` (three)
+up to k - 1, an issue of what there is with the banner's numbers; `thin` below
+three, a draft no one writes until the moderator decides. The rungs a run
+climbs before -- the shortfall round, the window of 72 hours -- are the run's
+(`app/discovery/runs.py`, `app/discovery/scoring.py`); their vocabulary is
+here.
+
 **Reading an answer** (`06` L3.4, L7): by id -- a foreign id is dropped, a
 repeated one keeps its first grade, a missing one is unevaluated; a grade
 outside {0, 1, 2} (a fraction, `true`) is unevaluated; fewer than 80 % of a
@@ -464,6 +472,52 @@ def store_profile(db: Database, owner: str, changes: Mapping[str, object], *, by
 _PROFILE_NAMES = frozenset(item.name for item in fields(Profile))
 
 
+# --- the thin day (`99` C8, `05` §3.6, step DS-3.5) -------------------------------------------------
+
+# Fewer suitable stories than this at the cutoff, and the day's draft waits for
+# the moderator; from it up to k - 1 the issue is what there is, with the banner.
+THIN_FLOOR = 3
+# The last window a run widens to, for itself alone: 72 hours (`05` §3.6 item 2).
+WIDEST_WINDOW_HOURS = max(WINDOWS)
+
+# What the day is (`counters_json.ladder.outcome`): the issue full, short of k
+# from three on, or thin.
+OUTCOME_FULL = "full"
+OUTCOME_SHORT = "short"
+OUTCOME_THIN = "thin"
+# The first rung: the pool the day accumulated -- k suitable stories or fewer.
+POOL_ENOUGH = "enough"
+POOL_SHORT = "short"
+# The second rung, the shortfall round of `search_on_shortfall`: never this
+# mix's; judged and not needed; due, then sent, skipped (a ceiling, a limit,
+# the registers) or never sent; judged too late for U-1; never judged.
+ROUND_NOT_IN_MIX = "not_in_mix"
+ROUND_NOT_NEEDED = "not_needed"
+ROUND_DUE = "due"
+ROUND_SENT = "sent"
+ROUND_SKIPPED = "skipped"
+ROUND_NOT_SENT = "not_sent"
+ROUND_LATE = "late"
+ROUND_UNDECIDED = "undecided"
+# The fourth rung, the window of 72 hours: not needed, taken, tried for
+# nothing, already the profile's -- or not tried, the ranking having failed.
+WINDOW_NOT_NEEDED = "not_needed"
+WINDOW_EXTENDED = "extended"
+WINDOW_NO_GAIN = "no_gain"
+WINDOW_WIDEST = "widest"
+WINDOW_NOT_TRIED = "not_tried"
+
+
+def day_outcome(found: int, k: int) -> str:
+    """The day by its issue: `full` at k, `short` from `THIN_FLOOR` up, `thin` below it."""
+
+    if found >= k:
+        return OUTCOME_FULL
+    if found >= THIN_FLOOR:
+        return OUTCOME_SHORT
+    return OUTCOME_THIN
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
     """What a run selects by: k slots, the quota of Russian, the window and K -- fixed at the claim, numbers only."""
@@ -574,6 +628,9 @@ class Card:
     the dictionaries set (level M, step 3.4): the model only adds to them.
     `needs_grade` -- level M lets it into the issue only with the model's
     grade: its topic is restricted, or a dictionary recognised it (`07` §1.2).
+    `in_window` -- within the run's window, the issue's; `reachable` -- within
+    the widest one the thin day's ladder may climb to (72 hours, step DS-3.5):
+    what the preliminary order -- the pages, the K to grade -- still counts.
     `suspected` -- the code's markers of an injection in its own text (D7).
     `seen` -- the owner published it, or the same event: out of the issue.
     `centroid` -- its story's unit vector for MMR, `None` without vectors.
@@ -594,6 +651,7 @@ class Card:
     has_text: bool = False
     novelty: float = 1.0
     in_window: bool = True
+    reachable: bool = True
     seen: bool = False
     date_known: bool = False
     flags: frozenset[str] = field(default_factory=frozenset)
@@ -890,10 +948,13 @@ def preliminary(card: Card, params: RankingParams = DEFAULT_PARAMS) -> float:
     """The formula without the grade and without its gate: what orders the pages and picks the K to grade.
 
     R is the percentile of rel_emb, or of the brief's words without a vector;
-    a card out of the window or seen before is last.
+    a card seen before, or out of the reach of the thin day's ladder, is last.
+    One older than the run's window but within 72 hours keeps its place, lower
+    by its freshness: the rung of the window takes it in on a thin day, and
+    then with its grade (step DS-3.5).
     """
 
-    if not card.in_window or card.seen:
+    if not card.reachable or card.seen:
         return 0.0
     r = card.relevance if card.relevance is not None else card.lexical
     return _sum(card, r, card.freshness, params)

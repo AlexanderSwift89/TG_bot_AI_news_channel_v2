@@ -34,8 +34,8 @@ cutoff is not sent (U-1): the run goes by its feeds, and its trace says why. A
 day whose cutoff falls at 00:05 or earlier has no run. The mix of the brief
 (`channel_mix`) chooses the channels: `feeds` -- no search at all; `search` --
 no feed; `both` -- everything; `search_on_shortfall` -- the feeds and `site:`,
-the plan's search being the shortfall round of the graded pool, which waits for
-wave 3 (step 3.5).
+the plan's search being the shortfall round of the graded pool (step 3.5,
+«The thin day» below).
 
 **The claim.** The owner's effective mode names the payer then (plan §2.6):
 the platform in the shadow, the owner in `live`. The payer's month and, for
@@ -128,6 +128,37 @@ ceiling -- every reason in `counters_json.reasons`, the first one the run's
 only after the check of its run and owner (`read_pool`), and a run `ready`
 without its pool reads as none -- the owner's fallback.
 
+**The thin day** (step DS-3.5, `99` C8, `05` §3.6). A day whose issue is
+short of k climbs a ladder, and every rung leaves its code in
+`counters_json.ladder` (the moments in the trace):
+1. `pool` -- the pool the day accumulated (the feeds all day, the plan's
+   search in `both`, `site:`): `enough` or `short` of k suitable stories by the
+   profile's window;
+2. `round` -- in `search_on_shortfall` only, the plan's search held at the
+   claim is the shortfall round (`_shortfall_round`): judged once from `S` on,
+   when the grades of the top K are in, at the latest `ROUND_LAST_CALL` before
+   U-1 closes; short, it is sent as every batch is -- the run's ceilings, the
+   owner's day, the registers, I-D9, the run's payer -- with a window of two
+   weeks, a page's date within the run's window for what it brings, and a
+   packet of grades of its own; judged later than U-1 allows, it is `late`;
+   other mixes: `not_in_mix`;
+3. `site` -- the day's `site:` batch, three hours before the draft's window,
+   as it went;
+4. `window` -- at the cutoff, the issue ranked again over 72 hours for this run
+   alone, and kept when it holds more (`extended`; `no_gain`, `widest`);
+5. `outcome` -- `full` at k, `short` from three, an issue of what there is with
+   the numbers of the banner («нашлось N из K»: `found`, `k`); `thin` below
+   three -- the trace says `thin_day`.
+
+**The contract of a thin day** (steps 3.6b and 3.7 read it). The run's state is
+its work's -- `ready` or `partial` as above, never moved by the outcome -- and
+its pool is written and handed out as any: `pooled` gives the pool with its
+run (`PooledDay.thin_day`, `PooledDay.issue`, the rest in `run.ladder`). A
+thin day's draft is not written by the tick: the day waits for the
+moderator's «Собрать всё равно» (the issue as it is) or «Искать заново» (a
+later attempt, its own run and ladder). A run whose ranking failed on a defect
+has no issue: its day is thin, its window not tried.
+
 **Isolation** (plan §2.4): one run's or owner's failure is logged and the
 others go on; the step ends with a count, never a word of theirs (I-D12). The
 network goes with no lock held (I-D2): the fetcher, the extractor and the
@@ -205,9 +236,28 @@ from app.discovery.policy.gates import BLOCK, GateDecision
 from app.discovery.policy.index import PolicyIndex, host_key, load_index
 from app.discovery.policy.material_level import Q8, REASON_DICTIONARY, REASON_GRADE, M, MaterialGate
 from app.discovery.policy.source_level import admit_url
-from app.discovery.ranking import forbidden_code, load_params
+from app.discovery.ranking import (
+    DEFAULT_SOURCES,
+    OUTCOME_THIN,
+    POOL_ENOUGH,
+    POOL_SHORT,
+    ROUND_DUE,
+    ROUND_LATE,
+    ROUND_NOT_IN_MIX,
+    ROUND_NOT_NEEDED,
+    ROUND_NOT_SENT,
+    ROUND_SENT,
+    ROUND_SKIPPED,
+    ROUND_UNDECIDED,
+    THIN_FLOOR,
+    WINDOW_EXTENDED,
+    WINDOW_NOT_TRIED,
+    Selection,
+    forbidden_code,
+    load_params,
+)
 from app.discovery.schedule import DEFAULT_SCHEDULE, DaySchedule, load_schedule
-from app.discovery.scoring import RunScoring
+from app.discovery.scoring import POOL_ISSUE, Ranked, RunScoring
 from app.discovery.search_client import (
     CODE_BILLING_REFUSED,
     CODE_BREAKER_OPEN,
@@ -216,6 +266,7 @@ from app.discovery.search_client import (
     CODE_TOPIC_NOT_ALLOWED,
     FAILED,
     NOT_SENT,
+    PERIOD_2_WEEKS,
     SUBMITTED,
     UNKNOWN,
     SearchClient,
@@ -325,7 +376,9 @@ CODE_POLICY_CHANGED = "policy_changed"
 CODE_REGISTERS_STALE = "registers_stale"
 CODE_EARLY_WINDOW = "early_window"
 CODE_FEEDS_ONLY = "feeds_only"
-CODE_SHORTFALL_ROUND = "shortfall_round_wave3"
+# `search_on_shortfall`: the plan's search is held for the shortfall round, which
+# the graded pool decides (step DS-3.5).
+CODE_SHORTFALL_ROUND = "shortfall_round_held"
 CODE_NO_SITES = "no_sites"
 CODE_NO_QUERIES = "no_queries"
 CODE_SEARCH_LIMIT = "search_limit"
@@ -337,6 +390,17 @@ CODE_PAGES_PENDING = "pages_pending"
 # The cutoff's ranking failed on a defect: the pool goes in the order of the
 # run's material -- a text first, the newest first -- and the run is `partial`.
 CODE_RANKING_FAILED = "ranking_failed"
+# The thin day's ladder (`99` C8, step DS-3.5), in the trace: the round judged
+# due, not needed or too late for U-1; the window widened to 72 hours; the day
+# thin -- fewer than three suitable at the cutoff.
+CODE_ROUND_DUE = "shortfall_round"
+CODE_ROUND_NOT_NEEDED = "shortfall_round_not_needed"
+CODE_ROUND_LATE = "shortfall_round_late"
+CODE_WINDOW_EXTENDED = "window_extended"
+CODE_THIN_DAY = "thin_day"
+# The round is judged once the grades of the top K are in -- and at the latest
+# this long before U-1 closes, whatever the grading still owes.
+ROUND_LAST_CALL = timedelta(minutes=5)
 # Who took a material out of the run (`counters_json.material`): gate Q8 at its
 # page, beside level M's `dictionary` and `grade` (step DS-3.4). Per category.
 MATERIAL_Q8 = "q8"
@@ -459,6 +523,39 @@ class DayRun:
 
     def codes(self) -> list[str]:
         return [str(entry["code"]) for entry in self.trace if entry.get("code")]
+
+    @property
+    def ladder(self) -> Mapping[str, Any]:
+        """The thin day's rungs as the run climbed them (`counters_json.ladder`, step DS-3.5): codes and numbers."""
+
+        value = self.counters.get("ladder")
+        return value if isinstance(value, Mapping) else {}
+
+    @property
+    def thin_day(self) -> bool:
+        """Fewer than three suitable stories at the cutoff: the day's draft waits for the moderator (`99` C8)."""
+
+        return self.ladder.get("outcome") == OUTCOME_THIN
+
+
+@dataclass(frozen=True, slots=True)
+class PooledDay:
+    """A pool and the run it is of, read together: what the tick of `live` and the desk's buttons work from.
+
+    `issue` -- the pool's issue in its slots, the lead first; `thin_day` -- the
+    run's mark that the draft is not to be written by itself (steps 3.6b, 3.7).
+    """
+
+    run: DayRun
+    entries: list[PoolEntry]
+
+    @property
+    def thin_day(self) -> bool:
+        return self.run.thin_day
+
+    @property
+    def issue(self) -> list[PoolEntry]:
+        return [entry for entry in self.entries if entry.features.get("pool") == POOL_ISSUE]
 
 
 def _object(text: Any) -> dict[str, Any]:
@@ -714,16 +811,24 @@ class DayRuns:
         run `ready` whose pool the search file lost reads as none.
         """
 
+        found = self.pooled(owner, post_date, topic_slug)
+        return found.entries if found is not None else None
+
+    def pooled(self, owner: str, post_date: str, topic_slug: str) -> PooledDay | None:
+        """`pool_for` with the run it is of: whether the day is thin, and the rest of its ladder, beside the pool."""
+
         placeholders = ", ".join("?" for _ in POOL_STATES)
         with self.db.lock:
             row = self.db.conn.execute(
-                f"SELECT run_id FROM discovery_runs WHERE account_id = ? AND post_date = ? AND topic_slug = ? "
+                f"SELECT * FROM discovery_runs WHERE account_id = ? AND post_date = ? AND topic_slug = ? "
                 f"AND state IN ({placeholders}) ORDER BY id DESC LIMIT 1",
                 (owner, post_date, topic_slug, *POOL_STATES),
             ).fetchone()
         if row is None:
             return None
-        return read_pool(self.db, self.service.discovery_store, run_id=str(row["run_id"]), account_id=owner)
+        run = DayRun.from_row(row)
+        entries = read_pool(self.db, self.service.discovery_store, run_id=run.run_id, account_id=owner)
+        return PooledDay(run, entries) if entries is not None else None
 
     def _active(self, *, owners: Sequence[str] | None = None, cut_by: datetime | None = None, before_cutoff: datetime | None = None) -> list[DayRun]:
         query = f"SELECT * FROM discovery_runs WHERE state IN ({', '.join('?' for _ in ACTIVE_STATES)})"
@@ -1211,10 +1316,16 @@ class DayRuns:
             "selection": ranked.counters if ranked is not None else {},
             # Every reason, the first of them the run's `reason`: codes, for the operator and the shadow (3.8b).
             "reasons": reasons,
+            # The thin day's rungs (step DS-3.5): what steps 3.6b and 3.7 read.
+            "ladder": self._ladder_at_cutoff(run, ranked),
         }
         # The run's numbers first, its state last: until the pool is in the
         # file and committed, the main database says nothing of it (ADR-D03).
         run = self._write(run, now, counters=counters, code="cutoff", reason=reasons[0] if reasons else None)
+        if run.ladder.get("window") == WINDOW_EXTENDED:
+            run = self._write(run, now, code=CODE_WINDOW_EXTENDED)
+        if run.thin_day:
+            run = self._write(run, now, code=CODE_THIN_DAY)
         if ranked is not None:
             # The stories -- «ещё N о том же» -- and the vectors of the issue,
             # kept thirty days for the novelty of the next days (`05` §5.3).
@@ -1233,6 +1344,90 @@ class DayRuns:
             f" ({', '.join(reasons)})" if reasons else "",
         )
         return state
+
+    def _ladder_at_cutoff(self, run: DayRun, ranked: Ranked | None) -> dict[str, Any]:
+        """The rungs the run climbed, as the cutoff closes them (`99` C8): codes and numbers.
+
+        `pool` -- the first rung's verdict: the round's when one was judged, the
+        cutoff's by the profile's window otherwise; `round` -- what became of
+        the shortfall round (`round_code`: why it did not go); `site` -- the
+        day's `site:` batch as it went; `window`, `found`, `outcome` -- the
+        ranking's (`RunScoring.rank`). A ranking that failed on a defect writes
+        no issue: the day is thin, the window not tried.
+        """
+
+        ladder: dict[str, Any] = dict(run.ladder)
+        if run.params.get("channel_mix") != MIX_SHORTFALL:
+            ladder["round"] = ROUND_NOT_IN_MIX
+        elif ladder.get("round") == ROUND_DUE:
+            batch = run.batch(BATCH_SEARCH)
+            ladder["round"] = ROUND_SENT if batch == BATCH_SENT else ROUND_SKIPPED if batch == BATCH_SKIPPED else ROUND_NOT_SENT
+            code = self._batch_code(run, BATCH_SEARCH)
+            if code and ladder["round"] != ROUND_SENT:
+                ladder["round_code"] = code
+        elif not ladder.get("round"):
+            ladder["round"] = ROUND_UNDECIDED
+        ladder["site"] = run.batch(BATCH_SITE)
+        if ranked is not None:
+            ladder.update(ranked.ladder)
+        else:
+            selection = Selection.from_dict(run.params.get("selection"))
+            k = selection.k if selection is not None else DEFAULT_SOURCES
+            ladder.update({"k": k, "need": THIN_FLOOR, "pool_found": 0, "window": WINDOW_NOT_TRIED, "found": 0, "outcome": OUTCOME_THIN})
+        ladder.setdefault("pool", POOL_ENOUGH if ladder["pool_found"] >= ladder["k"] else POOL_SHORT)
+        return ladder
+
+    def _set_ladder(self, run: DayRun, now: datetime, values: Mapping[str, Any], *, code: str | None = None) -> DayRun:
+        current = self.run(run.run_id) or run
+        return self._write(current, now, counters={**current.counters, "ladder": {**current.ladder, **values}}, code=code)
+
+    def _shortfall_round(self, run: DayRun, now: datetime, report: Counter[str]) -> DayRun:
+        """The second rung (`99` C8), `search_on_shortfall` only: the plan's search -- the round -- when the graded pool is short.
+
+        Judged once, from `S` on: as soon as the day's results are read and the
+        grades of the top K are in, at the latest `ROUND_LAST_CALL` before U-1
+        closes. The pool is enough -- k suitable stories by the profile's
+        window -- and no round goes. It is short, and the run's held search
+        batch is due at once: it goes the way every batch does (`_send`) --
+        the run's ceilings first (I-D3), the owner's day (I-D6), the registers
+        (I-D11), each request written before it leaves (I-D9), billed to the
+        run's payer -- and U-1 once more right before the requests. Judged
+        later than U-1 allows, it does not go.
+        """
+
+        if run.params.get("channel_mix") != MIX_SHORTFALL or run.ladder.get("round") or run.batch(BATCH_SEARCH) != BATCH_NONE:
+            return run
+        if run.submit_at is None or run.cutoff_at is None or now < run.submit_at:
+            return run
+        if run.cutoff_at - now < MIN_SEARCH_WINDOW:
+            report["round_late"] += 1
+            return self._set_ladder(run, now, {"round": ROUND_LATE}, code=CODE_ROUND_LATE)
+        store = self.service.discovery_store
+        if store is None or self._paused(run) or self._topic_refusal(run) is not None:
+            return run
+        last_call = now >= run.cutoff_at - MIN_SEARCH_WINDOW - ROUND_LAST_CALL
+        operations = self._operations(run)
+        if not last_call and any(operations.get(state) for state in ("submitting", "submitted", "ready")):
+            # Results of the day's `site:` still on their way: the pool is not all there yet.
+            return run
+        evaluation = self.scoring.evaluate(run, store, now)
+        if evaluation is None:
+            return run
+        if evaluation.waiting and not last_call:
+            return run
+        if evaluation.found >= evaluation.k:
+            report["round_not_needed"] += 1
+            return self._set_ladder(
+                run, now, {"pool": POOL_ENOUGH, "round_found": evaluation.found, "round": ROUND_NOT_NEEDED}, code=CODE_ROUND_NOT_NEEDED
+            )
+        taken = self._take(run, now)
+        if taken is None or taken.batch(BATCH_SEARCH) != BATCH_NONE:
+            return taken or run
+        batches = {**dict(taken.counters.get("batches") or {}), BATCH_SEARCH: BATCH_DUE}
+        ladder = {**taken.ladder, "pool": POOL_SHORT, "round_found": evaluation.found, "round": ROUND_DUE}
+        report["round_due"] += 1
+        logger.info("discovery run %s: the shortfall round is due, %s of %s suitable", run.run_id, evaluation.found, evaluation.k)
+        return self._write(taken, now, counters={**taken.counters, "batches": batches, "ladder": ladder}, code=CODE_ROUND_DUE)
 
     def _partial_reasons(self, run: DayRun, *, late: int, operations: Mapping[str, list[int]], pending: Sequence[PoolEntry]) -> list[str]:
         """Why a run is `partial` rather than `ready`: codes, the first of them its `reason`."""
@@ -1298,7 +1493,7 @@ class DayRuns:
             else:
                 self._claim(owner, slug, basis, day, now, report)
         for run in self._active(owners=[owner], before_cutoff=now):
-            self._batches(run, now, deadline, report)
+            self._batches(self._shortfall_round(run, now, report), now, deadline, report)
 
     def _claim(self, owner: str, slug: str, basis: BriefVersion, day: DayMoments, now: datetime, report: Counter[str]) -> None:
         """Today's run of the topic at this version, written once with its payer, the payer's month checked first."""
@@ -1472,6 +1667,9 @@ class DayRuns:
                     plan = self.planner.plan(
                         run.account_id, run.topic_slug, actor=ACTOR, purpose=PURPOSE_RUN, payer=run.payer, budget=False,
                         run_id=run.run_id, brief_version=run.brief_version, site_domains=sites,
+                        # The shortfall round searches two weeks (`99` C4); what it
+                        # brings counts with a page's date within the run's window.
+                        period=PERIOD_2_WEEKS if name == BATCH_SEARCH and run.params.get("channel_mix") == MIX_SHORTFALL else None,
                     )
                     summary = plan.summary()
                     # The plan's model call is a paid step of its own: the ceilings again.
@@ -1811,14 +2009,26 @@ class DayRuns:
             report["results_failed"] += 1
             # Expired or unreadable: the client failed the operation; anything else is tried at the next turn.
             return exc.code in ("expired", "results_unreadable")
-        entries = [entry for entry in (self._from_search(document, operation, now) for document in results.documents) if entry]
+        shortfall = self._of_round(operation)
+        entries = [entry for entry in (self._from_search(document, operation, now, shortfall=shortfall) for document in results.documents) if entry]
         added = self._add(run, self._screen(run, [(entry, None) for entry in self._admitted(run, entries)], gate, now), now)
         self.search_client.close(operation)
         self._count(run, now, results=results.total, added=added)
         report["results_read"] += 1
         return True
 
-    def _from_search(self, document: SearchDocument, operation: int, now: datetime) -> PoolEntry | None:
+    def _of_round(self, operation: int) -> bool:
+        """Whether an operation is the shortfall round's: its query searched two weeks, which a run's day never does else."""
+
+        with self.db.lock:
+            row = self.db.conn.execute(
+                "SELECT q.params_json FROM discovery_operations AS o LEFT JOIN discovery_queries AS q ON q.id = o.query_id "
+                "WHERE o.id = ?",
+                (operation,),
+            ).fetchone()
+        return row is not None and _object(row["params_json"]).get("period") == PERIOD_2_WEEKS
+
+    def _from_search(self, document: SearchDocument, operation: int, now: datetime, *, shortfall: bool = False) -> PoolEntry | None:
         host = _host(document.url) or host_key(document.domain or "") or ""
         if not host:
             return None
@@ -1841,6 +2051,7 @@ class DayRuns:
                 "group": document.group,
                 "modtime": document.modtime,
                 "passages_from_link": document.passages_from_link,
+                **({"round": True} if shortfall else {}),
             },
         )
 

@@ -191,7 +191,10 @@ def test_the_pool_after_the_cutoff_is_in_the_order_of_select(world: rt.World, mo
     monkeypatch.setattr(sc.rk, "select", recorded)
     day(world, mixed(16))
 
-    [pick] = picks
+    # Four stories for ten slots: the thin day's rung of the window ranked the issue
+    # once more over 72 hours (step DS-3.5), gained nothing, and kept the first.
+    assert world.run().ladder["window"] == rk.WINDOW_NO_GAIN
+    pick, _wide = picks
     ranked = pool(world)
     assert [entry.rank for entry in ranked] == list(range(1, len(ranked) + 1))
     head = [entry.candidate_id for entry in ranked[: len(pick.items) + len(pick.reserve)]]

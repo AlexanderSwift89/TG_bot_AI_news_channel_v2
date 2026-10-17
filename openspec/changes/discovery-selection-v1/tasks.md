@@ -56,8 +56,25 @@
       дефект ранжирования). Деньги — `discovery_billing(payer=run.payer, budget=False)`,
       `usage_owner("discovery_run")`, `check_run_caps` перед каждым шагом. Тесты —
       `tests/discovery/test_ranking.py`, `tests/discovery/test_scoring.py`.
-- [ ] DS-3.5. Тонкий день (`99` C8): лестница; меньше трёх подходящих — ждём решения модератора.
+- [x] DS-3.5. Тонкий день (`99` C8): лестница; меньше трёх подходящих — ждём решения модератора.
       Роли 7, 6; M; после DS-3.3. Проверка: каждая ступень.
+      Сделано: ступени пишутся кодами в `counters_json.ladder` прогона (`app/discovery/runs.py`,
+      `app/discovery/scoring.py`, словарь — `app/discovery/ranking.py`): `pool` (`enough`/`short`),
+      `round` (`not_in_mix`, `not_needed`, `sent`, `skipped` с `round_code`, `not_sent`, `late`,
+      `undecided`), `site` (партия `site:` дня как прошла), `window` (`not_needed`, `extended`,
+      `no_gain`, `widest`, `not_tried`), `found`, `k`, `need` = 3, `outcome` (`full`, `short`, `thin`);
+      моменты — в трассе (`shortfall_round`, `shortfall_round_not_needed`, `shortfall_round_late`,
+      `window_extended`, `thin_day`). Раунд недобора — только `search_on_shortfall`: поиск плана,
+      придержанный при заявке, решается один раз от `S` — когда выдача дня прочитана и оценки верхних K
+      получены (`RunScoring.evaluate`), не позже чем за 5 минут до закрытия У-1; уходит обычной партией
+      (`_send`: потолки, дневной лимит, реестры, I-D9, плательщик прогона) с окном `PERIOD_2_WEEKS`;
+      его истории получают пакет оценок сверх K и запаса (`ROUND_SLACK`), а в окно проходят только с
+      датой страницы (`undated` — вне выпуска). Окно 72 часа — повторный отбор на срезе только для этого
+      прогона, если даёт больше; материалы старше окна профиля — с отметкой `window_extended`; чтобы они
+      были оценены, предварительный порядок (страницы и K) считает материалы до 72 часов
+      (`Card.reachable`). Контракт для 3.6b и 3.7: состояние прогона — по его работе, пул записан;
+      `DayRuns.pooled` отдаёт пул вместе с прогоном (`PooledDay.thin_day`, `PooledDay.issue`,
+      `run.ladder`); при `thin_day` тик черновик не пишет. Тесты — `tests/discovery/test_thin_day.py`.
 - [x] DS-3.6a. Тесты-ожидания шва тика, `xfail(strict=True)`:
       - счётчики `news_*` не меняются;
       - перегенерация v1 владельца B не видит URL пула владельца A;

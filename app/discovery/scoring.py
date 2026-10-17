@@ -74,6 +74,19 @@ lets through unchecked: in a restricted topic -- the topic's or its niche's
 verdict -- nothing without a grade reaches the issue, nor anything a
 dictionary recognised in an allowed one (`ranking.Card.needs_grade`); such a
 card is `out` as `unchecked`.
+
+**The thin day** (step DS-3.5, `99` C8, `05` §3.6). `evaluate` judges the
+graded pool before the cutoff -- the issue it would give now, by the profile's
+window, and whether grades of the top K are still to come: what the shortfall
+round of `search_on_shortfall` is decided by (`DayRuns`). The round brings a
+packet of grades of its own beyond K and its slack, and what it brings -- a
+search of two weeks -- counts only with a date of its page within the window
+(`99` C4): `undated` otherwise. At the cutoff `rank` climbs the rung of the
+window: an issue short of k by the profile's window is ranked again over 72
+hours, for this run alone, and kept when it holds more; a card older than the
+profile's window is marked (`why.window_extended`) so its date shows. Its
+`ladder` -- the found, k, the rung of the window, the outcome -- goes to the
+run's `counters_json.ladder`.
 """
 
 from __future__ import annotations
@@ -84,7 +97,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -167,7 +180,11 @@ OUT_FORBIDDEN = "forbidden"
 OUT_UNGRADED = "ungraded"
 # No grade, and level M lets nothing through without one here (step DS-3.4).
 OUT_UNCHECKED = "unchecked"
+# A result of the shortfall round without a date of its page (`99` C4: «дата со страницы ≤ 72 ч»).
+OUT_UNDATED = "undated"
 _RESTRICTED = frozenset(RESTRICTED_CODES)
+# The shortfall round's own packet of grades beyond K and its slack (`99` C8, step DS-3.5).
+ROUND_SLACK = 1
 
 # The anchors of layer 3: numbers of two digits or more (not a year), names in Latin letters.
 _NUMBER = re.compile(r"(?<![\w.,])\d[\d.,]*\d(?!\w)")
@@ -242,7 +259,12 @@ class _State:
 
 @dataclass(frozen=True, slots=True)
 class Ranked:
-    """The cutoff's answer: the pool in its order, the stories' rows, the run's numbers and why it is partial."""
+    """The cutoff's answer: the pool in its order, the stories' rows, the run's numbers and why it is partial.
+
+    `ladder` -- the cutoff's rungs of the thin day: `k`, `need`, `pool_found`
+    (the issue by the profile's window), `window`, `window_hours`, `found`
+    (the issue as written), `outcome`.
+    """
 
     entries: list[PoolEntry]
     stories: list[StoryRow]
@@ -250,6 +272,20 @@ class Ranked:
     counters: dict[str, Any]
     reasons: list[str]
     selected: list[PoolEntry]
+    ladder: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Evaluation:
+    """The graded pool judged before the cutoff (`99` C8, the first rung): the issue it gives now, and whether grades are due.
+
+    `found` -- the issue by the profile's window; `waiting` -- cards of the top
+    K the grading still has to ask, while it may ask.
+    """
+
+    found: int
+    k: int
+    waiting: bool
 
 
 # --- reading a candidate --------------------------------------------------------------------------
@@ -675,6 +711,10 @@ class RunScoring:
 
         asked_ever = sum(1 for entry in state.entries if _asked(entry) > 0)
         allowance = selection.grade_count + GRADE_SLACK * params.batch - asked_ever
+        if _round_sent(run):
+            # The shortfall round came for the stories it brings: they are graded
+            # too, a packet beyond K and its slack (`99` C8, step DS-3.5).
+            allowance += ROUND_SLACK * params.batch
         waiting = [
             card for card in state.top if not _graded(state.by_id[card.candidate_id]) and _asked(state.by_id[card.candidate_id]) < ASKS
         ]
@@ -866,6 +906,35 @@ class RunScoring:
             notes.append(_note(entry, features))
         store.note_candidates(run.run_id, run.account_id, notes, now=self.runs.clock())
 
+    # --- the graded pool before the cutoff (the thin day, step DS-3.5) --------------------------
+
+    def evaluate(self, run: DayRun, store: DiscoveryStore, now: datetime) -> Evaluation | None:
+        """The pool as it stands, judged as the cutoff would judge it by the profile's window: local work, no network.
+
+        `None` when the run's brief is no longer the one in force: nothing is
+        decided for it (I-D4). `waiting` -- the grading has cards of the top
+        K to ask (pass 1) and may ask them: a provider not configured or
+        refused leaves nothing to wait for.
+        """
+
+        basis = self.service.briefs.query_basis(run.account_id, run.topic_slug)
+        if basis is None or basis.version != run.brief_version:
+            return None
+        params = self.params()
+        selection = self._selection(run, basis, params)
+        state = self._state(run, basis, store, store.candidates(run.run_id, run.account_id), params, selection, now=now)
+        pick = rk.select(state.reps, state.grades, k=selection.k, ru_share_percent=selection.ru_share_percent, params=params)
+        task = self._next(run, state, params, selection) if self._grading(run, now) else None
+        return Evaluation(found=len(pick.items), k=selection.k, waiting=task is not None and task[0] == 1)
+
+    def _grading(self, run: DayRun, now: datetime) -> bool:
+        """Whether the run's grades can be asked at all now: a key of DeepSeek, and no refusal waited out."""
+
+        memory = self._memory_of(run)
+        if memory.grades_off_until is not None and now < memory.grades_off_until:
+            return False
+        return bool(self.chat().settings.deepseek_api_key)
+
     # --- 3. the cutoff --------------------------------------------------------------------------
 
     def rank(self, run: DayRun, store: DiscoveryStore, entries: Sequence[PoolEntry], now: datetime) -> Ranked:
@@ -883,6 +952,23 @@ class RunScoring:
         selection = self._selection(run, basis, params)
         state = self._state(run, basis, store, list(entries), params, selection, now=now)
         pick = rk.select(state.reps, state.grades, k=selection.k, ru_share_percent=selection.ru_share_percent, params=params)
+        # The rung of the window (`05` §3.6 item 2): short of k by the profile's
+        # window, the issue is ranked again over 72 hours -- for this run alone --
+        # and kept when it holds more.
+        narrow = selection
+        pool_found = len(pick.items)
+        window = rk.WINDOW_NOT_NEEDED
+        if pool_found < selection.k:
+            if selection.window_hours >= rk.WIDEST_WINDOW_HOURS:
+                window = rk.WINDOW_WIDEST
+            else:
+                wide = replace(selection, window_hours=rk.WIDEST_WINDOW_HOURS)
+                wide_state = self._state(run, basis, store, list(entries), params, wide, now=now)
+                wide_pick = rk.select(wide_state.reps, wide_state.grades, k=wide.k, ru_share_percent=wide.ru_share_percent, params=params)
+                if len(wide_pick.items) > pool_found:
+                    state, pick, selection, window = wide_state, wide_pick, wide, rk.WINDOW_EXTENDED
+                else:
+                    window = rk.WINDOW_NO_GAIN
         placed: dict[str, tuple[str, int | None]] = {}
         order: list[str] = []
         for slot, card in enumerate(pick.items, start=1):
@@ -927,10 +1013,22 @@ class RunScoring:
             if value <= 0:
                 features["out"] = _out_reason(card, grade, params)
             features["why"] = rk.why(card, grade, nearest_aspect=features.get("aspect"), lent=candidate in pick.lent_ids)
+            if window == rk.WINDOW_EXTENDED and _older(entry, narrow.window_hours, now):
+                # Older than the owner's window: the card shows its date (`05` §3.6 item 2).
+                features["why"]["window_extended"] = True
             ranked.append(replace(entry, story_id=state.story_of.get(candidate), score=round(value, 6), rank=position, features=features))
         stories = [StoryRow(story.story_id, rep_of.get(story.story_id), story.size) for story in state.stories]
         counters, reasons = self._summary(run, state, pick, selection, params)
         issue = {card.candidate_id for card in pick.items}
+        ladder = {
+            "k": selection.k,
+            "need": rk.THIN_FLOOR,
+            "pool_found": pool_found,
+            "window": window,
+            "window_hours": selection.window_hours,
+            "found": len(pick.items),
+            "outcome": rk.day_outcome(len(pick.items), selection.k),
+        }
         return Ranked(
             entries=ranked,
             stories=stories,
@@ -938,6 +1036,7 @@ class RunScoring:
             counters=counters,
             reasons=reasons,
             selected=[entry for entry in ranked if entry.candidate_id in issue],
+            ladder=ladder,
         )
 
     def keep_selected(self, store: DiscoveryStore, entries: Iterable[PoolEntry]) -> int:
@@ -1144,6 +1243,12 @@ class RunScoring:
                 seen = True
             domains = sites.get(story_id, 1)
             codes = features.get("m")
+            in_window = age is None or age <= selection.window_hours
+            reachable = age is None or age <= max(selection.window_hours, rk.WIDEST_WINDOW_HOURS)
+            if features.get("round") and doubtful:
+                # A result of the shortfall round -- a search of two weeks -- counts
+                # only with the date of its page, within the window (`99` C4).
+                in_window = reachable = False
             cards[entry.candidate_id] = rk.Card(
                 candidate_id=entry.candidate_id,
                 story_id=story_id,
@@ -1159,7 +1264,8 @@ class RunScoring:
                 authority=authority(entry.host),
                 has_text=entry.text_status == STATUS_TEXT,
                 novelty=novelty,
-                in_window=age is None or age <= selection.window_hours,
+                in_window=in_window,
+                reachable=reachable,
                 seen=seen,
                 date_known=not doubtful,
                 flags=frozenset(entry.flags),
@@ -1223,6 +1329,20 @@ class RunScoring:
 
 
 # --- helpers --------------------------------------------------------------------------------------
+
+
+def _older(entry: PoolEntry, hours: int, now: datetime) -> bool:
+    """Whether a candidate's date is further back than `hours` before `now`."""
+
+    moment = _moment(entry.published_at)
+    return moment is not None and (now - moment).total_seconds() / 3600 > hours
+
+
+def _round_sent(run: DayRun) -> bool:
+    """Whether the run's shortfall round was judged due and its batch went (`DayRuns`, step DS-3.5)."""
+
+    ladder = run.counters.get("ladder")
+    return isinstance(ladder, Mapping) and ladder.get("round") == rk.ROUND_DUE and run.batch("search") == "sent"
 
 
 def _signature(items: Sequence[Any]) -> str:
@@ -1342,7 +1462,7 @@ def _out_reason(card: rk.Card, grade: rk.Grade | None, params: rk.RankingParams)
     if card.seen:
         return OUT_SEEN
     if not card.in_window:
-        return OUT_OLD
+        return OUT_OLD if card.date_known else OUT_UNDATED
     if grade is not None and grade.relevance is not None:
         return OUT_NOT_NEWS if not grade.is_news else OUT_OFF_TOPIC
     if card.needs_grade:
