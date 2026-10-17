@@ -1,8 +1,9 @@
-"""The seam of the tick: expectations written before it (step DS-3.6a), and the guards around it.
+"""The seam of the tick: expectations written before it (step DS-3.6a), met by it (DS-3.6b), and the guards around it.
 
 `docs/discovery/stage2/plan.md` §5 (`_tick_for_owner`), §2.4, I-D1, I-D5, I-D7,
-R-D29; change `discovery-selection-v1`. Step DS-3.6b puts the seam into
-`AINewsService._tick_for_owner`, for the effective mode `live` only:
+R-D29; change `discovery-selection-v1`. Step DS-3.6b put the seam into
+`AINewsService._tick_for_owner`, for the effective mode `live` only
+(`app/discovery/desk.py`):
 
     ... no_topics, allow_generation -- before the seam ...
     if effective_mode(owner) != live: v1 as today
@@ -10,9 +11,9 @@ R-D29; change `discovery-selection-v1`. Step DS-3.6b puts the seam into
     elif a run is going and now < G + grace (20 min): daily_waiting_discovery
     else: the owner's fallback -- v1 (the niche of AI), thin_day (the others)
 
-**Expectations** -- `xfail(strict=True, raises=AssertionError)`: each fails now on
-an assertion, never on an import or a missing name, and DS-3.6b removes the mark
-of every one it makes pass, in its own commit:
+**Expectations** -- written as `xfail(strict=True, raises=AssertionError)` by step
+DS-3.6a, each failing then on an assertion; step DS-3.6b lifted every mark in its
+own commit:
 
 - a live owner with a pool `ready` or `partial` gets the day's draft from it:
   `ingest_and_prepare` with `persist_raw_items=False` and the items already
@@ -65,8 +66,6 @@ from app.models import RawNewsItem
 from app.owner_settings import AccountSettingsStore
 from app.service import AINewsService
 from tests._topic_policy import add_moderator, discovery_service
-
-XFAIL = pytest.mark.xfail(strict=True, raises=AssertionError, reason="DS-3.6b: the tick seam is not in place yet")
 
 # Monday 2026-08-03 in Moscow: publication at 09:00, the draft window `G` at 06:00 (03:00 UTC).
 DAY = "2026-08-03"
@@ -302,10 +301,9 @@ def _from_the_pool(drafts: list[dict[str, Any]], entries: list[PoolEntry]) -> bo
     return len(drafts) == 1 and bool(drafts[0]["urls"]) and set(drafts[0]["urls"]) <= pool
 
 
-# --- expectations: the seam of DS-3.6b ------------------------------------------------------------
+# --- expectations of DS-3.6a, met by the seam of DS-3.6b ----------------------------------------
 
 
-@XFAIL
 @pytest.mark.parametrize("state", ["ready", "partial"])
 def test_a_live_owner_writes_the_day_from_a_ready_or_partial_pool(
     settings: Settings, monkeypatch: pytest.MonkeyPatch, state: str
@@ -328,7 +326,6 @@ def test_a_live_owner_writes_the_day_from_a_ready_or_partial_pool(
     assert _news_counts(service) == before
 
 
-@XFAIL
 def test_a_run_still_going_holds_the_day_until_g_plus_grace_and_leaves_the_pass_free(settings: Settings) -> None:
     service = _service(settings)
     admin = _admin(service)
@@ -342,7 +339,6 @@ def test_a_run_still_going_holds_the_day_until_g_plus_grace_and_leaves_the_pass_
     assert result["owners"][editor]["action"] == "daily_draft_prepared"
 
 
-@XFAIL
 @pytest.mark.parametrize(
     ("hour", "minute", "running"),
     [(6, 25, True), (6, 5, False)],
@@ -364,7 +360,6 @@ def test_without_a_pool_the_niche_of_ai_falls_back_to_v1_and_says_why(
     assert [key for key in drafts[0]["metadata"] if key.startswith("discovery")], drafts[0]["metadata"]
 
 
-@XFAIL
 def test_without_a_pool_another_niche_gets_a_thin_day_said_on_its_desk(settings: Settings) -> None:
     service = _service(settings, discovery_live_enabled=True)
     _admin_day_done(service)
@@ -381,7 +376,7 @@ def test_without_a_pool_another_niche_gets_a_thin_day_said_on_its_desk(settings:
     "live_enabled",
     [
         pytest.param(False, id="flag off: the day as the shadow's, by v1"),
-        pytest.param(True, id="flag on: the day from the pool", marks=XFAIL),
+        pytest.param(True, id="flag on: the day from the pool"),
     ],
 )
 def test_discovery_live_enabled_decides_whether_a_moderators_live_is_live(settings: Settings, live_enabled: bool) -> None:
@@ -403,7 +398,6 @@ def test_discovery_live_enabled_decides_whether_a_moderators_live_is_live(settin
         assert not set(drafts[0]["urls"]) & {entry.url for entry in entries}
 
 
-@XFAIL
 def test_owner_b_regenerating_by_v1_does_not_see_owner_a_pool(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
     service = _service(settings)
     admin = _admin(service)
@@ -425,7 +419,6 @@ def test_owner_b_regenerating_by_v1_does_not_see_owner_a_pool(settings: Settings
     assert not shared & pool
 
 
-@XFAIL
 def test_the_author_reads_a_lead_from_the_full_text_while_it_is_kept(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -453,7 +446,6 @@ def test_the_author_reads_a_lead_from_the_full_text_while_it_is_kept(
             assert _marker(number) in by_title[title]
 
 
-@XFAIL
 def test_the_prompt_log_keeps_at_most_300_characters_of_a_source(settings: Settings) -> None:
     """I-D7: the journal of prompts in `metadata_json` -- requests and answers -- holds no run of more than
     300 characters of any one source's text, though the author read up to 1 200."""

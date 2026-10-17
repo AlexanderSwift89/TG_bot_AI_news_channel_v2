@@ -16,6 +16,14 @@ from app.models import NormalizedNewsItem
 from app.prompts.layout import render_structure_template
 from app.prompts.spec import PromptSpec
 
+# How much of a source's description the author's prompt quotes: 400
+# characters, v1's length since before the catalogue (its legal side is the
+# lawyer's question Ю-6). The issue of Discovery v2 quotes up to 1 200 of a
+# page's full text (decision R-D29): `ContentGenerator.source_excerpts` passes
+# the larger number, and the prompt log of such a draft keeps at most 300
+# characters of a source all the same (I-D7, `app/discovery/desk.py`).
+SOURCE_EXCERPT_CHARS = 400
+
 
 def _readers(edition: Edition) -> str:
     """What a niche's brief tells the author about the channel (U-12); nothing for any other edition."""
@@ -78,6 +86,7 @@ def build_post_summary_prompt(
     min_chars: int,
     max_chars: int,
     edition: Edition = AI_EDITION,
+    excerpt_chars: int = SOURCE_EXCERPT_CHARS,
 ) -> str:
     lines = [
         f"Подготовь русскоязычный аналитический пост по теме: {topic_label}.",
@@ -102,8 +111,8 @@ def build_post_summary_prompt(
     ]
     for idx, item in enumerate(items, start=1):
         snippet = " ".join((item.summary or "").split())
-        if len(snippet) > 400:
-            snippet = f"{snippet[:397]}..."
+        if len(snippet) > excerpt_chars:
+            snippet = f"{snippet[: excerpt_chars - 3]}..."
         extra = f" Кратко: {snippet}" if snippet else ""
         lines.append(f"{idx}. [{item.language}] {item.title}.{extra}")
     return "\n".join(lines)
