@@ -86,6 +86,12 @@ Yandex Cloud ВМ и выкладывает frontend на REG.RU.
 | `REG_RU_PASSWORD` | SFTP-пароль |
 | `REG_RU_SSH_KNOWN_HOSTS` | строка host key хостинга |
 
+Ключ из [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md) создаётся без пароля.
+Если пароль у него всё же есть, добавьте необязательный секрет
+`YC_SSH_KEY_PASSPHRASE`: workflow снимает пароль на раннере и на ВМ ходит уже
+без него. В таблице выше этой строки нет — без пароля секрет не нужен, и
+проверка «восемь строк» его не считает.
+
 Строки host key снимаются локально (UI для этого нет):
 
 ```bash
@@ -173,12 +179,18 @@ Workflow делает checkout указанного SHA, поэтому frontend
 - Ошибка на *Validate deployment configuration* — пустая или не-HTTPS переменная
   из шага 3.
 - Ошибка `Permission denied (publickey)` на *Prepare backend release files* —
-  неверный `YC_SSH_PRIVATE_KEY` или ключ не добавлен на ВМ. Строка
-  `error in libcrypto` перед ней значит, что OpenSSH ключ из секрета не
-  прочитал: вставьте его заново, целиком, со строками `BEGIN` и `END`.
-  Перевод строки в конце и символы CR workflow поправляет сам
-  (`scripts/normalize_ssh_material.py`); если падает уже шаг
-  *Configure SSH trust*, секрет обрезан и поправить нечего.
+  неверный `YC_SSH_PRIVATE_KEY` или ключ не добавлен на ВМ.
+- Ошибка на *Configure SSH trust* (`scripts/normalize_ssh_material.py`):
+  - `error in libcrypto` — файл не разобрался (нет перевода строки, CR, ключ
+    одной строкой, кавычки вокруг). Это workflow чинит сам. Если шаг всё равно
+    красный и текст говорит, что ключ обрезан, вставьте файл целиком, со
+    строками `BEGIN` и `END`.
+  - `YC_SSH_PRIVATE_KEY is encrypted` — у ключа есть пароль. Уберите его
+    (`ssh-keygen -p -N ""`) и вставьте ключ заново, либо задайте
+    `YC_SSH_KEY_PASSPHRASE`. 16 октября 2026 после починки перевода строки
+    OpenSSH написал `incorrect passphrase`: так он называет и пароль, и
+    испорченное тело. Скрипт эти два случая различает и пароль вслепую больше
+    не подставляет.
 - Ошибка `Host key verification failed` — устаревший `*_SSH_KNOWN_HOSTS`
   (host key меняется при пересоздании ВМ).
 - Ошибка `denied` при pull образа — не выдан Actions-доступ к пакету (шаг 5).
