@@ -70,7 +70,8 @@ by another version of the model than the one the provider answers now is not
 handed out with the new ones: it is asked again (`05` §1.5). The vectors of a
 brief's facets (`-query`) are the owner's words: they never reach the shared
 file -- an owner's cache in memory keeps them (`05` §5.3, "Передать ролям",
-role 8).
+role 8) --, and so are the plan's conditional headlines, which the `-doc`
+model reads (`embed_private_documents`, step DS-3.3).
 
 **Limits.** 8 requests a second for the process, 80 % of the cloud's 10, the
 rest the laboratory's (`11` O4.3-O4.4, risk R5); at most `WORKERS` requests at
@@ -201,9 +202,14 @@ GIGACHAT_TOKEN_MARGIN_MS = 60_000
 GIGACHAT_TOKEN_LIFE_MS = 30 * 60 * 1000
 _CHAT_PATH = "/chat/completions"
 
-# What a text is for: a candidate's «заголовок. лид», or a facet of a brief.
+# What a text is for: a candidate's «заголовок. лид», a facet of a brief, or a
+# text of the owner's own the `-doc` model reads -- the plan's conditional
+# headlines (`hyde_texts`, `05` §3.1), the owner's words like a facet: kept in
+# the owner's memory with the facets, never in the shared file (step DS-3.3).
 KIND_DOC = "doc"
 KIND_QUERY = "query"
+KIND_PRIVATE_DOC = "doc_private"
+_OWNER_KINDS = (KIND_QUERY, KIND_PRIVATE_DOC)
 
 # What became of a text.
 CACHED = "cached"
@@ -703,6 +709,13 @@ class EmbeddingClient:
 
         return self._embed(KIND_QUERY, texts, owner=owner, until=until, restricted=restricted)
 
+    def embed_private_documents(
+        self, texts: Sequence[str], *, owner: str, until: float | None = None, restricted: bool = False
+    ) -> Embeddings:
+        """The vectors of the owner's own texts by the `-doc` model -- the plan's `hyde_texts`: in this owner's memory, never shared."""
+
+        return self._embed(KIND_PRIVATE_DOC, texts, owner=owner, until=until, restricted=restricted)
+
     def keep_selected(self, vectors: Iterable[Vector]) -> int:
         """The vectors of the selected candidates are kept thirty days (plan §2.3). How many rows moved."""
 
@@ -813,7 +826,7 @@ class EmbeddingClient:
         self, kind: str, owner: str, series: tuple[str, str, int], digests: list[str], now: datetime
     ) -> dict[str, tuple[tuple[float, ...], str | None]]:
         provider, model, dims = series
-        if kind == KIND_QUERY:
+        if kind in _OWNER_KINDS:
             hits = {}
             with self._queries_lock:
                 for digest in digests:
@@ -832,7 +845,7 @@ class EmbeddingClient:
         made = [(answer.sha256, answer.values, answer.model_version) for answer in answers if answer.values is not None]
         if not made:
             return
-        if kind == KIND_QUERY:
+        if kind in _OWNER_KINDS:
             with self._queries_lock:
                 for digest, values, version in made:
                     key = (owner, provider, model, dims, digest)

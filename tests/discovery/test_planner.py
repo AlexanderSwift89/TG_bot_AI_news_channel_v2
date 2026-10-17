@@ -341,6 +341,21 @@ def test_the_models_plan_covers_the_brief_and_every_query_says_what_it_covers(pl
     assert len(transport.requests) == 1
 
 
+def test_the_ranking_reads_the_plans_headlines_from_memory_without_a_call(plan_service, owner) -> None:
+    """Step DS-3.3: the run's ranking takes `hyde_texts` of the version's plan as facets -- no call of its own."""
+
+    version = in_force(plan_service, owner)
+    transport = answering(GOOD)
+    plans = planner(plan_service, transport)
+    assert plans.cached_hyde(owner, SLUG, version) == ()
+
+    plan = plans.plan(owner, SLUG, actor="test")
+
+    assert plans.cached_hyde(owner, SLUG, version) == plan.hyde_texts and plan.hyde_texts
+    assert plans.cached_hyde(owner, SLUG, version + 1) == () and plans.cached_hyde("someone-else", SLUG, version) == ()
+    assert len(transport.requests) == 1
+
+
 def test_a_facet_the_model_missed_gets_its_template_query(plan_service, owner) -> None:
     """`06` L2.1: a missed aspect or entity of the person's -- a template query, not a hole in the plan."""
 

@@ -191,6 +191,10 @@ STRUCTURED_CHAT_KINDS = frozenset(
         "topic_brief",
         # The plan of search queries, `query_plan.v1` (step DS-2.7).
         "query_plan",
+        # The grades of a run's candidates, `candidate_grades.v1`, and the
+        # pairs of its grey zone, `story_pairs.v1` (step DS-3.3).
+        "candidate_grades",
+        "story_pairs",
     }
 )
 CHAT_COMPLETION_TIMEOUT_SECONDS = 40

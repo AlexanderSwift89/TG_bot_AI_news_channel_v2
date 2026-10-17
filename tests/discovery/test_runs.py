@@ -51,11 +51,13 @@ from app.discovery.planner import QueryPlanner
 from app.discovery.policy import decisions as policy_journal
 from app.discovery.policy.index import load_index
 from app.discovery.policy.source_level import admit_url
+from app.discovery.ranking import store_params
 from app.discovery.runs import DayRuns
 from app.discovery.search_client import SearchClient
 from app.discovery.store import LEAD_MAX_CHARS
 from app.service import AINewsService
 from tests._topic_policy import add_moderator, discovery_service, ledger_rows
+from tests.discovery._ranking import Grader, Vectors
 from tests.discovery.test_extract import article
 from tests.discovery.test_planner import (
     GOOD_QUERIES,
@@ -168,6 +170,9 @@ class World:
     planner: QueryPlanner
     catalog: CatalogDesk
     ops: dict[str, bytes] = field(default_factory=dict)
+    # The ranking's two models (step DS-3.3): the vectors and the grades, from memory.
+    grader: Grader | None = None
+    vectors: Vectors | None = None
 
     def at(self, moment: datetime) -> None:
         assert moment >= self.clock(), "the clock goes forward only"
@@ -242,6 +247,8 @@ def _world(settings: Settings, *, start: datetime = START, planner_transport=Non
     modes.store_switch(service, True, by="test")
     _fresh(service)
     _registers(service)
+    # One run in ten is graded twice by its random id (step DS-3.3): never in these days, unless a test says so.
+    store_params(service.db, {"reverse_share": 0}, by="test")
     owner = _owner(service, "editor.runs")
     clock = Clock(start)
     api = FakeApi(service)
@@ -260,12 +267,17 @@ def _world(settings: Settings, *, start: datetime = START, planner_transport=Non
     def extractor() -> Extractor:
         return Extractor(index=load_index(service.db), db=service.db, store=service.discovery_store, clock=clock.monotonic, now=clock)
 
+    grader = Grader(service)
+    vectors = Vectors(service)
     runs = DayRuns(
         service, planner=planner, search_client=client, catalog=catalog, fetcher_factory=lambda: web,
-        extractor_factory=extractor, clock=clock, monotonic=clock.monotonic,
+        extractor_factory=extractor, chat=grader.chat(), embeddings=vectors.client(clock), clock=clock,
+        monotonic=clock.monotonic,
     )
     service.runs = runs
-    world = World(service, owner, str(service.admin_account_id), api, clock, client, web, runs, planner, catalog)
+    world = World(
+        service, owner, str(service.admin_account_id), api, clock, client, web, runs, planner, catalog, grader=grader, vectors=vectors
+    )
     counter = iter(range(1, 100_000))
     api.answer("async", lambda call: submitted(f"spp{next(counter):013d}"))
     api.answer("operation", lambda call: world.ops.get(call.url.rsplit("/", 1)[1], operation(call.url.rsplit("/", 1)[1], done=False)))
@@ -373,9 +385,12 @@ def test_a_day_of_a_run_from_its_claim_to_its_pool(world: World) -> None:
     pool = world.runs.pool_for(world.owner, "2026-10-13", SLUG)
     assert pool is not None and [entry.rank for entry in pool] == list(range(1, len(pool) + 1))
     assert {entry.url for entry in pool} >= {document["url"] for document in DOCS}
-    # The pages with a text first, the newest first.
-    texts = [entry for entry in pool if entry.text_status == "text"]
-    assert pool[: len(texts)] == texts and {entry.channel for entry in texts} == {CHANNEL_SEARCH}
+    # Ranked (step DS-3.3): the issue first, in its slots, then what ranks under it; every row has its story and score.
+    issue = [entry for entry in pool if entry.features["pool"] == "issue"]
+    assert issue and pool[: len(issue)] == issue
+    assert [entry.features["slot"] for entry in issue] == list(range(1, len(issue) + 1))
+    assert all(entry.story_id and entry.score is not None for entry in pool)
+    assert {entry.channel for entry in pool if entry.text_status == "text"} == {CHANNEL_SEARCH}
     # I-D5: the shadow's run made no draft and touched no surface; the tick does not read the pool yet (step 3.6b).
     for table in ("post_drafts", "surface_publications", "news_raw", "news_normalized"):
         assert world.service.db.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
@@ -383,7 +398,7 @@ def test_a_day_of_a_run_from_its_claim_to_its_pool(world: World) -> None:
 
 def test_the_candidates_keep_a_lead_a_date_and_a_text_and_the_main_database_none_of_it(world: World) -> None:
     """R-D29 and I-D7: a lead of 600 characters at most, the date and its source, the channel in the journal's words,
-    the kept text by its reference; the story and the score wait for wave 3. The run's row keeps codes and numbers."""
+    the kept text by its reference; the story and the score of the cutoff's ranking. The run's row keeps codes and numbers."""
 
     _catalogue(world)
     world.web.pages[site(1)["url"]] = page(site(1)["url"])
@@ -407,7 +422,8 @@ def test_the_candidates_keep_a_lead_a_date_and_a_text_and_the_main_database_none
     assert reference is not None
     kept = world.service.discovery_store.read_text(reference.url_sha256, reference.fetched_on, text_sha256=reference.text_sha256)
     assert kept and len(kept) >= 500
-    assert (fetched.story_id, fetched.score) == (None, None)
+    # The story and the score are the cutoff's ranking's (step DS-3.3).
+    assert fetched.story_id and fetched.score is not None
     # The page of the second result answered 404: its title and snippet stay.
     missing = entries[site(2)["url"]]
     assert (missing.text_status, missing.lead) == ("no_text", "Пассаж о ипотеке в Казани Второй пассаж")
@@ -574,6 +590,8 @@ def _restart(world: World) -> DayRuns:
     runs = DayRuns(
         world.service, planner=world.planner, search_client=world.client, catalog=world.catalog,
         fetcher_factory=lambda: world.web, extractor_factory=world.runs._extractor_factory,
+        chat=world.grader.chat() if world.grader else None,
+        embeddings=world.vectors.client(world.clock) if world.vectors else None,
         clock=world.clock, monotonic=world.clock.monotonic,
     )
     world.runs = runs

@@ -1457,6 +1457,20 @@ class QueryPlanner:
                 note = str(exc)
         return None, REASON_INVALID_ANSWER
 
+    def cached_hyde(self, owner: str, topic_slug: str, brief_version: int) -> tuple[tuple[str, str], ...]:
+        """The conditional headlines of the model's plan of this version, `(lang, text)`, from memory: no call.
+
+        The ranking of a run reads them as facets of the brief (`05` §3.1,
+        step DS-3.3). `()` when the plan went by the templates or a restart
+        forgot it: the facets of the brief itself stay.
+        """
+
+        with self._lock:
+            for key, (built, _until) in self._cache.items():
+                if key[:3] == (owner, topic_slug, brief_version) and built.answer is not None:
+                    return built.answer.hyde_texts
+        return ()
+
     def _cached(self, key: _CacheKey) -> _Built | None:
         with self._lock:
             entry = self._cache.get(key)

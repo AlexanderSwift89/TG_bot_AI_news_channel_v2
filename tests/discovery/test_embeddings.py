@@ -602,6 +602,29 @@ def test_the_facets_of_a_brief_stay_the_owners_and_never_reach_the_shared_file(s
     assert _kept(world.service) == {}
 
 
+def test_the_plans_headlines_are_read_by_the_doc_model_and_stay_the_owners(settings: Settings) -> None:
+    """Step DS-3.3: `hyde_texts` are the owner's words the `-doc` model reads -- the owner's memory, never the file."""
+
+    world = _world(settings)
+    headlines = ["В Казани сдали жилой комплекс на 300 квартир"]
+
+    with world.billing(), usage_owner("discovery_run", RUN):
+        first = world.client.embed_private_documents(headlines, owner=world.owner)
+        again = world.client.embed_private_documents(headlines, owner=world.owner)
+    other = add_moderator(world.service, "editor.other")
+    modes.store_mode(world.service, other, modes.MODE_SHADOW, by="test")
+    with discovery_billing(world.service, other, payer=world.admin, budget=False):
+        theirs = world.client.embed_private_documents(headlines, owner=other)
+
+    calls = world.api.sent()
+    assert [call.body["modelUri"] for call in calls] == [f"emb://{FOLDER}/text-embeddings-v2-doc/latest"] * 2
+    assert [vector.status for vector in first.vectors + again.vectors + theirs.vectors] == [emb.EMBEDDED, emb.CACHED, emb.EMBEDDED]
+    assert _kept(world.service) == {}
+    # The same text as a candidate's is the shared file's, and asked again: the owner's copy is no candidate's.
+    candidate = world.embed(headlines)
+    assert [vector.status for vector in candidate.vectors] == [emb.EMBEDDED] and _kept(world.service)
+
+
 # --- GigaChat, the reserve ----------------------------------------------------------------------------------
 
 

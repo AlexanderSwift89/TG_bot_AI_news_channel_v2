@@ -674,6 +674,47 @@ class DiscoveryStore:
             self._conn.commit()
         return dropped
 
+    def note_candidates(
+        self,
+        run_id: str,
+        account_id: str,
+        notes: Iterable[tuple[str, Mapping[str, Any], Sequence[str]]],
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        """The features and flags of candidates the run already has, in one transaction; committed. How many rows.
+
+        An update and never an insert: a candidate «Исключить сайт» took out
+        of the run meanwhile (an HTTP thread, `DayRuns.drop_excluded_site`)
+        is not brought back by a vector or a grade written after it (step
+        DS-3.3). `notes` -- `(candidate id, features, flags)`, each written whole.
+        """
+
+        stamp = (now or utc_now_naive()).isoformat()
+        rows = [
+            (
+                json.dumps(dict(features), ensure_ascii=False, sort_keys=True),
+                json.dumps(list(flags), ensure_ascii=False),
+                stamp,
+                run_id,
+                account_id,
+                candidate_id,
+            )
+            for candidate_id, features, flags in notes
+        ]
+        if not rows:
+            return 0
+        with self.lock:
+            before = self._conn.total_changes
+            self._conn.executemany(
+                "UPDATE candidates SET features_json = ?, flags_json = ?, updated_at = ? "
+                "WHERE run_id = ? AND account_id = ? AND candidate_id = ?",
+                rows,
+            )
+            changed = self._conn.total_changes - before
+            self._conn.commit()
+        return changed
+
     def ranked(self, run_id: str, account_id: str) -> list[PoolEntry]:
         """The pool of a run as written: its ranked candidates, in their order. No check of the run."""
 

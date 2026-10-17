@@ -82,7 +82,8 @@ the plan of the version -- its model's answer is kept in memory -- is one.
 **What a run collects** -- rows of `candidates` in the search file: the lead,
 at most 600 characters (R-D29); the date and where it came from; the channel
 in the words of `app/discovery/journal.py`; the kept text by its `TextRef` in
-`features`; the story and the score are wave 3's. The sources: the results of
+`features`; its vector, grade and story (`app/discovery/scoring.py`, step
+DS-3.3). The sources: the results of
 the run's ready operations (gate Q6 is the client's), then closed; the entries
 of the last 72 hours of its catalogue's feeds -- polled for every subscriber at
 once through the shared cache, every half hour; then the pages -- fetched
@@ -95,16 +96,24 @@ news sitemap of the catalogue is searched with `site:` until its entries are
 read (wave 3). Nothing of it reaches the main database (I-D7): the run's row
 keeps codes and numbers (I-D12).
 
+**The ranking** (step DS-3.3, `app/discovery/scoring.py`) works inside the
+same slices: the vectors of what came in, the order of the pages by the
+formula -- so the budget of pages goes on the best --, and from the moment the
+plan's search is read, or 25 minutes before the cutoff at the latest, the
+grades of the model, a packet a slice (`grading_open`).
+
 **The cutoff** -- the operations not done are `late` (polled until done and
 closed, never read), the ready ones not read are closed; the pool is ranked --
-provisionally, until the formula and MMR of step 3.3: a candidate with its text
-first, then the newest --, written to the search file and committed, and only
-then is the run `ready` or `partial` in the main database (ADR-D03 item 4).
-`partial`: an operation late, unread or lost; a batch the money, the registers
-or the day's limits stopped; pages left inside the budget. A reader trusts the
-main database: `pool_for` hands a pool out only after the check of its run and
-owner (`read_pool`), and a run `ready` without its pool reads as none -- the
-owner's fallback.
+the stories, the gate and the formula, MMR, the quota (`RunScoring.rank`): the
+issue first, then what ranks under it --, written to the search file and
+committed, and only then is the run `ready` or `partial` in the main database
+(ADR-D03 item 4). `partial`: an operation late, unread or lost; a batch the
+money, the registers or the day's limits stopped; pages left inside the
+budget; the ranking without its vectors or its grades, or stopped by a
+ceiling -- every reason in `counters_json.reasons`, the first one the run's
+`reason`. A reader trusts the main database: `pool_for` hands a pool out
+only after the check of its run and owner (`read_pool`), and a run `ready`
+without its pool reads as none -- the owner's fallback.
 
 **Isolation** (plan §2.4): one run's or owner's failure is logged and the
 others go on; the step ends with a count, never a word of theirs (I-D12). The
@@ -169,6 +178,7 @@ from app.discovery.journal import (
     OUTCOME_SENT,
     PURPOSE_RUN,
 )
+from app.discovery.llm_client import DiscoveryChat
 from app.discovery.paid import discovery_billing
 from app.discovery.planner import (
     REFUSED_HELD_FOR_REVIEW,
@@ -179,7 +189,9 @@ from app.discovery.planner import (
 )
 from app.discovery.policy.index import PolicyIndex, host_key, load_index
 from app.discovery.policy.source_level import admit_url
+from app.discovery.ranking import load_params
 from app.discovery.schedule import DEFAULT_SCHEDULE, DaySchedule, load_schedule
+from app.discovery.scoring import RunScoring
 from app.discovery.search_client import (
     CODE_BILLING_REFUSED,
     CODE_BREAKER_OPEN,
@@ -202,6 +214,7 @@ from app.usage_tracking import usage_owner, usage_scope
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.discovery.catalog import CatalogDesk
+    from app.discovery.embeddings import EmbeddingClient
     from app.discovery.store import DiscoveryStore
     from app.service import AINewsService
 
@@ -305,6 +318,13 @@ CODE_RECOVERED = "submission_recovered"
 CODE_LATE_OPERATIONS = "late_operations"
 CODE_LOST_OPERATIONS = "lost_operations"
 CODE_PAGES_PENDING = "pages_pending"
+# The cutoff's ranking failed on a defect: the pool goes in the order of the
+# run's material -- a text first, the newest first -- and the run is `partial`.
+CODE_RANKING_FAILED = "ranking_failed"
+# The grading opens this long before the cutoff at the latest (the window
+# `G - 55 ... G - 10` of plan §5): room for the packets of K = 40, their
+# repeats and the reverse pass, a packet a slice, beside the pages.
+GRADE_LEAD = timedelta(minutes=25)
 # What a refused plan or batch says of the topic: the run is over (I-D4).
 TOPIC_CODES = frozenset({CODE_TOPIC_NOT_ALLOWED, REFUSED_NOT_ALLOWED, REFUSED_STALE_VERSION, REFUSED_HELD_FOR_REVIEW})
 
@@ -505,11 +525,13 @@ def _moment(value: str | None) -> datetime | None:
         return None
 
 
-def provisional_rank(entries: Sequence[PoolEntry]) -> list[PoolEntry]:
-    """The pool's order until the formula and MMR of step 3.3: a candidate with its text first, the newest first.
+def fallback_order(entries: Sequence[PoolEntry]) -> list[PoolEntry]:
+    """The pool's order when the ranking of the cutoff failed on a defect: a text first, the newest first.
 
-    Every candidate of the run is in the pool; wave 3 grades and selects.
-    Undated ones after the dated, then the order the run met them in.
+    The ranking is `RunScoring.rank` (step DS-3.3); this keeps a defect of it
+    from costing the day its pool -- the run is `partial` with
+    `ranking_failed`, and no card of it is in an issue. Undated ones after
+    the dated, then the order the run met them in.
     """
 
     def key(item: tuple[int, PoolEntry]) -> tuple[Any, ...]:
@@ -528,7 +550,9 @@ class DayRuns:
     One per service (`AINewsService.runs`). The planner, the search client and
     the catalogue are the service's unless given; the fetcher and the
     extractor are made for each pass of the fetches, with the registers'
-    index read then. They and the clocks are the tests' seams.
+    index read then. The ranking (`RunScoring`) asks DeepSeek through `chat`
+    and the vectors through `embeddings`, the service's unless given. They
+    and the clocks are the tests' seams.
     """
 
     def __init__(
@@ -540,6 +564,8 @@ class DayRuns:
         catalog: CatalogDesk | None = None,
         fetcher_factory: Callable[[], Fetcher] | None = None,
         extractor_factory: Callable[[], Extractor] | None = None,
+        chat: Callable[[], DiscoveryChat] | None = None,
+        embeddings: EmbeddingClient | None = None,
         clock: Callable[[], datetime] = utc_now_naive,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -551,6 +577,7 @@ class DayRuns:
         self._extractor_factory = extractor_factory
         self.clock = clock
         self.monotonic = monotonic
+        self.scoring = RunScoring(self, chat=chat, embeddings=embeddings)
         # The leases this process holds: run -> the `lease_until` it wrote. A
         # lease is renewed only while the row still says ours, so a process
         # that lost one -- stopped past its five minutes -- does not take it back.
@@ -878,6 +905,7 @@ class DayRuns:
     def _release(self, run_id: str) -> None:
         self._held.pop(run_id, None)
         self._feeds_due.pop(run_id, None)
+        self.scoring.forget(run_id)
 
     # --- writing the run ----------------------------------------------------------------------
 
@@ -1015,8 +1043,20 @@ class DayRuns:
         entries = self._kept(run, store, store.candidates(run.run_id, run.account_id), index=load_index(self.db))
         pending = [entry for entry in entries if entry.text_status == TEXT_PENDING]
         settled = [replace(entry, text_status=TEXT_NOT_FETCHED) if entry.text_status == TEXT_PENDING else entry for entry in entries]
-        pool = provisional_rank(settled)
+        # The ranking (step DS-3.3): local work, the network never -- the
+        # vectors and the grades the run's slices left in the search file.
+        try:
+            ranked = self.scoring.rank(run, store, settled, now)
+        except LookupError:
+            # A new version of the brief came in since the check above (I-D4).
+            self._fail(run, CODE_BRIEF_CHANGED, now)
+            return STATE_FAILED
+        except Exception:
+            logger.exception("discovery run %s: the ranking of the cutoff failed; the pool goes in the run's order", run.run_id)
+            ranked = None
+        pool = ranked.entries if ranked is not None else fallback_order(settled)
         reasons = self._partial_reasons(run, late=late + unread, operations=operations, pending=pending)
+        reasons = list(dict.fromkeys([*reasons, *(ranked.reasons if ranked is not None else [CODE_RANKING_FAILED])]))
         state = STATE_PARTIAL if reasons else STATE_READY
         counters = {
             **run.counters,
@@ -1026,10 +1066,18 @@ class DayRuns:
             "pool": len(pool),
             "pages_left": len(pending),
             "operations": {name: len(ids) for name, ids in sorted(operations.items())},
+            "selection": ranked.counters if ranked is not None else {},
+            # Every reason, the first of them the run's `reason`: codes, for the operator and the shadow (3.8b).
+            "reasons": reasons,
         }
         # The run's numbers first, its state last: until the pool is in the
         # file and committed, the main database says nothing of it (ADR-D03).
         run = self._write(run, now, counters=counters, code="cutoff", reason=reasons[0] if reasons else None)
+        if ranked is not None:
+            # The stories -- «ещё N о том же» -- and the vectors of the issue,
+            # kept thirty days for the novelty of the next days (`05` §5.3).
+            store.put_stories(run.run_id, ranked.stories, {}, now=now)
+            self.scoring.keep_selected(store, ranked.selected)
         commit_pool(self.db, store, run_id=run.run_id, account_id=run.account_id, entries=pool, state=state, now=now)
         with self.db.lock:
             self.db.conn.execute(
@@ -1038,8 +1086,9 @@ class DayRuns:
             self.db.conn.commit()
         self._release(run.run_id)
         logger.info(
-            "discovery run %s: cut %s, %s candidates in the pool, %s late, %s%s",
-            run.run_id, state, len(pool), late + unread, run.mode, f" ({', '.join(reasons)})" if reasons else "",
+            "discovery run %s: cut %s, %s candidates in the pool, %s in the issue, %s late, %s%s",
+            run.run_id, state, len(pool), len(ranked.selected) if ranked is not None else 0, late + unread, run.mode,
+            f" ({', '.join(reasons)})" if reasons else "",
         )
         return state
 
@@ -1133,6 +1182,12 @@ class DayRuns:
         payer = modes.payer_for(self.service, owner, mode)
         run_id = str(uuid.uuid4())
         params, batches, notes = self._plan_of_day(basis, day)
+        # What the run selects by -- k, the quota, the window, K -- and the
+        # parameters of the formula, fixed with its payer (03 §8: the
+        # snapshot of a run; numbers, no text, I-D12).
+        ranking = load_params(self.db)
+        params["selection"] = self.scoring.selection_for(owner, basis, ranking).as_dict()
+        params["ranking"] = ranking.snapshot()
         try:
             # The month of the payer -- and the platform's day when it pays -- once, here (I-D3).
             with discovery_billing(self.service, owner, payer=payer, budget=True):
@@ -1569,7 +1624,34 @@ class DayRuns:
             return self._read(run, ready[0], now, report)
         if run.feeds and now >= self._feeds_due.get(run.run_id, datetime.min):
             return self._poll_feeds(run, poller, min(deadline, self.monotonic() + SLICE_SECONDS), now, report)
+        store = self.service.discovery_store
+        if store is not None:
+            # The ranking's pieces (step DS-3.3): the vectors of what came in --
+            # the order of the pages needs them --, then, once it is open, a
+            # packet of grades; each only when it has something to do.
+            if self.scoring.vectors(run, store, deadline, report):
+                return True
+            if self.grading_open(run, now) and self.scoring.grades(run, store, deadline, report):
+                return True
         return self._pages(run, fetcher, extractor, deadline, report)
+
+    def grading_open(self, run: DayRun, now: datetime) -> bool:
+        """Whether the run's grades may be asked now: the window `G - 55 ... G - 10` of plan §5.
+
+        Open once the plan's search is settled and every operation of the run
+        read -- the results the grades are about are in -- and `GRADE_LEAD`
+        before the cutoff whatever is still coming: what arrives later is
+        graded too, while K and its slack allow.
+        """
+
+        if run.cutoff_at is None or now >= run.cutoff_at:
+            return False
+        if now >= run.cutoff_at - GRADE_LEAD:
+            return True
+        if run.submit_at is None or now < run.submit_at or run.batch(BATCH_SEARCH) in (BATCH_DUE, BATCH_SENDING):
+            return False
+        operations = self._operations(run)
+        return not any(operations.get(state) for state in ("submitting", "submitted", "ready"))
 
     def _read(self, run: DayRun, operation: int, now: datetime, report: Counter[str]) -> bool:
         """A ready operation's results as candidates, then the operation closed."""
@@ -1789,12 +1871,18 @@ class DayRuns:
         store = self.service.discovery_store
         if store is None:
             return False
+        rooms = {channel: PAGE_BUDGET[channel] - run.pages(channel) for channel in (CHANNEL_SEARCH, CHANNEL_FEED)}
+        waiting = [entry for entry in store.candidates(run.run_id, run.account_id, statuses=(TEXT_PENDING,)) if rooms.get(entry.channel, 0) > 0]
+        # The best by the formula first, whichever channel (step DS-3.3): the
+        # budget of 80 and 40 pages goes on them, not on the first that came.
         pending = []
-        for channel in (CHANNEL_SEARCH, CHANNEL_FEED):
-            room = PAGE_BUDGET[channel] - run.pages(channel)
-            if room > 0:
-                pending += store.candidates(run.run_id, run.account_id, statuses=(TEXT_PENDING,), channel=channel, limit=min(room, PAGES_PER_SLICE))
-        pending = pending[:PAGES_PER_SLICE]
+        taken: Counter[str] = Counter()
+        for entry in self.scoring.page_order(run, store, waiting):
+            if len(pending) >= PAGES_PER_SLICE:
+                break
+            if taken[entry.channel] < rooms[entry.channel]:
+                pending.append(entry)
+                taken[entry.channel] += 1
         if not pending:
             return False
         admitted = self._kept(run, store, pending)

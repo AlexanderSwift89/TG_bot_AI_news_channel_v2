@@ -17,8 +17,10 @@ v2 say, because three of its duties do not depend on them:
 The work of v2 itself goes only for owners whose effective mode is not `off`,
 in the priorities of plan §2.4: the cutoffs of the runs (1), their claims and
 batches of queries (2), the poll of what was paid for (3, a duty above), the
-fetches of the runs -- results, feeds, pages, owner after owner (4; the runs:
-`app/discovery/runs.py`, step DS-2.9), the reclassification of the briefs
+fetches of the runs -- results, feeds, pages, and their ranking, the vectors
+and the grades of the model, owner after owner (4; the runs:
+`app/discovery/runs.py`, step DS-2.9; the ranking:
+`app/discovery/scoring.py`, step DS-3.3), the reclassification of the briefs
 after a new policy version (POL-07, step DS-1.6), the catalogue of the topics'
 sources (5, step DS-2.8), the registers (6) and the retention (7).
 

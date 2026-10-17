@@ -43,8 +43,19 @@
         недобор; k — из профиля.
 
       Роль 7; L; после DS-3.2. Проверка: чужие id; меньше 80 % id → повтор; флаги только добавляются;
-      MMR и квота. Сделано: `app/discovery/ranking.py`, `tests/discovery/test_ranking.py`. Платный
-      вызов — через `DiscoveryChat`, который сам зовёт `require_billing`.
+      MMR и квота. Сделано: промпты `candidate_grades` и `story_pairs` v1 — `app/prompts/grades.py`,
+      в каталоге и снимке; чистая часть — `app/discovery/ranking.py` (формула, чтение ответа, `select`,
+      параметры `runtime_settings.discovery_ranking` и профиль `account_settings.discovery_profile`,
+      `python -m app.discovery.ranking`); прогон — `app/discovery/scoring.py` (`RunScoring`,
+      коллаборатор `DayRuns`): векторы лидов, граней брифа, `hyde_texts` плана (в памяти владельца) и
+      опубликованного владельцем; порядок страниц по формуле; оценка с открытия окна (выдача
+      прочитана или за 25 мин до среза), пакетами по 10, отметка «спрошено» до запроса, не больше двух
+      вопросов карточке; обратный проход у 10 % прогонов — замер, не ранг; серая зона — общие имена и
+      числа, затем пакет `story_pairs`, один на прогон, до 10 пар; срез без сети — `select`, пул в его
+      порядке со `story_id`, баллом и «почему», `provisional_rank` заменён (остался запасной порядок на
+      дефект ранжирования). Деньги — `discovery_billing(payer=run.payer, budget=False)`,
+      `usage_owner("discovery_run")`, `check_run_caps` перед каждым шагом. Тесты —
+      `tests/discovery/test_ranking.py`, `tests/discovery/test_scoring.py`.
 - [ ] DS-3.5. Тонкий день (`99` C8): лестница; меньше трёх подходящих — ждём решения модератора.
       Роли 7, 6; M; после DS-3.3. Проверка: каждая ступень.
 - [x] DS-3.6a. Тесты-ожидания шва тика, `xfail(strict=True)`:
