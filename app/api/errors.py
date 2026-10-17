@@ -130,6 +130,13 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d.startswith("site is excluded from this topic"), status.HTTP_409_CONFLICT, "catalog_site_excluded"),
     (lambda d: d.startswith("catalog rebuild is unavailable"), status.HTTP_409_CONFLICT, "catalog_rebuild_unavailable"),
     (lambda d: d.startswith("catalog price changed"), status.HTTP_409_CONFLICT, "catalog_price_changed"),
+    # The shadow's blind comparison (step DS-3.8b, `app/discovery/shadow.py`):
+    # rated once, with every source of both lists marked first; a day without
+    # two lists has nothing to rate. Conflicts: the request is well formed.
+    (lambda d: d.startswith("comparison is already rated"), status.HTTP_409_CONFLICT, "shadow_rated"),
+    (lambda d: d.startswith("comparison has unmarked sources"), status.HTTP_409_CONFLICT, "shadow_unmarked"),
+    (lambda d: d.startswith("comparison cannot be rated"), status.HTTP_409_CONFLICT, "shadow_not_rateable"),
+    (lambda d: d.startswith("shadow window must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "shadow_window_invalid"),
     # "Everybody" is a listing notion: a card, a save or an action belongs to one
     # owner, and `?owner=all` names none of them. Every such refusal ends the
     # same way, so one rule covers the settings, a budget and a surface.
@@ -169,6 +176,8 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "catalog not found",
         "source not found",
         "excluded site not found",
+        # Another owner's comparison of the shadow, or a source not of its lists (step DS-3.8b).
+        "comparison not found",
     }, status.HTTP_404_NOT_FOUND, "not_found"),
     # The slug in a channel showcase's address (`channel-showcase-v1`).
     (lambda d: d.startswith("showcase slug must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "showcase_slug_invalid"),

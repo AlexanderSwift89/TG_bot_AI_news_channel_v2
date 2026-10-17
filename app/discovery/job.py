@@ -24,6 +24,12 @@ and the grades of the model, owner after owner (4; the runs:
 after a new policy version (POL-07, step DS-1.6), the catalogue of the topics'
 sources (5, step DS-2.8), the registers (6) and the retention (7).
 
+The shadow's comparisons of the decided days (step DS-3.8b,
+`app/discovery/shadow.py`) are built after the reclassification, at most once
+a minute: local work -- the run's pool, the day's draft, two tables of the
+main database -- that neither pays nor fetches, and a day built by the desk's
+request first is not built again.
+
 A turn has a time budget (`TURN_BUDGET_SECONDS`), and the next turn starts
 the scheduler's interval after this one started -- at once while the fetches
 stopped on the budget with pages of a run left before its cutoff
@@ -63,6 +69,7 @@ from app.discovery import registries, retention
 from app.discovery.policy import registers as register_store
 from app.discovery.publishers import site_matcher
 from app.discovery.runs import ACTIVE_STATES, FINAL_STATES
+from app.discovery.shadow import ShadowDesk
 from app.email_sender import EmailDeliveryError, EmailSender, resolve_email_sender
 from app.security_audit import EVENT_EMAIL_SEND_FAILED, OUTCOME_FAILURE, record_event
 from app.time_utils import utc_now_naive
@@ -82,6 +89,7 @@ STEP_SUBMIT = "submit"
 STEP_PAID_POLL = "paid_poll"
 STEP_FETCH = "fetch"
 STEP_V2 = "v2"
+STEP_SHADOW = "shadow"
 STEP_CATALOG = "catalog"
 STEP_REGISTERS = "registers"
 STEP_RETENTION = "retention"
@@ -103,6 +111,9 @@ REPORT_AGAIN = "again"
 # turn -- no cutoff -- waits for a count. The probe reads them from memory.
 RUN_MARKS_SECONDS = 60.0
 RUN_MARKS_WINDOW = timedelta(hours=24)
+# The shadow's comparisons are looked for at most this often: a day decided a
+# minute late loses nothing, and a turn with none due reads one grouped query.
+SHADOW_SECONDS = 60.0
 
 
 def turn_wants_another(report: object) -> bool:
@@ -166,6 +177,8 @@ class DiscoveryJob:
         self._marks_lock = threading.Lock()
         self._run_marks: dict[str, object] = {"active": None, "day": None, "counted_at": None}
         self._marks_due = 0.0
+        # The next look for the shadow's comparisons due, on the monotonic clock.
+        self._shadow_due = 0.0
 
     def run_marks(self) -> dict[str, object]:
         """The runs' aggregates as last counted (I-D12): numbers by state and a time, no run of anybody's."""
@@ -274,6 +287,7 @@ class DiscoveryJob:
             (STEP_PAID_POLL, self.poll_paid_operations),
             (STEP_FETCH, self.run_fetches),
             (STEP_V2, self.run_v2),
+            (STEP_SHADOW, self.run_shadow),
             (STEP_CATALOG, self.run_catalog),
             (STEP_REGISTERS, self.sync_registers),
             (STEP_RETENTION, self.run_retention),
@@ -325,6 +339,27 @@ class DiscoveryJob:
         before the catalogue."""
 
         return self.service.briefs.reclassify_stale(until=lambda: self.monotonic() >= deadline)
+
+    def run_shadow(self, deadline: float) -> dict[str, int] | None:
+        """The shadow's comparisons of the decided days not built yet (step DS-3.8b), at most once a minute.
+
+        `ShadowDesk.build_due`: a day whose runs of the shadow have all ended,
+        with the draft of v1 or past its wait for one; none past the turn's
+        time. The look for what is due never waits for `db.lock`: held by a
+        writer, it is the next turn's, and nothing after it in this turn waits
+        (I-D2: the registers are fetched whoever holds the base). Outcomes by
+        code, or `None` when no look was due or made.
+        """
+
+        moment = self.monotonic()
+        if moment < self._shadow_due or moment >= deadline:
+            return None
+        report = ShadowDesk(self.service, clock=self.clock).build_due(
+            now=self.clock(), until=lambda: self.monotonic() >= deadline, wait=False
+        )
+        if report is not None:
+            self._shadow_due = moment + SHADOW_SECONDS
+        return report
 
     def poll_paid_operations(self, deadline: float) -> dict[str, int]:
         """Poll the deferred operations already paid for, whatever the switches (step DS-2.6, U-9).

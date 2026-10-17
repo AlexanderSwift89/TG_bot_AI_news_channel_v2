@@ -233,6 +233,19 @@
 
           </div>
         </details>
+        <!-- The shadow's blind comparison of the draft's post date (step DS-3.8b, `app/discovery/shadow.py`):
+             drawn by `renderShadow`, not drawn while there is nothing to compare. -->
+        <details class="md-expansion hidden" id="deskShadowPanel">
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="shadow.title">Сравнение подборов</h3>
+            <p class="md-expansion__state" id="deskShadowState"></p>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
+            <div class="shadow-block" id="deskShadow"></div>
+            <p class="provider-hint shadow-status" id="deskShadowStatus" role="status" aria-live="polite"></p>
+          </div>
+        </details>
         <label for="comment" class="label" data-i18n="common.note">Moderator note (optional)</label>
         <textarea id="comment" maxlength="4000" data-i18n-placeholder="desk.notePlaceholder" placeholder="For example: paragraph 2 sounds too promotional."></textarea>
 

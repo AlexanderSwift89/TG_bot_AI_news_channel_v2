@@ -333,7 +333,8 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # and the versions of one brief -- sit with the topic plan they stand next
     # to; what costs money or asks the administrator is a named person's below.
     # 49: the read of a topic's catalogue (step DS-2.8), beside the brief it is built from.
-    assert counts[frozenset({"moderator_auth"})] == 49
+    # 50: the read of the shadow's comparison of a day (step DS-3.8b), beside the desk it stands on.
+    assert counts[frozenset({"moderator_auth"})] == 50
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
@@ -417,7 +418,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # administrator, never the operations token `moderator_auth` would admit.
     # 43: a publisher's refusal (step DS-2.8) -- a site into the manual register
     # of the policy and its texts out of the search file: the administrator's.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 43
+    # 44: the owners' comparisons of the shadow with gate G-S3 (step DS-3.8b) --
+    # everybody's marks and ratings, read by a named administrator.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 44
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2
@@ -441,7 +444,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 37: the five actions on a topic's catalogue (step DS-2.8) -- «Добавить свой»,
     # «Не подходит», «Исключить сайт» and its cancellation change what the
     # service fetches, a rebuild spends money: a named person, never the token.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 37
+    # 39: the mark of a source and the rating of the shadow's comparison (step
+    # DS-3.8b) -- a person's judgement, the acceptance metric of G-S3: never the token.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 39
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

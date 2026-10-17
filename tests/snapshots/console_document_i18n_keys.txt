@@ -221,6 +221,7 @@ security.yandexNotLinked
 security.yandexTitle
 security.yandexUnlink
 security.yandexUnlinkConfirm
+shadow.title
 sourceCatalog.add
 sourceCatalog.addLabel
 sourceCatalog.exclude

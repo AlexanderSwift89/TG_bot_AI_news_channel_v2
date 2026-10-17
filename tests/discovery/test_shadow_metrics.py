@@ -8,8 +8,9 @@ the ties. `docs/discovery/09-evaluation.md` §3.2 and §3.4: P@k is the share of
 the issue marked on the topic, an empty issue is 0.
 
 The rows are synthetic, written straight into a fresh schema; the SQL is the
-protocol the summary of step DS-3.8b runs. It reads the two shadow tables and
-nothing else: the runs they name go after 90 days, the metric does not.
+protocol the administrator's summary runs (`app/discovery/shadow.py`, step
+DS-3.8b). It reads the two shadow tables and nothing else: the runs they name
+go after 90 days, the metric does not.
 """
 
 from __future__ import annotations
@@ -20,47 +21,11 @@ from math import comb
 import pytest
 
 from app.db import Database
+from app.discovery import shadow as sh
 
 WINDOW = ("2026-10-19", "2026-10-24")
-
-# One row per comparison: the counts of its two lists, and whether its day counts.
-DAYS_SQL = """
-SELECT c.id, c.account_id, c.topic_slug, c.post_date, c.run_state, c.k, c.rating,
-       COUNT(CASE WHEN r.list_side = 'v2' THEN 1 END) AS shown_v2,
-       COUNT(CASE WHEN r.list_side = 'v2' AND r.label IS NOT NULL THEN 1 END) AS labeled_v2,
-       COUNT(CASE WHEN r.list_side = 'v2' AND r.label >= 1 THEN 1 END) AS relevant_v2,
-       COUNT(CASE WHEN r.list_side = 'v1' AND r.label IS NOT NULL THEN 1 END) AS labeled_v1,
-       COUNT(CASE WHEN r.list_side = 'v1' AND r.label >= 1 THEN 1 END) AS relevant_v1
-FROM discovery_shadow_comparisons c
-LEFT JOIN discovery_shadow_ratings r ON r.comparison_id = c.id
-WHERE c.post_date BETWEEN :date_from AND :date_to
-  AND CAST(strftime('%w', c.post_date) AS INTEGER) BETWEEN 1 AND 5
-  AND (:owner IS NULL OR c.account_id = :owner)
-GROUP BY c.id
-"""
-
-GATE_SQL = f"""
-WITH days AS ({DAYS_SQL})
-SELECT
-  COUNT(*) AS days,
-  COALESCE(SUM(run_state = 'failed'), 0) AS failed,
-  COALESCE(SUM(run_state <> 'failed' AND shown_v2 = 0), 0) AS empty_issue,
-  COALESCE(SUM(run_state <> 'failed' AND shown_v2 > 0 AND labeled_v2 = 0), 0) AS unlabeled_days,
-  AVG(CASE WHEN run_state = 'failed' OR shown_v2 = 0 THEN 0.0
-           WHEN labeled_v2 = 0 THEN NULL
-           ELSE CAST(relevant_v2 AS REAL) / labeled_v2 END) AS precision_mean,
-  COUNT(CASE WHEN run_state = 'failed' OR shown_v2 = 0 OR labeled_v2 > 0 THEN 1 END) AS precision_days,
-  COALESCE(SUM(relevant_v2), 0) AS relevant_v2,
-  COALESCE(SUM(labeled_v2), 0) AS labeled_v2,
-  COALESCE(SUM(shown_v2), 0) AS shown_v2,
-  COALESCE(SUM(CASE WHEN run_state = 'failed' OR shown_v2 = 0 THEN k ELSE 0 END), 0) AS missed_slots,
-  AVG(CASE WHEN labeled_v1 > 0 THEN CAST(relevant_v1 AS REAL) / labeled_v1 END) AS precision_v1_mean,
-  COALESCE(SUM(rating IS NOT NULL), 0) AS rated,
-  COALESCE(SUM(rating = 'better'), 0) AS better,
-  COALESCE(SUM(rating = 'same'), 0) AS same,
-  COALESCE(SUM(rating = 'worse'), 0) AS worse
-FROM days
-"""
+# The protocol of the gate, as the administrator's summary runs it (`app/discovery/shadow.py`).
+GATE_SQL = sh.GATE_SQL.format(group_columns="", group_by="")
 
 
 def _comparison(
@@ -99,9 +64,14 @@ def _comparison(
 
 
 @pytest.fixture()
-def conn() -> sqlite3.Connection:
+def database() -> Database:
     database = Database(":memory:")
     database.init_schema()
+    return database
+
+
+@pytest.fixture()
+def conn(database: Database) -> sqlite3.Connection:
     connection = database.conn
     # Owner A, topic «housing», the week of 2026-10-19 (Monday) to 2026-10-23 (Friday).
     _comparison(connection, "owner-a", "2026-10-19", v2=(2, 1, 0, 1), v1=(1, 0, 0), rating="better")  # P = 3/4
@@ -159,15 +129,41 @@ def test_the_sign_test_drops_the_ties(conn: sqlite3.Connection) -> None:
     rows = conn.execute(GATE_SQL, {"date_from": "2026-10-19", "date_to": "2026-11-30", "owner": None}).fetchone()
     better, worse = rows["better"], rows["worse"]
     assert (better, rows["same"], worse) == (7, 1, 1)  # two of the eight fall on a weekend
-    n, low = better + worse, min(better, worse)
-    p = min(1.0, 2 * sum(comb(n, i) for i in range(low + 1)) / 2**n)
-    assert p == pytest.approx(2 * (1 + 8) / 256)
+    # The exact two-sided binomial test of 7 against 1 with p = 1/2: 2 (C(8,0) + C(8,1)) / 2^8.
+    assert sh.sign_test_p(better, worse) == pytest.approx(2 * (comb(8, 0) + comb(8, 1)) / 256)
 
 
 def test_one_owner_is_read_alone(conn: sqlite3.Connection) -> None:
     assert _gate(conn, "owner-b")["days"] == 1
     assert _gate(conn, "owner-a")["days"] == 5
     assert _gate(conn, "nobody")["days"] == 0
+
+
+def test_the_summary_reads_the_gate_overall_and_by_topic(database: Database, conn: sqlite3.Connection) -> None:
+    """`gate_metrics` -- what `GET /api/admin/discovery/shadow` answers: the numbers above, a Wilson interval
+    for each share and the sign test, overall and by owner and topic; the thresholds the act compares with."""
+
+    from datetime import date
+
+    gate = sh.gate_metrics(database, date_from=date(2026, 10, 19), date_to=date(2026, 10, 24))
+
+    overall = gate["overall"]
+    assert (overall["days"], overall["failed"], overall["empty_issue"], overall["unlabeled_days"]) == (6, 1, 1, 1)
+    assert overall["precision"]["mean"] == pytest.approx(0.55)
+    assert (overall["precision"]["relevant"], overall["precision"]["judged"]) == (7, 23)
+    assert overall["precision"]["wilson95"] == [round(value, 4) for value in sh.wilson(7, 23)]
+    assert (overall["coverage"]["labeled"], overall["coverage"]["shown"]) == (8, 11)
+    assert overall["comparison"] == {
+        "rated": 3, "better": 1, "same": 1, "worse": 1, "better_share": 0.5,
+        "wilson95": [round(value, 4) for value in sh.wilson(1, 2)], "sign_test_p": 1.0,
+    }
+    assert gate["thresholds"] == {"precision": 0.85, "precision_narrow": 0.80, "coverage": 0.90}
+    topics = {(entry["account_id"], entry["topic_slug"]): entry for entry in gate["by_topic"]}
+    assert set(topics) == {("owner-a", "housing"), ("owner-b", "auto")}
+    assert topics[("owner-b", "auto")]["precision"]["mean"] == 1.0
+    assert topics[("owner-a", "housing")]["days"] == 5
+    empty = sh.gate_metrics(database, date_from=date(2026, 9, 1), date_to=date(2026, 9, 7))["overall"]
+    assert empty["days"] == 0 and empty["precision"]["mean"] is None and empty["coverage"]["value"] is None
 
 
 def test_a_day_has_one_comparison_and_one_rating(conn: sqlite3.Connection) -> None:

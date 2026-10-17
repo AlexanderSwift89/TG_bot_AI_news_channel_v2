@@ -28,6 +28,9 @@ from app.discovery.disputes import Dispute, overturn_allowed
 from app.discovery.policy import decisions as journal
 from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL
+from app.discovery.shadow import DAY_FAILED as SHADOW_DAY_FAILED
+from app.discovery.shadow import LIST_V2 as SHADOW_LIST_V2
+from app.discovery.shadow import Comparison, ShadowDay, ShadowSource
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.policy_marks import material_marks, with_marks
 from app.service import AINewsService
@@ -1052,3 +1055,116 @@ def catalog_view(view: CatalogView) -> dict[str, object]:
             "kind": getattr(view.rebuild, "kind", None),
         },
     }
+
+
+# --- Discovery v2: the shadow's blind comparison (step DS-3.8b) -------------------------------------
+
+
+def shadow_source_view(source: ShadowSource, *, named: bool) -> dict[str, object]:
+    """A source of a list as it was shown: its address, site and title -- strings of the open web the desk
+    prints as text -- and the owner's mark. Its excerpt only once the lists are named: only the list of v2
+    has one, and before the rating it would name the list (R-D18)."""
+
+    view: dict[str, object] = {
+        "id": source.id,
+        "position": source.position,
+        "url": source.url,
+        "host": source.host,
+        "title": source.title,
+        "label": source.label,
+    }
+    if named:
+        view["excerpt"] = source.excerpt
+    return view
+
+
+def shadow_comparison_view(comparison: Comparison) -> dict[str, object]:
+    """The two lists of a day by the side they are shown on, «А» first.
+
+    Until the owner rates the day nothing here names a list: no origin, no
+    excerpt, no price, no run or draft (R-D18, R-D48). The rating, its author
+    and the origin of each list come with it. The list of v2 alone, without a
+    draft of v1 to compare it with, hides nothing.
+    """
+
+    named = comparison.rated or comparison.v1_side is None
+    lists: list[dict[str, object]] = []
+    for side, origin in comparison.lists():
+        entry: dict[str, object] = {
+            "side": side,
+            "sources": [shadow_source_view(source, named=named) for source in comparison.sources_of(origin)],
+        }
+        if named:
+            entry["origin"] = origin
+        lists.append(entry)
+    open_to_rate = comparison.rateable and not comparison.rated
+    view: dict[str, object] = {
+        "id": comparison.id,
+        "post_date": comparison.post_date,
+        "lists": lists,
+        "marks": {"done": comparison.marked, "total": len(comparison.sources)},
+        "rateable": open_to_rate,
+        "can_rate": open_to_rate and comparison.fully_marked,
+        "rated": comparison.rated,
+    }
+    if comparison.rated:
+        view["rating"] = {
+            "choice": comparison.choice,
+            "verdict": comparison.rating,
+            "by": comparison.rated_by,
+            "at": comparison.rated_at,
+        }
+    return view
+
+
+def _shadow_price(micros: int | None) -> dict[str, object]:
+    # The comparison is the shadow's, and the shadow's runs are the platform's to pay (plan §2.6).
+    return {"rub": rub_text(micros), "measured": micros is not None, "payer": "platform"}
+
+
+def shadow_day_view(day: ShadowDay) -> dict[str, object]:
+    """An owner's post date on the desk: its state, its comparison, and its price once it may be shown (R-D48)."""
+
+    view: dict[str, object] = {"date": day.post_date, "state": day.state}
+    if day.state == SHADOW_DAY_FAILED:
+        # A code of the run (I-D12): the desk words it.
+        view["reason"] = day.reason
+    elif day.comparison is not None:
+        view["comparison"] = shadow_comparison_view(day.comparison)
+    if day.priced:
+        view["price"] = _shadow_price(day.price)
+    return view
+
+
+def shadow_admin_row(service: AINewsService, comparison: Comparison) -> dict[str, object]:
+    """A comparison in the administrator's list: whose, which day, its marks; which list is which and the price
+    only once it is rated -- the administrator may rate it for a service account (R-D44), blind like its owner."""
+
+    named = comparison.rated or comparison.v1_side is None
+    row: dict[str, object] = {
+        "id": comparison.id,
+        "owner": owner_label(service, comparison.account_id),
+        "post_date": comparison.post_date,
+        "topic_slug": comparison.topic_slug,
+        "state": comparison.state,
+        "run_state": comparison.run_state,
+        "run_reason": comparison.run_reason,
+        "marks": {"done": comparison.marked, "total": len(comparison.sources)},
+        "rated": comparison.rated,
+    }
+    if named:
+        v2 = comparison.sources_of(SHADOW_LIST_V2)
+        row["v2"] = {
+            "shown": len(v2),
+            "marked": sum(1 for source in v2 if source.label is not None),
+            "relevant": sum(1 for source in v2 if source.label is not None and source.label >= 1),
+        }
+    if comparison.rated:
+        row["rating"] = {
+            "choice": comparison.choice,
+            "verdict": comparison.rating,
+            "by": comparison.rated_by,
+            "at": comparison.rated_at,
+        }
+        row["price"] = _shadow_price(comparison.cost_rub_micros)
+    return row

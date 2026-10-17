@@ -89,6 +89,12 @@ from tests import _frontend as fe
         ("catalog rebuild is unavailable: brief_unchanged", 409, "catalog_rebuild_unavailable"),
         ("catalog price changed: 0.55 RUB at most now", 409, "catalog_price_changed"),
         ("search limit reached: catalog_add, 10 a day for topic housing", 409, "search_limit_reached"),
+        # The shadow's blind comparison (step DS-3.8b, `app/discovery/shadow.py`).
+        ("comparison not found", 404, "not_found"),
+        ("comparison is already rated: its marks and rating no longer change", 409, "shadow_rated"),
+        ("comparison has unmarked sources: mark every source of both lists first", 409, "shadow_unmarked"),
+        ("comparison cannot be rated: the day has no two lists", 409, "shadow_not_rateable"),
+        ("shadow window must run forwards and span at most 366 days", 422, "shadow_window_invalid"),
         (
             "window for yandexsearch web-async must be one of day, night: "
             "the pair is sold by window and has no price round the clock",

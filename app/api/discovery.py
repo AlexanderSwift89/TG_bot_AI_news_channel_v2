@@ -18,14 +18,20 @@ Starlette matches in the order of registration.
   on `SIGNED_SCOPE` -- each changes what the service fetches, and a rebuild
   spends money. A topic the owner has no brief for, another owner's source or
   excluded site: `404 not_found`. Each action is in the security journal.
+- The shadow's blind comparison of a post date (step DS-3.8b,
+  `app/discovery/shadow.py`): read on `MODERATOR_SCOPE`, blind until rated; the
+  mark of a source and the rating on `SIGNED_SCOPE` -- a person's judgement,
+  the administrator's through `?owner=` for a service account of R-D44.
+  Another owner's comparison, a source not of its lists: `404 not_found`.
 - The administrator -- `admin_auth`, which refuses the operations token that
   `moderator_auth` would count as an administrator: the queue of versions and
   disputes awaiting them, the decision on a version (with the catalogue's
   conditions), the answer to a dispute («Отказ верен» or «Отказ ошибочен»), an
   owner's stored mode and the switch of new paid steps (plan §2.4), the
   journals of decisions, synchronisations and queries, the acceptance of a
-  refused synchronisation of a register as a real shrink, and a publisher's
-  refusal -- the site into the manual register, its texts out of the search file.
+  refused synchronisation of a register as a real shrink, a publisher's
+  refusal -- the site into the manual register, its texts out of the search
+  file -- and the owners' comparisons of the shadow with gate G-S3.
 
 **The switch.** While `DISCOVERY_ENABLED` is off -- the default -- every route
 of v2 answers `409 discovery_disabled` (`discovery_available`). The switch is
@@ -59,7 +65,7 @@ its name, so the payloads say `category`, never `primary_code`.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Path, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -80,6 +86,8 @@ from app.api.requests import (
     DisputeDecisionRequest,
     DisputeRequest,
     PublisherRefusalRequest,
+    ShadowLabelRequest,
+    ShadowRatingRequest,
 )
 from app.api.serializers import (
     brief_card,
@@ -92,6 +100,8 @@ from app.api.serializers import (
     journal_row,
     moderator_verdict,
     owner_label,
+    shadow_admin_row,
+    shadow_day_view,
 )
 from app.config import Settings
 from app.discovery import modes, publishers
@@ -107,12 +117,14 @@ from app.discovery.brief import (
 )
 from app.discovery.catalog import rub_micros, rub_text
 from app.discovery.disputes import COMMENT_MAX_CHARS, DisputeDesk
+from app.discovery.limits import local_day
 from app.discovery.policy import decisions as journal
 from app.discovery.policy import registers as register_store
 from app.discovery.policy.catalogue import CATALOGUE
 from app.discovery.policy.gnews import query_journal
 from app.discovery.policy.topic_level import TopicRefused
 from app.discovery.refusal_pause import InputPaused
+from app.discovery.shadow import ShadowDesk, gate_metrics
 from app.security_audit import (
     EVENT_CATALOG_REBUILD_REQUESTED,
     EVENT_CATALOG_SITE_EXCLUDED,
@@ -150,6 +162,10 @@ COMMENT_REQUIRED_DETAIL = "a comment is required to reject or return a topic"
 # answered after the route's gate like every other. Each route has a `Path` of
 # its own: FastAPI writes the parameter's name into the object it is given.
 ROW_ID_MAX = 2**63 - 1
+# The administrator's window of the shadow's comparisons (step DS-3.8b): two
+# weeks to today by default -- a client's shadow (R-D16) -- a year at most.
+SHADOW_WINDOW_DAYS = 14
+SHADOW_WINDOW_MAX_DAYS = 366
 
 router = APIRouter()
 
@@ -624,6 +640,60 @@ def discovery_catalog_rebuild(
     return {"catalog": _catalog(service, owner, slug)}
 
 
+# --- the owner: the shadow's blind comparison (step DS-3.8b) -------------------------------------
+
+
+@router.get("/api/moderation/discovery/shadow")
+def discovery_shadow_day(
+    post_date: date = Query(alias="date"),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The comparison of the owner's post date, built now if it is due -- blind until rated (R-D18):
+    no list named, no excerpt, no price; the names and the price come with the rating (R-D48)."""
+
+    owner = _one_owner(scope)
+    return shadow_day_view(ShadowDesk(service).day(owner, post_date.isoformat()))
+
+
+@router.put("/api/moderation/discovery/shadow/{comparison_id}/sources/{source_id}")
+def discovery_shadow_label(
+    payload: ShadowLabelRequest,
+    comparison_id: int = Path(ge=1, le=ROW_ID_MAX),
+    source_id: int = Path(ge=1, le=ROW_ID_MAX),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The mark of a source -- 2, 1, 0 or none -- and of the same source in the other list; fixed once rated."""
+
+    owner = _one_owner(scope)
+    try:
+        day = ShadowDesk(service).label(owner, comparison_id, source_id, payload.label, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return shadow_day_view(day)
+
+
+@router.post("/api/moderation/discovery/shadow/{comparison_id}/rating")
+def discovery_shadow_rate(
+    payload: ShadowRatingRequest,
+    comparison_id: int = Path(ge=1, le=ROW_ID_MAX),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The choice between the two lists, once, with every source marked; the answer names them and the run's price."""
+
+    owner = _one_owner(scope)
+    try:
+        day = ShadowDesk(service).rate(owner, comparison_id, payload.choice, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return shadow_day_view(day)
+
+
 # --- the administrator: the queue and the decisions ---------------------------------------------
 
 
@@ -987,6 +1057,38 @@ def admin_refuse_publisher(
         "dropped": dict(refusal.dropped),
         "sources_refused": refusal.sources,
         "dry_run": False,
+    }
+
+
+@router.get("/api/admin/discovery/shadow")
+def admin_discovery_shadow(
+    auth: AuthContext = Depends(admin_auth),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+    owner: str | None = Query(default=None, max_length=64),
+    date_from: date | None = Query(default=None, alias="from"),
+    date_to: date | None = Query(default=None, alias="to"),
+) -> dict[str, object]:
+    """The owners' comparisons of the shadow and gate G-S3 over a window of post dates -- two weeks to today
+    by default -- for everybody or one owner (`?owner=`): P@k of v2 with its Wilson interval, the coverage of
+    the marks, the sign test of the ratings (R-D17). Which list is which, and the price, only once rated."""
+
+    if owner is not None and service.db.find_account(owner) is None:
+        raise moderation_error("owner not found")
+    last = date_to or date.fromisoformat(local_day(service.settings.timezone))
+    first = date_from or last - timedelta(days=SHADOW_WINDOW_DAYS - 1)
+    if first > last or (last - first).days >= SHADOW_WINDOW_MAX_DAYS:
+        raise moderation_error(f"shadow window must run forwards and span at most {SHADOW_WINDOW_MAX_DAYS} days")
+    metrics = gate_metrics(service.db, date_from=first, date_to=last, owner=owner)
+    for entry in metrics["by_topic"]:
+        entry["owner"] = owner_label(service, str(entry.pop("account_id")))
+    comparisons = ShadowDesk(service).listing(date_from=first, date_to=last, owner=owner)
+    return {
+        "from": first.isoformat(),
+        "to": last.isoformat(),
+        "owner": owner_label(service, owner) if owner else None,
+        "metrics": metrics,
+        "comparisons": [shadow_admin_row(service, comparison) for comparison in comparisons],
     }
 
 

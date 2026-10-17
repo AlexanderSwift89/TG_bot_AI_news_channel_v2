@@ -126,6 +126,10 @@ deskDateList
 deskDateNextBtn
 deskDatePrevBtn
 deskDateTodayBtn
+deskShadow
+deskShadowPanel
+deskShadowState
+deskShadowStatus
 digest
 digestApproveBtn
 digestBody

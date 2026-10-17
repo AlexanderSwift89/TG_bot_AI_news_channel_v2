@@ -135,7 +135,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    200; a new one names its kind in the commit that adds it."""
+    204; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -182,7 +182,8 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # the queue, the decisions on a brief and a dispute, modes, the switch,
         # three journals and the acceptance of a refused synchronisation.
         # 27 with a publisher's refusal (step DS-2.8): the manual register of the policy.
-        PLATFORM: 27,
+        # 28 with the owners' comparisons of the shadow and gate G-S3 (step DS-3.8b).
+        PLATFORM: 28,
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
@@ -196,9 +197,11 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 90 with the catalogue of a topic's sources (step DS-2.8): read, add,
         # reject, exclude a site, cancel the exclusion, rebuild -- an owner's
         # catalogue, the administrator's through `?owner=`.
-        OWNED: 90,
+        # 93 with the shadow's blind comparison of a day (step DS-3.8b): read it,
+        # mark a source, rate it -- an owner's, the administrator's through `?owner=`.
+        OWNED: 93,
     }
-    assert sum(counted.values()) == 200
+    assert sum(counted.values()) == 204
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:
@@ -574,6 +577,56 @@ def test_a_foreign_brief_does_not_exist_and_the_administrator_reads_it_by_owner(
     for response in (foreign, posing, not_own):
         assert (response.status_code, response.json()["code"]) == (404, "not_found")
     assert by_owner.status_code == 200 and by_owner.json()["history"][0]["version"] == 1
+
+
+# --- The shadow's comparison row of the matrix (step DS-3.8b) ------------------
+
+SHADOW_DAY = "2026-10-19"
+
+
+def _shadow_of(service: AINewsService, owner_account_id: str) -> tuple[int, int]:
+    """A comparison of that owner's shadow day, two lists of one source each, as the shadow writes one."""
+
+    with service.db.lock:
+        comparison = service.db.conn.execute(
+            "INSERT INTO discovery_shadow_comparisons(account_id, post_date, topic_slug, run_id, run_state, k, v1_side, "
+            "draft_id, created_at) VALUES(?, ?, 'housing', ?, 'ready', 1, 'A', 'draft-x', '2026-10-19T03:00:00')",
+            (owner_account_id, SHADOW_DAY, f"run-{owner_account_id}"),
+        ).lastrowid
+        source = None
+        for side, site in (("v1", "first.example.test"), ("v2", "second.example.test")):
+            row = service.db.conn.execute(
+                "INSERT INTO discovery_shadow_ratings(comparison_id, list_side, position, source_url, source_host, title, "
+                "excerpt, created_at) VALUES(?, ?, 1, ?, ?, 'A title', '', '2026-10-19T03:00:00')",
+                (comparison, side, f"https://{site}/news", site),
+            ).lastrowid
+            source = source or row
+        service.db.conn.commit()
+    return int(comparison), int(source)
+
+
+def test_a_foreign_comparison_does_not_exist_and_the_administrator_reads_it_by_owner(owners, settings) -> None:
+    settings.discovery_enabled = True
+    comparison, source = _shadow_of(owners.service, owners.one.account_id)
+    path = "/api/moderation/discovery/shadow"
+    day = {"date": SHADOW_DAY}
+
+    own = owners.one.client.get(path, params=day)
+    foreign = owners.two.client.get(path, params=day)
+    posing = owners.two.client.get(path, params={**day, "owner": owners.one.account_id})
+    by_owner = owners.admin.client.get(path, params={**day, "owner": owners.one.account_id})
+
+    assert own.status_code == 200 and own.json()["comparison"]["id"] == comparison
+    assert foreign.json() == {"date": SHADOW_DAY, "state": "none"}
+    assert by_owner.status_code == 200 and by_owner.json()["comparison"]["id"] == comparison
+    for response in (
+        posing,
+        owners.two.client.put(f"{path}/{comparison}/sources/{source}", json={"label": 1}),
+        owners.two.client.post(f"{path}/{comparison}/rating", json={"choice": "A"}),
+        # The administrator's own scope holds no such comparison.
+        owners.admin.client.put(f"{path}/{comparison}/sources/{source}", json={"label": 1}),
+    ):
+        assert (response.status_code, response.json()["code"]) == (404, "not_found")
 
 
 # --- The digest row of the matrix ----------------------------------------------

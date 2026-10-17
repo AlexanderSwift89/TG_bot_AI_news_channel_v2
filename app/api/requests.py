@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from app.auth_accounts import AccountError, normalize_email
 from app.discovery.brief import ANSWER_MAX_CHARS, MAX_ANSWERS, SOURCE_MAX_CHARS
@@ -335,3 +335,16 @@ class PublisherRefusalRequest(BaseModel):
     address: str = Field(min_length=1, max_length=CATALOG_ADDRESS_MAX_CHARS)
     note: str = Field(min_length=1, max_length=1000)
     dry_run: bool = False
+
+
+class ShadowLabelRequest(BaseModel):
+    """The owner's mark of a source of the shadow's comparison (step DS-3.8b): the relevance of
+    `docs/discovery/09-evaluation.md` §2.4 -- 2, 1 or 0 -- or `null` to clear it before the rating."""
+
+    label: StrictInt | None = Field(ge=0, le=2)
+
+
+class ShadowRatingRequest(BaseModel):
+    """The owner's choice between the two lists of the comparison, by the side they were shown on: «А», «Б» or the same."""
+
+    choice: str = Field(pattern=r"^(A|B|same)$")

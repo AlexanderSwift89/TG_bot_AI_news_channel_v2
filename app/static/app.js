@@ -4626,6 +4626,8 @@ function renderDraftDetails(draft) {
   // making the whole card wait on a network call would stall the text a
   // moderator is here to read.
   void loadSurfaces(draft ? draft.draft_id : null, draft ? draft.state : null);
+  // The shadow's comparison of the draft's post date (step DS-3.8b), fire-and-forget like the surfaces.
+  if (typeof loadShadow === "function") void loadShadow(draft);
   if (!draft) {
     document.getElementById("draftLabel").textContent = t("desk.draftNone");
     document.getElementById("draftTitle").textContent = t("desk.draftTitle");
@@ -12004,6 +12006,309 @@ async function submitDigestAction(action, extras = null) {
     showToast(t("digest.actionFailed", { detail: error.message }), "error");
   } finally {
     setDigestBusy(false);
+  }
+}
+
+// --- The shadow's comparison on the desk (step DS-3.8b) ---------------------
+//
+// `docs/discovery/12-topic-intake-ux.md` U2 (е), `docs/design/material-guide.ru.md`;
+// decisions R-D17, R-D18 and R-D48; change `discovery-modes-v1`. A folded section
+// under «Источники» of a draft shows the owner's test mode for the draft's post
+// date: `GET /api/moderation/discovery/shadow?date=` answers how the day stands
+// and, once it is decided, two selections «А» and «Б» in an order drawn at
+// random -- the draft's sources and those the search by the topic's description
+// picked -- unnamed. The owner marks every source (2, 1, 0), then says which
+// selection suits the channel better; the answer names them and gives the
+// search's price. A title, a site and an excerpt come from the open web: text,
+// and a link only for an `http`/`https` address. Nothing here acts on the draft
+// (I-D5). Not drawn while `DISCOVERY_ENABLED` is off, for the overview of every
+// owner, and for a day with nothing to compare.
+
+// The marks of a source, best first (`docs/discovery/09-evaluation.md` §2.4).
+const SHADOW_LABELS = [2, 1, 0];
+// The choices between the selections, by the side they are shown on.
+const SHADOW_CHOICES = ["A", "same", "B"];
+// A day's search that stopped because its topic changed or waited for a check.
+const SHADOW_TOPIC_REASONS = new Set([
+  "brief_changed", "policy_changed", "topic_not_allowed", "stale_brief_version", "not_allowed", "held_for_review",
+]);
+// Refusals that only say the section is not for this view.
+const SHADOW_QUIET_CODES = new Set(["discovery_disabled", "owner_required"]);
+// Refusals that say the comparison moved on meanwhile: it is read again.
+const SHADOW_STALE_CODES = new Set(["shadow_rated", "shadow_unmarked", "shadow_not_rateable", "not_found"]);
+
+const deskShadowPanel = document.getElementById("deskShadowPanel");
+const deskShadow = document.getElementById("deskShadow");
+const deskShadowStatus = document.getElementById("deskShadowStatus");
+
+let shadowContext = null;
+let shadowTicket = 0;
+
+function shadowPath(suffix) {
+  return `/api/moderation/discovery/shadow${suffix || ""}`;
+}
+
+function shadowDayPath(date) {
+  return `${shadowPath()}?date=${encodeURIComponent(date)}`;
+}
+
+// A price the service writes in roubles to the kopeck ("2.40"), as the reader's language writes a sum.
+function shadowRub(value) {
+  const amount = Number(value);
+  if (value === null || value === undefined || value === "" || !Number.isFinite(amount)) return String(value || "");
+  try {
+    return new Intl.NumberFormat(dateLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+  } catch (_) {
+    return amount.toFixed(2);
+  }
+}
+
+function shadowFailedKey(reason) {
+  if (reason === "discovery_off") return "shadow.failedOff";
+  if (SHADOW_TOPIC_REASONS.has(reason)) return "shadow.failedTopic";
+  return "shadow.failed";
+}
+
+function shadowOriginText(origin) {
+  return t(origin === "v1" ? "shadow.originV1" : "shadow.originV2");
+}
+
+// «Подбор А» while blind; «Подбор А — источники черновика дня…» once rated; one list alone says whose it is.
+function shadowListTitle(entry) {
+  if (!entry.side) return t("shadow.listSingle");
+  const side = t(`shadow.side.${entry.side}`);
+  return entry.origin ? t("shadow.listNamed", { side, origin: shadowOriginText(entry.origin) }) : t("shadow.list", { side });
+}
+
+function hideShadow() {
+  shadowContext = null;
+  if (!deskShadowPanel) return;
+  deskShadowPanel.classList.add("hidden");
+  deskShadow.replaceChildren();
+  deskShadowStatus.textContent = "";
+  deskShadowStatus.classList.remove("is-error");
+  setExpansionState("deskShadowState", "");
+}
+
+// Called with every draft the desk shows: its post date's comparison, read again.
+async function loadShadow(draft) {
+  if (!deskShadowPanel) return;
+  const date = draft && draft.scheduled_post_date ? String(draft.scheduled_post_date) : "";
+  shadowTicket += 1;
+  const ticket = shadowTicket;
+  if (!date || !isModeratorAuthorized || ownerScopeIsAll()) {
+    hideShadow();
+    return;
+  }
+  try {
+    const data = await apiFetch(shadowDayPath(date));
+    if (ticket !== shadowTicket) return;
+    shadowContext = { date, data, busy: false, status: "", statusTone: "", focusNodes: new Map() };
+  } catch (error) {
+    if (ticket !== shadowTicket) return;
+    if (error && (error.status === 401 || SHADOW_QUIET_CODES.has(error.code))) {
+      hideShadow();
+      return;
+    }
+    shadowContext = {
+      date, data: null, busy: false, status: t("shadow.loadFailed", { detail: error.message }), statusTone: "error",
+      focusNodes: new Map(),
+    };
+  }
+  renderShadow();
+}
+
+function renderShadow() {
+  if (!deskShadowPanel) return;
+  const context = shadowContext;
+  const data = context && context.data;
+  if (!context || (data && (data.state === "none" || (!data.comparison && ["open", "rated", "single"].includes(data.state))))) {
+    hideShadow();
+    return;
+  }
+  deskShadowPanel.classList.remove("hidden");
+  context.focusNodes = new Map();
+  deskShadow.replaceChildren();
+  deskShadowStatus.textContent = context.status || "";
+  // Red is a comparison that did not load or an action that broke (guide §2.4).
+  deskShadowStatus.classList.toggle("is-error", context.statusTone === "error");
+  if (!data) {
+    setExpansionState("deskShadowState", t("shadow.stateLoadFailed"), "error");
+    return;
+  }
+  if (data.state === "running" || data.state === "pending") {
+    const running = data.state === "running";
+    deskShadow.appendChild(discoveryNode("p", "shadow-line", t(running ? "shadow.running" : "shadow.pending")));
+    setExpansionState("deskShadowState", t(running ? "shadow.stateRunning" : "shadow.statePending"));
+    return;
+  }
+  if (data.state === "failed") {
+    deskShadow.appendChild(discoveryNode("p", "shadow-line", t(shadowFailedKey(data.reason))));
+    setExpansionState("deskShadowState", t("shadow.stateFailed"));
+    return;
+  }
+  renderShadowComparison(context, data);
+}
+
+function renderShadowComparison(context, data) {
+  const comparison = data.comparison;
+  const state = data.state;
+  const marks = comparison.marks || { done: 0, total: 0 };
+  const lede = state === "single" ? "shadow.single" : state === "rated" ? "shadow.ledeRated" : "shadow.lede";
+  deskShadow.appendChild(discoveryNode("p", "shadow-line", t(lede)));
+  if (state !== "rated") deskShadow.appendChild(discoveryNode("p", "shadow-note", t("shadow.labelHint")));
+  const lists = discoveryNode("div", "shadow-lists");
+  (comparison.lists || []).forEach((entry) => lists.appendChild(shadowListNode(context, comparison, entry, state)));
+  deskShadow.appendChild(lists);
+  deskShadow.appendChild(discoveryNode("p", "shadow-line", t("shadow.progress", { done: marks.done, total: marks.total })));
+  if (state === "open") deskShadow.appendChild(shadowRatingNode(context, comparison));
+  if (state === "rated" && comparison.rating) {
+    deskShadow.appendChild(discoveryNode("p", "shadow-line shadow-rated", t("shadow.ratedLine", {
+      choice: t(`shadow.choice.${comparison.rating.choice}`), date: formatPlanStamp(comparison.rating.at),
+    })));
+  }
+  // R-D48: the price comes with the names, after the rating -- or once one list alone is marked.
+  if (data.price) deskShadow.appendChild(shadowPriceNode(data.price));
+  if (state === "rated") setExpansionState("deskShadowState", t("shadow.stateRated"));
+  else if (comparison.can_rate) setExpansionState("deskShadowState", t("shadow.stateToRate"), "attention");
+  else {
+    setExpansionState(
+      "deskShadowState",
+      t("shadow.stateToMark", { done: marks.done, total: marks.total }),
+      marks.done < marks.total ? "attention" : "",
+    );
+  }
+}
+
+function shadowListNode(context, comparison, entry, state) {
+  const section = discoveryNode("section", "shadow-list");
+  section.appendChild(discoveryNode("h4", "shadow-list__title", shadowListTitle(entry)));
+  const sources = entry.sources || [];
+  if (!sources.length) {
+    section.appendChild(discoveryNode("p", "discovery-item__meta", t("shadow.listEmpty")));
+    return section;
+  }
+  const list = discoveryNode("ol", "shadow-sources");
+  sources.forEach((source) => list.appendChild(shadowSourceNode(context, comparison, source, state)));
+  section.appendChild(list);
+  return section;
+}
+
+// A title of the open web: a link in a new tab only when its address is `http`/`https`.
+function shadowLink(url, text) {
+  const href = safeExternalHref(url);
+  if (!href) return discoveryNode("span", "shadow-source__title", text);
+  const link = discoveryNode("a", "shadow-source__title", text);
+  link.setAttribute("href", href);
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  link.appendChild(discoveryNode("span", "shadow-new-tab", ` ${t("shadow.newTab")}`));
+  return link;
+}
+
+function shadowSourceNode(context, comparison, source, state) {
+  const title = String(source.title || "") || String(source.url || "");
+  const item = discoveryNode("li", "discovery-item shadow-source");
+  item.appendChild(shadowLink(source.url, title));
+  item.appendChild(discoveryNode("p", "discovery-item__meta", String(source.host || "")));
+  if (source.excerpt) item.appendChild(discoveryNode("p", "discovery-item__meta shadow-source__excerpt", String(source.excerpt)));
+  // The marks stay on screen after the rating, fixed: they are not changed once the names are seen.
+  const editable = (state === "open" || state === "single") && !context.busy;
+  const group = discoveryNode("div", "shadow-marks");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", t("shadow.markGroup", { title }));
+  SHADOW_LABELS.forEach((label) => {
+    const key = `${source.id}:${label}`;
+    const chip = discoveryButton(t(`shadow.label.${label}`), "md-chip md-chip--filter", () => {
+      void markShadowSource(comparison, source, label, key);
+    });
+    chip.setAttribute("aria-pressed", source.label === label ? "true" : "false");
+    chip.disabled = !editable;
+    context.focusNodes.set(key, chip);
+    group.appendChild(chip);
+  });
+  item.appendChild(group);
+  return item;
+}
+
+function shadowRatingNode(context, comparison) {
+  const box = discoveryNode("div", "shadow-rating");
+  box.appendChild(discoveryNode("p", "shadow-rating__question", t("shadow.question")));
+  const row = discoveryNode("div", "discovery-item__actions shadow-rating__choices");
+  SHADOW_CHOICES.forEach((choice) => {
+    const button = discoveryButton(t(`shadow.choice.${choice}`), "btn", () => {
+      void rateShadow(comparison, choice);
+    });
+    button.disabled = !comparison.can_rate || context.busy;
+    row.appendChild(button);
+  });
+  box.appendChild(row);
+  if (!comparison.can_rate) box.appendChild(discoveryNode("p", "discovery-item__meta", t("shadow.rateLocked")));
+  return box;
+}
+
+function shadowPriceNode(price) {
+  const box = discoveryNode("div", "shadow-price");
+  box.appendChild(discoveryNode("p", "shadow-line", price.measured ? t("shadow.price", { price: shadowRub(price.rub) }) : t("shadow.priceUnknown")));
+  box.appendChild(discoveryNode("p", "discovery-item__meta", t(price.payer === "owner" ? "shadow.pricePayerOwner" : "shadow.pricePayerPlatform")));
+  box.appendChild(discoveryNode("p", "discovery-item__meta", t("shadow.priceParts")));
+  return box;
+}
+
+// A mark goes out at once; pressing the chosen mark again clears it.
+async function markShadowSource(comparison, source, label, focusKey) {
+  const context = shadowContext;
+  if (!context || context.busy) return;
+  const next = source.label === label ? null : label;
+  await runShadowAction(
+    context,
+    () => apiFetch(shadowPath(`/${comparison.id}/sources/${source.id}`), { method: "PUT", body: JSON.stringify({ label: next }) }),
+    "shadow.saved",
+    focusKey,
+  );
+}
+
+// The rating is given once and fixes the marks: the browser asks first, «Отмена» sends nothing.
+async function rateShadow(comparison, choice) {
+  const context = shadowContext;
+  if (!context || context.busy || !comparison.can_rate) return;
+  if (!window.confirm(t("shadow.rateConfirm", { choice: t(`shadow.choice.${choice}`) }))) return;
+  await runShadowAction(
+    context,
+    () => apiFetch(shadowPath(`/${comparison.id}/rating`), { method: "POST", body: JSON.stringify({ choice }) }),
+    "shadow.ratedSaved",
+    "",
+  );
+}
+
+async function runShadowAction(context, request, doneKey, focusKey) {
+  context.busy = true;
+  context.status = t("shadow.saving");
+  context.statusTone = "";
+  renderShadow();
+  try {
+    const data = await request();
+    if (shadowContext !== context) return;
+    context.data = data;
+    context.status = t(doneKey);
+  } catch (error) {
+    if (shadowContext !== context) return;
+    context.status = t("shadow.actionFailed", { detail: error.message });
+    context.statusTone = "error";
+    if (error && SHADOW_STALE_CODES.has(error.code)) {
+      try {
+        context.data = await apiFetch(shadowDayPath(context.date));
+      } catch (_) {
+        // The line says what broke; the section keeps what it showed.
+      }
+    }
+  } finally {
+    if (shadowContext === context) {
+      context.busy = false;
+      renderShadow();
+      const node = focusKey ? context.focusNodes.get(focusKey) : null;
+      if (node) node.focus();
+    }
   }
 }
 
