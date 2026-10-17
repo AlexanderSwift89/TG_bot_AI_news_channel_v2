@@ -10,7 +10,8 @@ here does. The parameters live in the database and are read here too
 **The formula** (`05` §3.3) -- a gate times a weighted sum:
 
     score = 0                                                   if g = 0, not news, a forbidden flag,
-                                                                out of the window, or seen before
+                                                                out of the window, or seen before;
+                                                                no grade where level M asks for one
     score = 0.45 R + 0.15 C + 0.15 F + 0.10 A + 0.10 T + 0.05 N otherwise
 
 The weights are a projection of role 9's Q_v0 (0.40 nDCG_u + 0.25 ER + 0.20
@@ -35,7 +36,10 @@ reaches the issue -- the failure of v1 this stage exists to end.
   `exclude` than to them; a percentile because cosines are not calibrated
   between topics and models. No vector: R = g/2 (the formula without the
   cosine). No grade: the gate is the embedding's (`05` §3.8) -- the
-  percentile at least 0.5 -- and R the percentile;
+  percentile at least 0.5 -- and R the percentile; but only for a card
+  level M lets through unchecked (`Card.needs_grade`, step DS-3.4, `07`
+  §1.2): in a restricted topic nothing passes without the model's grade, and
+  in an allowed one a material the dictionaries recognised does not either;
 - C -- the sites of the card's story over the pool: log(1 + n) / log(1 + n_max);
 - F -- 2^(-age / h), h = W / 2, W the window of the owner's profile or of the
   brief (48 h by default); older than W -- out of the issue; no date, a date
@@ -65,8 +69,9 @@ repeated one keeps its first grade, a missing one is unevaluated; a grade
 outside {0, 1, 2} (a fraction, `true`) is unevaluated; fewer than 80 % of a
 packet's ids graded -- the packet is asked once more, in another order; a
 flag is one of the catalogue's codes or `label_needed`, and only adds to
-what the dictionaries set (D10); `why_ru` loses its addresses and stays
-under 100 characters.
+what the code set before -- level M's flags and the extraction's
+`date_conflict` alike: none of them is lost to an answer (D10); `why_ru`
+loses its addresses and stays under 100 characters.
 """
 
 from __future__ import annotations
@@ -567,6 +572,8 @@ class Card:
     vector; `lexical` -- the percentile of the brief's words in its title and
     lead, the prefilter of a run without vectors (`05` §3.8). `flags` -- what
     the dictionaries set (level M, step 3.4): the model only adds to them.
+    `needs_grade` -- level M lets it into the issue only with the model's
+    grade: its topic is restricted, or a dictionary recognised it (`07` §1.2).
     `suspected` -- the code's markers of an injection in its own text (D7).
     `seen` -- the owner published it, or the same event: out of the issue.
     `centroid` -- its story's unit vector for MMR, `None` without vectors.
@@ -590,6 +597,7 @@ class Card:
     seen: bool = False
     date_known: bool = False
     flags: frozenset[str] = field(default_factory=frozenset)
+    needs_grade: bool = False
     suspected: bool = False
     centroid: tuple[float, ...] | None = None
     domains: int = 1
@@ -674,18 +682,30 @@ def clean_why(text: object) -> str:
 
 
 def merge_flags(prior: Iterable[str], offered: object) -> frozenset[str]:
-    """The dictionaries' flags stay; the model may only add a code of the catalogue or `label_needed` (D10)."""
+    """Every flag the code set stays; the model may only add a code of the catalogue or `label_needed` (D10).
+
+    The code's own are kept whatever they are: level M's codes and
+    `label_needed`, and the extraction's `date_conflict` too -- a grade that
+    dropped it would have made a disputed date known (step DS-3.4).
+    """
 
     extra: set[str] = set()
     if isinstance(offered, (list, tuple, set, frozenset)):
         extra = {item for item in offered if isinstance(item, str) and FLAG.fullmatch(item)}
-    return frozenset(flag for flag in prior if isinstance(flag, str) and FLAG.fullmatch(flag)) | extra
+    return frozenset(flag for flag in prior if isinstance(flag, str) and flag) | extra
 
 
 def forbidden(flags: Iterable[str]) -> bool:
-    """A flag of a forbidden category: the material is out of the issue (`05` §3.3)."""
+    """A flag of a forbidden category: the material is out of the issue (`05` §3.3) and of the pool (step DS-3.4)."""
 
     return any(flag in _FORBIDDEN for flag in flags)
+
+
+def forbidden_code(flags: Iterable[str]) -> str | None:
+    """The strictest forbidden category among the flags, or `None`."""
+
+    found = sorted(flag for flag in flags if flag in _FORBIDDEN)
+    return found[0] if found else None
 
 
 def _aspects(value: object) -> tuple[int, ...]:
@@ -834,7 +854,12 @@ def shuffled(items: Sequence[Any], seed: str) -> list[Any]:
 
 
 def score(card: Card, grade: Grade | None, params: RankingParams = DEFAULT_PARAMS) -> float:
-    """The gate times the formula (`05` §3.3); with no grade, the embedding's gate (`05` §3.8). 0 -- out of the issue."""
+    """The gate times the formula (`05` §3.3); with no grade, the embedding's gate (`05` §3.8). 0 -- out of the issue.
+
+    No grade and level M asks for one (`Card.needs_grade`): 0, never the
+    embedding's gate -- fail-closed for a restricted topic and for what a
+    dictionary recognised (`07` §1.2).
+    """
 
     flags = set(card.flags) | (set(grade.flags) if grade is not None else set())
     if not card.in_window or card.seen or forbidden(flags):
@@ -855,7 +880,7 @@ def score(card: Card, grade: Grade | None, params: RankingParams = DEFAULT_PARAM
         if grade.freshness_doubt:
             freshness = params.freshness_unknown
     else:
-        if card.relevance is None or card.relevance < params.embedding_gate:
+        if card.needs_grade or card.relevance is None or card.relevance < params.embedding_gate:
             return 0.0
         r = card.relevance
     return _sum(card, r, freshness, params)

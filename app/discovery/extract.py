@@ -57,8 +57,12 @@ or feed entry -- and the texts of its address kept before are dropped. A
 material with the signs of «З-01»..«З-03» (gate Q8,
 `app.discovery.policy.material_level`) is dropped at once: no text, no
 candidate, no address in the log; the journal row of its page load keeps the
-hash and the category (`07` §5.3). Nothing of a text reaches the main
-database (I-D7).
+hash and the category (`07` §5.3). So is a page level M finds the forbidden
+thing by its titles and lead (step DS-3.4, `MaterialGate.level_m`); what
+level M finds short of that -- the categories the page touches, a name that
+calls for a mark, read in the full text too -- goes with the extraction to
+the candidate's flags, and its decision to the same journal row. Nothing of
+a text reaches the main database (I-D7).
 
 **Locks and threads.** The threads come from `app.discovery.paid.free_pool`
 and the tasks go through `submit_free`: the pool's guard, an empty context.
@@ -90,7 +94,7 @@ from app.discovery import paid
 from app.discovery.fetcher import MAX_URL_CHARS, PAGE_BYTES, FetchResult, FetchScope
 from app.discovery.policy.gates import GateDecision
 from app.discovery.policy.index import PolicyIndex, load_index
-from app.discovery.policy.material_level import MaterialGate, journal_entry
+from app.discovery.policy.material_level import MaterialCheck, MaterialGate, journal_entry
 from app.discovery.store import LEAD_MAX_CHARS, TEXT_MAX_CHARS, TextRef, url_digest
 from app.time_utils import utc_now_naive
 
@@ -138,7 +142,7 @@ _TITLE_CHARS = 400
 STATUS_TEXT = "text"  # the text is kept, the lead is from it
 STATUS_NO_TEXT = "no_text"  # nothing usable: the title and the snippet
 STATUS_TITLE_ONLY = "title_only"  # the publisher's refusal: the title and the snippet, the page not read
-STATUS_DROPPED = "dropped"  # gate Q8: nothing of it is kept, the candidate included
+STATUS_DROPPED = "dropped"  # gate Q8 or level M: nothing of it is kept, the candidate included
 STATUS_DEFERRED = "deferred"  # not started: no thread free, or no time left
 
 REASON_NOT_OK = "not_ok"
@@ -150,6 +154,7 @@ REASON_TIMEOUT = "timeout"
 REASON_BUSY = "threads_busy"
 REASON_OUT_OF_TIME = "out_of_time"
 REASON_Q8 = "q8"
+REASON_M = "m"
 
 FLAG_DATE_CONFLICT = "date_conflict"
 
@@ -640,7 +645,9 @@ class Extraction:
     `text` is the full text in memory, for the steps of the same run;
     `text_ref` is where it is kept, once kept. `canonical` -- the page's
     `rel=canonical`, for gluing stories (step 3.2), never the address a post
-    links to.
+    links to. `material` -- gate Q8's decision; `level` -- level M's, when the
+    page got that far, and `checked` what level M found (step DS-3.4): its
+    flags are among `flags` already.
     """
 
     url: str
@@ -655,7 +662,13 @@ class Extraction:
     site_name: str | None = None
     flags: tuple[str, ...] = ()
     material: GateDecision | None = None
+    level: GateDecision | None = None
+    checked: MaterialCheck | None = None
     text_ref: TextRef | None = None
+
+    def decisions(self) -> tuple[GateDecision, ...]:
+        """Gate Q8's and level M's decisions, as far as the page got: what its journal row keeps."""
+        return tuple(decision for decision in (self.material, self.level) if decision is not None)
 
     @property
     def published_at(self) -> str | None:
@@ -729,19 +742,27 @@ def _bare(job: PageJob, status: str, reason: str | None, **values: Any) -> Extra
     return Extraction(url=job.result.url, status=status, reason=reason, **values)
 
 
-def _dropped(job: PageJob, material: GateDecision) -> Extraction:
-    return Extraction(url=job.result.url, status=STATUS_DROPPED, reason=REASON_Q8, material=material)
+def _dropped(job: PageJob, material: GateDecision, level: GateDecision | None = None) -> Extraction:
+    reason = REASON_M if level is not None and level.blocks else REASON_Q8
+    return Extraction(url=job.result.url, status=STATUS_DROPPED, reason=reason, material=material, level=level)
 
 
 def without_text(job: PageJob, status: str, reason: str | None, gate: MaterialGate, *, now: datetime) -> Extraction:
-    """A page that gives no text: gate Q8 on the title it came with, the date of its address or feed."""
+    """A page that gives no text: gate Q8 and level M on the title and snippet it came with, the date of its address or feed."""
 
     material = gate.q8(titles=(job.title,))
     if material.blocks:
         return _dropped(job, material)
     result = job.result
+    lead = pool_lead(clean_text(job.snippet)) if job.snippet else None
+    checked = gate.level_m(titles=(job.title,), lead=lead, urls=(result.final_url or result.url,))
+    if checked.forbidden is not None:
+        return _dropped(job, material, checked.decision())
     published, flags = choose_date(address=url_date(result.final_url or result.url, now=now), feed=job.feed_date)
-    return _bare(job, status, reason, published=published, flags=flags, material=material)
+    return _bare(
+        job, status, reason, published=published, flags=(*flags, *checked.flags), material=material,
+        level=checked.decision(), checked=checked,
+    )
 
 
 def extract_page(job: PageJob, gate: MaterialGate, now: datetime) -> Extraction:
@@ -773,6 +794,13 @@ def extract_page(job: PageJob, gate: MaterialGate, now: datetime) -> Extraction:
         body = clean_text(found.article_body)
         if len(body) > len(text):
             text = body
+    # Level M (step DS-3.4): the dictionaries on the titles and the lead the
+    # candidate will keep, the names on the full text as well.
+    has_text = len(text) >= MIN_TEXT_CHARS
+    lead = pool_lead(text, *found.titles) if has_text else (pool_lead(clean_text(job.snippet)) if job.snippet else None)
+    checked = gate.level_m(titles=(*found.titles, job.title), lead=lead, text=text if has_text else None, urls=(page_url,))
+    if checked.forbidden is not None:
+        return _dropped(job, material, checked.decision())
     published, flags = choose_date(
         markup=found.markup,
         meta=found.meta,
@@ -784,14 +812,16 @@ def extract_page(job: PageJob, gate: MaterialGate, now: datetime) -> Extraction:
         "title": found.titles[0] if found.titles else _clip(job.title),
         "language": text_language(text),
         "published": published,
-        "flags": flags,
+        "flags": (*flags, *checked.flags),
         "canonical": found.canonical,
         "site_name": found.site_name,
         "material": material,
+        "level": checked.decision(),
+        "checked": checked,
     }
-    if len(text) < MIN_TEXT_CHARS:
+    if not has_text:
         return _bare(job, STATUS_NO_TEXT, REASON_SHORT, **values)
-    return Extraction(url=result.url, status=STATUS_TEXT, lead=pool_lead(text, *found.titles), text=text, **values)
+    return Extraction(url=result.url, status=STATUS_TEXT, lead=lead, text=text, **values)
 
 
 # --- the threads -----------------------------------------------------------------------------
@@ -1027,36 +1057,47 @@ class Extractor:
             # refusal finds a page reached by a redirect (G-S2, finding I-2).
             landed = job.result.final_url if job.result.final_url and job.result.final_url != job.result.url else None
             self.store.note_page(digest, job.scope.run_id, final_url=landed, canonical=extraction.canonical)
-        if extraction.material is not None:
-            self._journal(job.scope, digest, extraction.material)
+        decisions = extraction.decisions()
+        if decisions and self.db is not None:
+            journal_material(self.db, account_id=job.scope.account_id, run_id=job.scope.run_id, url_sha256=digest, decisions=decisions)
         return extraction
 
-    def _journal(self, scope: FetchScope, digest: str, decision: GateDecision) -> None:
-        """Gate Q8 into the row of the page load the fetcher wrote: its decision, and the category of a drop."""
 
-        if self.db is None:
-            return
-        category = decision.refs[0] if decision.blocks and decision.refs else None
-        with self.db.lock:
+def journal_material(
+    db: Database, *, account_id: str, run_id: str | None, url_sha256: str, decisions: Sequence[GateDecision]
+) -> bool:
+    """Gate Q8 and level M into the row of a page load the fetcher wrote: each decision, the category of a drop.
+
+    Codes only -- the gate, its outcome, its reason and its codes (`07` §5.4:
+    «решение уровня M»); the category of the first blocking decision goes to
+    `material`. Level M's later word -- the model's «З» on a graded page
+    (`app/discovery/scoring.py`) -- comes here too. Whether a row was found:
+    an address the run never loaded has none.
+    """
+
+    category = next((decision.refs[0] for decision in decisions if decision.blocks and decision.refs), None)
+    with db.lock:
+        try:
+            row = db.conn.execute(
+                "SELECT id, gates_json FROM discovery_queries WHERE kind = 'page' AND url_sha256 = ? "
+                "AND account_id = ? AND run_id IS ? ORDER BY id DESC LIMIT 1",
+                (url_sha256, account_id, run_id),
+            ).fetchone()
+            if row is None:
+                return False
             try:
-                row = self.db.conn.execute(
-                    "SELECT id, gates_json FROM discovery_queries WHERE kind = 'page' AND url_sha256 = ? "
-                    "AND account_id = ? AND run_id IS ? ORDER BY id DESC LIMIT 1",
-                    (digest, scope.account_id, scope.run_id),
-                ).fetchone()
-                if row is None:
-                    return
-                try:
-                    gates = json.loads(row["gates_json"] or "{}")
-                except ValueError:
-                    gates = {}
-                gates = gates if isinstance(gates, dict) else {}
+                gates = json.loads(row["gates_json"] or "{}")
+            except ValueError:
+                gates = {}
+            gates = gates if isinstance(gates, dict) else {}
+            for decision in decisions:
                 gates[decision.gate] = journal_entry(decision)
-                self.db.conn.execute(
-                    "UPDATE discovery_queries SET gates_json = ?, material = COALESCE(?, material) WHERE id = ?",
-                    (json.dumps(gates, ensure_ascii=False, sort_keys=True), category, row["id"]),
-                )
-                self.db.conn.commit()
-            except Exception:
-                self.db.conn.rollback()
-                raise
+            db.conn.execute(
+                "UPDATE discovery_queries SET gates_json = ?, material = COALESCE(?, material) WHERE id = ?",
+                (json.dumps(gates, ensure_ascii=False, sort_keys=True), category, row["id"]),
+            )
+            db.conn.commit()
+        except Exception:
+            db.conn.rollback()
+            raise
+    return True

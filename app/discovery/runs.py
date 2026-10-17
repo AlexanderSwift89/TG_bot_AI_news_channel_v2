@@ -87,9 +87,22 @@ DS-3.3). The sources: the results of
 the run's ready operations (gate Q6 is the client's), then closed; the entries
 of the last 72 hours of its catalogue's feeds -- polled for every subscriber at
 once through the shared cache, every half hour; then the pages -- fetched
-through level S and `robots.txt`, extracted through gate Q8, their texts kept
-by R-D7 --, 80 pages of search results and 40 of feed entries a run at most, a
-few at a time, owner after owner. A site the owner excluded is no candidate,
+through level S and `robots.txt`, extracted through gate Q8 and level M, their
+texts kept by R-D7 --, 80 pages of search results and 40 of feed entries a run
+at most, a few at a time, owner after owner.
+
+**Level M** (step DS-3.4, `MaterialGate.level_m`) reads every candidate as it
+comes in -- a search result by its title and snippet, a feed entry by its
+title, summary and the full text its feed carried --, every page as it is
+extracted, and every candidate once more at the cutoff, by the registers of
+that moment. A material it finds the forbidden thing never becomes a
+candidate, or stops being one, with nothing of it kept; the categories it
+touches («О-…») and a name that calls for a mark (`label_needed`) are the
+candidate's flags, the priors the model's grade only adds to; `features.m`
+keeps the codes of every category its dictionaries recognised -- what decides
+whether it may pass ungraded. The run counts what level M and gate Q8 took
+out, by the category, in `counters_json.material` -- codes and numbers, never
+a word of a material. A site the owner excluded is no candidate,
 nor -- under the approval condition `official_sources_only`, executed at level
 S (`07` §1.4) -- a site that is not one of the brief's official sources; a
 news sitemap of the catalogue is searched with `site:` until its entries are
@@ -154,6 +167,7 @@ from app.discovery.extract import (
     PageDate,
     PageJob,
     clean_text,
+    journal_material,
     pool_lead,
     text_language,
     url_date,
@@ -187,9 +201,11 @@ from app.discovery.planner import (
     PlanRefused,
     QueryPlanner,
 )
+from app.discovery.policy.gates import BLOCK, GateDecision
 from app.discovery.policy.index import PolicyIndex, host_key, load_index
+from app.discovery.policy.material_level import Q8, REASON_DICTIONARY, REASON_GRADE, M, MaterialGate
 from app.discovery.policy.source_level import admit_url
-from app.discovery.ranking import load_params
+from app.discovery.ranking import forbidden_code, load_params
 from app.discovery.schedule import DEFAULT_SCHEDULE, DaySchedule, load_schedule
 from app.discovery.scoring import RunScoring
 from app.discovery.search_client import (
@@ -321,6 +337,9 @@ CODE_PAGES_PENDING = "pages_pending"
 # The cutoff's ranking failed on a defect: the pool goes in the order of the
 # run's material -- a text first, the newest first -- and the run is `partial`.
 CODE_RANKING_FAILED = "ranking_failed"
+# Who took a material out of the run (`counters_json.material`): gate Q8 at its
+# page, beside level M's `dictionary` and `grade` (step DS-3.4). Per category.
+MATERIAL_Q8 = "q8"
 # The grading opens this long before the cutoff at the latest (the window
 # `G - 55 ... G - 10` of plan §5): room for the packets of K = 40, their
 # repeats and the reverse pass, a packet a slice, beside the pages.
@@ -462,6 +481,19 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _material_counts(counters: Mapping[str, Any]) -> dict[str, dict[str, int]]:
+    """`counters_json.material` as written: by who took the materials out, by category, how many."""
+
+    found = counters.get("material")
+    if not isinstance(found, Mapping):
+        return {}
+    return {
+        str(by): {str(code): int(count) for code, count in value.items() if isinstance(count, int) and not isinstance(count, bool)}
+        for by, value in found.items()
+        if isinstance(value, Mapping)
+    }
+
+
 def candidate_id(url: str) -> str:
     """A candidate's key in its run: its address's hash, so one address is one candidate whichever way it came."""
 
@@ -588,6 +620,10 @@ class DayRuns:
         self._claim_after: dict[tuple[str, str, str, int], datetime] = {}
         # When each run's feeds are next polled.
         self._feeds_due: dict[str, datetime] = {}
+        # The candidates level M or gate Q8 took out of each run, counted once:
+        # a feed serves the same entry at every poll (step DS-3.4). A restart
+        # forgets them, and an entry served again is counted again.
+        self._out: dict[str, set[str]] = {}
         # Owners are taken from a moving start, so nobody's work always goes first.
         self._turn = 0
         # Whether the last pass of the fetches stopped on the turn's budget
@@ -905,6 +941,7 @@ class DayRuns:
     def _release(self, run_id: str) -> None:
         self._held.pop(run_id, None)
         self._feeds_due.pop(run_id, None)
+        self._out.pop(run_id, None)
         self.scoring.forget(run_id)
 
     # --- writing the run ----------------------------------------------------------------------
@@ -953,10 +990,109 @@ class DayRuns:
         return self._write(run, now, state=state, counters={**run.counters, "batches": batches}, code=code)
 
     def _count(self, run: DayRun, now: datetime, **numbers: int) -> DayRun:
-        counters = dict(run.counters)
+        # The row as it stands: level M may have counted what it took out since `run` was read.
+        current = self.run(run.run_id) or run
+        counters = dict(current.counters)
         for name, value in numbers.items():
             counters[name] = int(counters.get(name, 0) or 0) + value
-        return self._write(run, now, counters=counters)
+        return self._write(current, now, counters=counters)
+
+    # --- level M (step DS-3.4) ------------------------------------------------------------------
+
+    def took_out(self, run: DayRun, by: str, codes: Mapping[str, str], now: datetime | None = None) -> DayRun:
+        """Materials level M or gate Q8 took out of the run, `candidate id -> category`: counted once each, by category.
+
+        `counters_json.material[by][category]` -- codes and numbers (I-D12).
+        Also the run's slice of the job and the grades of the ranking call it.
+        """
+
+        seen = self._out.setdefault(run.run_id, set())
+        fresh = {candidate: code for candidate, code in codes.items() if candidate not in seen}
+        if not fresh:
+            return run
+        seen.update(fresh)
+        current = self.run(run.run_id) or run
+        material = _material_counts(current.counters)
+        bucket = material.setdefault(by, {})
+        for code in fresh.values():
+            bucket[code] = int(bucket.get(code, 0) or 0) + 1
+        logger.warning("discovery run %s: level M took %s material(s) out (%s)", run.run_id, len(fresh), by)
+        return self._write(current, now or self.clock(), counters={**current.counters, "material": material})
+
+    @staticmethod
+    def screened(entry: PoolEntry, gate: MaterialGate, *, text: str | None = None) -> PoolEntry | str:
+        """Level M on one candidate: the entry with its flags and `features.m` -- or the «З» it leaves the run for.
+
+        Its titles and lead are what the dictionaries read; `text`, a full
+        text in hand, is read for the names only. The flags only add to what
+        the candidate had.
+        """
+
+        checked = gate.level_m(titles=(entry.title,), lead=entry.lead, text=text, urls=_addresses(entry))
+        if checked.forbidden is not None:
+            return checked.forbidden
+        return replace(
+            entry,
+            flags=tuple(dict.fromkeys((*entry.flags, *checked.flags))),
+            features={**entry.features, "m": list(checked.codes)},
+        )
+
+    def _screen(self, run: DayRun, entries: Sequence[tuple[PoolEntry, str | None]], gate: MaterialGate, now: datetime) -> list[PoolEntry]:
+        """Level M on what comes into the run: the candidates it lets in; the others never are, nothing of them kept.
+
+        A candidate of the same address the run had before goes, and a full
+        text a feed kept for the entry is dropped (`07` §1.1: «исключаются из
+        любого пула»).
+        """
+
+        kept: list[PoolEntry] = []
+        out: dict[str, str] = {}
+        store = self.service.discovery_store
+        for entry, text in entries:
+            found = self.screened(entry, gate, text=text)
+            if isinstance(found, str):
+                out[entry.candidate_id] = found
+                if store is not None:
+                    store.drop_candidate(run.run_id, entry.candidate_id)
+                    ref = text_ref_of(entry)
+                    if ref is not None:
+                        store.drop_texts(ref.url_sha256)
+                continue
+            kept.append(found)
+        if out:
+            self.took_out(run, REASON_DICTIONARY, out, now)
+        return kept
+
+    def _screen_cut(self, run: DayRun, store: DiscoveryStore, entries: Sequence[PoolEntry], gate: MaterialGate, now: datetime) -> list[PoolEntry]:
+        """Level M at the cutoff: every candidate read again by the registers of now; the forbidden ones out of the run.
+
+        A candidate the model's grade flagged «З» -- left by a process that
+        stopped between the grade and its removal -- or that the dictionaries
+        find the forbidden thing is never in the pool: its row goes, the
+        journal row of its page load names the category, the run counts it.
+        """
+
+        kept: list[PoolEntry] = []
+        gone: dict[str, dict[str, str]] = {}
+        addresses: dict[str, str] = {}
+        for entry in entries:
+            code = forbidden_code(entry.flags)
+            found = self.screened(entry, gate) if code is None else code
+            if isinstance(found, str):
+                gone.setdefault(REASON_GRADE if code is not None else REASON_DICTIONARY, {})[entry.candidate_id] = found
+                addresses[entry.candidate_id] = entry.url
+                continue
+            kept.append(found)
+        if gone:
+            store.drop_candidates(run.run_id, [candidate for codes in gone.values() for candidate in codes])
+            for by, codes in gone.items():
+                for candidate, code in codes.items():
+                    journal_material(
+                        self.db, account_id=run.account_id, run_id=run.run_id, url_sha256=url_digest(addresses[candidate]),
+                        decisions=(GateDecision(M, BLOCK, by, (code,)),),
+                    )
+                self.took_out(run, by, codes, now)
+        return kept
 
     def _operations(self, run: DayRun) -> dict[str, list[int]]:
         """The run's operations by state."""
@@ -1040,7 +1176,13 @@ class DayRuns:
         # does not admit (G-S2, finding A-4) -- and what level S refuses by
         # today's registers, a publisher refused mid-run among it (A-3), is not
         # cut into the pool.
-        entries = self._kept(run, store, store.candidates(run.run_id, run.account_id), index=load_index(self.db))
+        index = load_index(self.db)
+        entries = self._kept(run, store, store.candidates(run.run_id, run.account_id), index=index)
+        # Level M once more (step DS-3.4): the names of today's registers, and
+        # nothing of a forbidden category -- the model's «З» or the dictionaries'
+        # -- in the pool.
+        entries = self._screen_cut(run, store, entries, MaterialGate(index), now)
+        run = self.run(run.run_id) or run
         pending = [entry for entry in entries if entry.text_status == TEXT_PENDING]
         settled = [replace(entry, text_status=TEXT_NOT_FETCHED) if entry.text_status == TEXT_PENDING else entry for entry in entries]
         # The ranking (step DS-3.3): local work, the network never -- the
@@ -1621,9 +1763,9 @@ class DayRuns:
             return False
         ready = self._operations(run).get("ready", [])
         if ready:
-            return self._read(run, ready[0], now, report)
+            return self._read(run, ready[0], now, report, gate=extractor.gate)
         if run.feeds and now >= self._feeds_due.get(run.run_id, datetime.min):
-            return self._poll_feeds(run, poller, min(deadline, self.monotonic() + SLICE_SECONDS), now, report)
+            return self._poll_feeds(run, poller, min(deadline, self.monotonic() + SLICE_SECONDS), now, report, gate=extractor.gate)
         store = self.service.discovery_store
         if store is not None:
             # The ranking's pieces (step DS-3.3): the vectors of what came in --
@@ -1653,8 +1795,8 @@ class DayRuns:
         operations = self._operations(run)
         return not any(operations.get(state) for state in ("submitting", "submitted", "ready"))
 
-    def _read(self, run: DayRun, operation: int, now: datetime, report: Counter[str]) -> bool:
-        """A ready operation's results as candidates, then the operation closed."""
+    def _read(self, run: DayRun, operation: int, now: datetime, report: Counter[str], *, gate: MaterialGate) -> bool:
+        """A ready operation's results as candidates -- through level M --, then the operation closed."""
 
         try:
             results = self.search_client.read_results(operation)
@@ -1670,7 +1812,7 @@ class DayRuns:
             # Expired or unreadable: the client failed the operation; anything else is tried at the next turn.
             return exc.code in ("expired", "results_unreadable")
         entries = [entry for entry in (self._from_search(document, operation, now) for document in results.documents) if entry]
-        added = self._add(run, self._admitted(run, entries), now)
+        added = self._add(run, self._screen(run, [(entry, None) for entry in self._admitted(run, entries)], gate, now), now)
         self.search_client.close(operation)
         self._count(run, now, results=results.total, added=added)
         report["results_read"] += 1
@@ -1792,8 +1934,10 @@ class DayRuns:
             unique.setdefault(entry.candidate_id, entry)
         return store.add_candidates(run.run_id, run.account_id, list(unique.values())[:room], now=now)
 
-    def _poll_feeds(self, run: DayRun, poller: FeedPoller, until: float, now: datetime, report: Counter[str]) -> bool:
-        """The run's feeds through the shared cache: their entries of the last 72 hours as candidates."""
+    def _poll_feeds(
+        self, run: DayRun, poller: FeedPoller, until: float, now: datetime, report: Counter[str], *, gate: MaterialGate
+    ) -> bool:
+        """The run's feeds through the shared cache: their entries of the last 72 hours as candidates, through level M."""
 
         members = self._members(run)
         admits = self._admits(run)
@@ -1813,16 +1957,17 @@ class DayRuns:
             self._feeds_due[run.run_id] = now + FEED_POLL_EVERY
             return False
         polls = poller.poll(subscriptions, until=until)
-        entries: list[PoolEntry] = []
+        entries: list[tuple[PoolEntry, str | None]] = []
         for order, poll in enumerate(polls):
             if poll.final_url is not None and not admits(_host(poll.final_url)):
                 # The feed's request ended on a site the owner excluded, or an unofficial one (N-10).
                 continue
             for position, entry in enumerate(poll.entries):
-                candidate = self._from_feed(entry, order, position, now)
+                candidate = self._feed_entry(entry, order, position, now)
                 if candidate is not None:
                     entries.append(candidate)
-        added = self._add(run, self._admitted(run, entries), now)
+        admitted = {entry.candidate_id for entry in self._admitted(run, [entry for entry, _text in entries])}
+        added = self._add(run, self._screen(run, [item for item in entries if item[0].candidate_id in admitted], gate, now), now)
         if not any(poll.status == POLL_SKIPPED for poll in polls):
             self._feeds_due[run.run_id] = now + FEED_POLL_EVERY
         requested = sum(1 for poll in polls if poll.requested)
@@ -1832,38 +1977,15 @@ class DayRuns:
         return True
 
     def _from_feed(self, entry: FeedEntry, feed: int, position: int, now: datetime) -> PoolEntry | None:
-        published = entry.published
-        if published is not None and published.at < now - INTAKE_WINDOW:
-            return None
-        host = _host(entry.url)
-        if not host:
-            return None
-        lead = entry.summary
-        status = TEXT_PENDING
-        features: dict[str, Any] = {"feed": feed, "position": position}
-        if entry.text is not None and entry.own:
-            # Only a feed's own site's full text stands for its page; another
-            # site's page is fetched (G-S2, finding I-8).
-            store = self.service.discovery_store
-            text = store.read_text(entry.text.url_sha256, entry.text.fetched_on, text_sha256=entry.text.text_sha256) if store else None
-            if text:
-                # The feed carried the full text: no page to fetch (R-D7 keeps it as the page would).
-                lead = pool_lead(text, entry.title) or lead
-                status = STATUS_TEXT
-                features["text"] = _ref_json(entry.text)
-        return PoolEntry(
-            candidate_id=candidate_id(entry.url),
-            url=entry.url,
-            host=host,
-            channel=CHANNEL_FEED,
-            title=entry.title,
-            lead=lead,
-            language=text_language(" ".join(part for part in (entry.title, lead) if part)),
-            published_at=published.iso() if published else None,
-            date_source=published.source if published else None,
-            text_status=status,
-            features=features,
-        )
+        """A feed entry as a candidate, or `None`: older than the run takes in, or on no host."""
+
+        found = _feed_candidate(self.service.discovery_store, entry, feed, position, now)
+        return found[0] if found is not None else None
+
+    def _feed_entry(self, entry: FeedEntry, feed: int, position: int, now: datetime) -> tuple[PoolEntry, str | None] | None:
+        """A feed entry as a candidate, and the full text its feed carried -- level M reads its names."""
+
+        return _feed_candidate(self.service.discovery_store, entry, feed, position, now)
 
     def _pages(self, run: DayRun, fetcher: Fetcher, extractor: Extractor, deadline: float, report: Counter[str]) -> bool:
         """A few pages of the run's candidates within its budget: fetched, extracted, their texts kept. Whether any."""
@@ -1938,17 +2060,25 @@ class DayRuns:
                 dropped.append(entry.candidate_id)
                 continue
             jobs.append((entry, PageJob(result, scope, title=entry.title, snippet=entry.lead, feed_date=_feed_date(entry))))
+        out: dict[str, dict[str, str]] = {}
         if jobs:
             extractions = extractor.extract([job for _entry, job in jobs], until=deadline)
             for (entry, job), extraction in zip(jobs, extractions, strict=True):
                 updated = self._extracted(entry, extraction, landed=job.result.final_url)
                 if updated is None:
                     report["dropped"] += 1
+                    # Gate Q8 or level M (step DS-3.4): the extractor took the material out of the file already.
+                    blocking = next((decision for decision in extraction.decisions() if decision.blocks and decision.refs), None)
+                    if blocking is not None:
+                        by = MATERIAL_Q8 if blocking.gate == Q8 else REASON_DICTIONARY
+                        out.setdefault(by, {})[entry.candidate_id] = blocking.refs[0]
                 elif extraction.status == STATUS_DEFERRED:
                     used[entry.channel] -= 1
                 else:
                     settled.append(updated)
         now = self.clock()
+        for by, codes in out.items():
+            run = self.took_out(run, by, codes, now)
         if settled:
             store.put_candidates(run.run_id, run.account_id, settled, now=now)
         for candidate in dropped:
@@ -1963,11 +2093,13 @@ class DayRuns:
         return fetched > 0 and not stop
 
     def _extracted(self, entry: PoolEntry, extraction: Extraction, *, landed: str | None = None) -> PoolEntry | None:
-        """The candidate after its page: `None` when gate Q8 dropped it -- the extractor took it from the file already.
+        """The candidate after its page: `None` when gate Q8 or level M dropped it -- the extractor took it from the file already.
 
         `landed` -- where the fetch ended: kept as `final_url` when a redirect
         took the page elsewhere, beside its canonical, so a publisher's
         refusal and the cutoff find the page by them (G-S2, findings I-2, A-3).
+        Level M's flags of the page add to the candidate's; its codes are the
+        page's now (`features.m`, step DS-3.4).
         """
 
         if extraction.status == STATUS_DROPPED:
@@ -1985,6 +2117,8 @@ class DayRuns:
             features["canonical"] = extraction.canonical
         if extraction.site_name:
             features["site_name"] = extraction.site_name
+        if extraction.checked is not None:
+            features["m"] = list(extraction.checked.codes)
         published = extraction.published
         return replace(
             entry,
@@ -1999,3 +2133,41 @@ class DayRuns:
         )
 
 
+def _feed_candidate(
+    store: DiscoveryStore | None, entry: FeedEntry, feed: int, position: int, now: datetime
+) -> tuple[PoolEntry, str | None] | None:
+    """A feed entry as a run's candidate, and the full text its feed carried, or `None`: too old, or on no host."""
+
+    published = entry.published
+    if published is not None and published.at < now - INTAKE_WINDOW:
+        return None
+    host = _host(entry.url)
+    if not host:
+        return None
+    lead = entry.summary
+    status = TEXT_PENDING
+    features: dict[str, Any] = {"feed": feed, "position": position}
+    text: str | None = None
+    if entry.text is not None and entry.own:
+        # Only a feed's own site's full text stands for its page; another
+        # site's page is fetched (G-S2, finding I-8).
+        text = store.read_text(entry.text.url_sha256, entry.text.fetched_on, text_sha256=entry.text.text_sha256) if store else None
+        if text:
+            # The feed carried the full text: no page to fetch (R-D7 keeps it as the page would).
+            lead = pool_lead(text, entry.title) or lead
+            status = STATUS_TEXT
+            features["text"] = _ref_json(entry.text)
+    candidate = PoolEntry(
+        candidate_id=candidate_id(entry.url),
+        url=entry.url,
+        host=host,
+        channel=CHANNEL_FEED,
+        title=entry.title,
+        lead=lead,
+        language=text_language(" ".join(part for part in (entry.title, lead) if part)),
+        published_at=published.iso() if published else None,
+        date_source=published.source if published else None,
+        text_status=status,
+        features=features,
+    )
+    return candidate, text or None

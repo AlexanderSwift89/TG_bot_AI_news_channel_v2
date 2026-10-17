@@ -63,6 +63,17 @@ whom to grade, `vectors_unavailable`; no grades -- the embedding's gate,
 `grades_unavailable` (`grades_partial` when cards of the issue went without
 one); neither -- an empty issue and a pool ranked by the formula's other
 terms, for the tick's fallback. None of them fails the cutoff.
+
+**Level M** (step DS-3.4, `07` §1.2). The flags a candidate came with --
+level M's «О-…» and `label_needed` -- are the priors of its grade: the model's
+`policy_flags` only add to them (D10). A grade that adds a «З» takes the card
+out of the run there and then -- its row gone, the journal row of its page
+load naming the category, the run counting it (`DayRuns.took_out`) -- so it is
+never in the pool. No grade means the embedding's gate only for a card level M
+lets through unchecked: in a restricted topic -- the topic's or its niche's
+verdict -- nothing without a grade reaches the issue, nor anything a
+dictionary recognised in an allowed one (`ranking.Card.needs_grade`); such a
+card is `out` as `unchecked`.
 """
 
 from __future__ import annotations
@@ -82,11 +93,14 @@ from app.discovery import ranking as rk
 from app.discovery.brief import NICHE_SLUG, BriefVersion, normalize_domain
 from app.discovery.catalog import TIERS, host_matches
 from app.discovery.embeddings import FAILED, REASON_NOT_CONFIGURED, EmbeddingClient, EmbeddingsRefused, document_text, prepare_text
-from app.discovery.extract import FLAG_DATE_CONFLICT, STATUS_TEXT, text_language
+from app.discovery.extract import FLAG_DATE_CONFLICT, STATUS_TEXT, journal_material, text_language
 from app.discovery.llm_client import Completion, DiscoveryChat
 from app.discovery.paid import BillingRefused, discovery_billing
 from app.discovery.planner import TopicView, topic_view, word_keys
-from app.discovery.store import SELECTED_VECTOR_DAYS, PoolEntry, StoryRow, text_digest
+from app.discovery.policy.catalogue import RESTRICTED_CODES, TIER_RESTRICTED
+from app.discovery.policy.gates import BLOCK, GateDecision
+from app.discovery.policy.material_level import LABEL_NEEDED, REASON_GRADE, M
+from app.discovery.store import SELECTED_VECTOR_DAYS, PoolEntry, StoryRow, text_digest, url_digest
 from app.discovery.stories import GreyPair, Story, StoryCandidate, StoryResult, build_stories, url_key
 from app.editorial_review import parse_json_object
 from app.prompts.grades import CANDIDATE_GRADES, PAIRS_MAX, STORY_PAIRS
@@ -151,6 +165,9 @@ OUT_OLD = "old"
 OUT_SEEN = "published"
 OUT_FORBIDDEN = "forbidden"
 OUT_UNGRADED = "ungraded"
+# No grade, and level M lets nothing through without one here (step DS-3.4).
+OUT_UNCHECKED = "unchecked"
+_RESTRICTED = frozenset(RESTRICTED_CODES)
 
 # The anchors of layer 3: numbers of two digits or more (not a year), names in Latin letters.
 _NUMBER = re.compile(r"(?<![\w.,])\d[\d.,]*\d(?!\w)")
@@ -724,6 +741,7 @@ class RunScoring:
         packet = rk.read_packet(tokens, _answer_of(completion), priors)
         notes = []
         graded = 0
+        out: dict[str, str] = {}
         for token, card in zip(tokens, ordered, strict=True):
             entry = state.by_id[card.candidate_id]
             features = dict(marked[card.candidate_id])
@@ -738,7 +756,12 @@ class RunScoring:
                 # A packet answered for 80 % of its cards: the rest are not asked again (`06` L3.4).
                 features[asked_key] = ASKS
             notes.append(_note(entry, features, flags))
+            code = rk.forbidden_code(flags)
+            if code is not None:
+                out[card.candidate_id] = code
         store.note_candidates(run.run_id, run.account_id, notes, now=self.runs.clock())
+        if out:
+            self._take_out(run, store, state, out)
         changes = {("graded" if number == 1 else "graded2"): graded, "foreign": len(packet.foreign)}
         if not completion.ok:
             changes["failed_calls"] = 1
@@ -747,6 +770,24 @@ class RunScoring:
         self._count(run, **changes)
         if packet.foreign:
             logger.warning("discovery run %s: a packet of grades named %s ids it was not given", run.run_id, len(packet.foreign))
+
+    def _take_out(self, run: DayRun, store: DiscoveryStore, state: _State, out: Mapping[str, str]) -> None:
+        """Level M by the model (step DS-3.4): the cards its grade flagged «З» leave the run now, never to be in the pool.
+
+        Their rows go; the journal row of each page load the run made names
+        the category -- the decision of level M, by the grade; the run counts
+        them. Codes only.
+        """
+
+        store.drop_candidates(run.run_id, list(out))
+        for candidate, code in out.items():
+            entry = state.by_id.get(candidate)
+            if entry is not None:
+                journal_material(
+                    self.db, account_id=run.account_id, run_id=run.run_id, url_sha256=url_digest(entry.url),
+                    decisions=(GateDecision(M, BLOCK, REASON_GRADE, (code,)),),
+                )
+        self.runs.took_out(run, REASON_GRADE, out, self.runs.clock())
 
     def _give_back(self, store: DiscoveryStore, run: DayRun, kind: Any, cards: Sequence[Any]) -> None:
         """The asks of a packet whose request was refused before it was built: it was never sent."""
@@ -934,6 +975,15 @@ class RunScoring:
             "lent": dict(pick.lent),
             "reverse_cards": len(reverse),
             "reverse_disagree": sum(1 for first, second in reverse if first != second),
+            # Level M (step DS-3.4): the issue's flags -- marks to put, restricted
+            # categories touched -- and the stories out for want of a grade.
+            "label_needed": sum(1 for card in pick.items if LABEL_NEEDED in card.flags),
+            "restricted": dict(sorted(Counter(flag for card in pick.items for flag in card.flags if flag in _RESTRICTED).items())),
+            "unchecked": sum(
+                1
+                for card in state.reps
+                if card.needs_grade and card.candidate_id not in state.grades and pick.scores.get(card.candidate_id, 0.0) <= 0
+            ),
         }
         reasons: list[str] = []
         ranking = run.counters.get("ranking")
@@ -953,6 +1003,16 @@ class RunScoring:
     def _view(self, run: DayRun, basis: BriefVersion) -> TopicView:
         niche = None if run.topic_slug == NICHE_SLUG else self.service.briefs.last_allowed(run.account_id, NICHE_SLUG)
         return topic_view(basis, niche)
+
+    def restricted(self, run: DayRun, basis: BriefVersion) -> bool:
+        """Whether the run's topic is restricted -- its own verdict, or its niche's: nothing ungraded passes then (`07` §1.2)."""
+
+        if basis.tier == TIER_RESTRICTED:
+            return True
+        if run.topic_slug == NICHE_SLUG:
+            return False
+        niche = self.service.briefs.last_allowed(run.account_id, NICHE_SLUG)
+        return niche is not None and niche.tier == TIER_RESTRICTED
 
     def _state(
         self,
@@ -1043,9 +1103,15 @@ class RunScoring:
         vectors: Mapping[str, tuple[float, ...]] | None = None,
         thresholds: tuple[float, float] | None = None,
     ) -> dict[str, rk.Card]:
-        """Every candidate's card, as if it represented its story: the features of `05` §3.2 from what the run keeps."""
+        """Every candidate's card, as if it represented its story: the features of `05` §3.2 from what the run keeps.
+
+        `needs_grade` (step DS-3.4): the topic is restricted, or level M's
+        dictionaries recognised the candidate (`features.m`), or level M never
+        read it -- fail-closed.
+        """
 
         view = self._view(run, basis)
+        restricted = self.restricted(run, basis)
         authority = self._authority(run, basis)
         published = {key for key in (url_key(url) for url, _title in self.published_sources(run.account_id, run.post_date, params.novelty_days)) if key}
         t_dup, t_story = thresholds or (params.dup_floor, params.story_floor)
@@ -1077,6 +1143,7 @@ class RunScoring:
             if any(url_key(address) in published for address in _addresses(entry)):
                 seen = True
             domains = sites.get(story_id, 1)
+            codes = features.get("m")
             cards[entry.candidate_id] = rk.Card(
                 candidate_id=entry.candidate_id,
                 story_id=story_id,
@@ -1096,6 +1163,7 @@ class RunScoring:
                 seen=seen,
                 date_known=not doubtful,
                 flags=frozenset(entry.flags),
+                needs_grade=restricted or not isinstance(codes, list) or bool(codes),
                 suspected=rk.injection_markers(entry.title, entry.lead),
                 centroid=centroids.get(story_id),
                 domains=domains,
@@ -1277,6 +1345,8 @@ def _out_reason(card: rk.Card, grade: rk.Grade | None, params: rk.RankingParams)
         return OUT_OLD
     if grade is not None and grade.relevance is not None:
         return OUT_NOT_NEWS if not grade.is_news else OUT_OFF_TOPIC
+    if card.needs_grade:
+        return OUT_UNCHECKED
     if card.relevance is not None and card.relevance >= params.embedding_gate:
         return OUT_OFF_TOPIC
     return OUT_UNGRADED
