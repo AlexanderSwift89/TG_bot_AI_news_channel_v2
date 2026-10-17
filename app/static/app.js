@@ -496,6 +496,9 @@ let deskTimezone = "";
 // Set when the selected day could not be read, so an unreadable day is never
 // drawn as an empty one.
 let deskDayError = "";
+// The owner's day of the search by the topic's description, for a day of the
+// queue without a draft (steps DS-3.6b, DS-3.7): `loadDeskLiveDay`.
+let deskLiveDay = null;
 let lastDaySummary = null;
 let actionInFlight = false;
 let generationInFlight = false;
@@ -4897,8 +4900,10 @@ function renderQueue() {
         ? t("desk.dayEmpty", { date: formatDeskDay(deskSelectedDate) })
         : t("desk.queueEmpty");
     }
+    // A day of `live` says what the search by the topic's description did instead (`12` Д3).
+    const liveDay = !deskDayError && typeof liveDayNode === "function" ? liveDayNode(deskLiveDay) : null;
     if (deskSelectedDate) queueList.appendChild(deskGroupHeader());
-    queueList.appendChild(empty);
+    queueList.appendChild(liveDay || empty);
     selectedDraftId = null;
     renderDraftDetails(null);
     return;
@@ -4980,6 +4985,11 @@ async function loadPendingDrafts() {
     // claims the day holds nothing. Say that the day could not be read.
     pendingDrafts = [];
     deskDayError = error.message || "unknown error";
+  }
+  // An empty day of `live` is asked what the search did (steps DS-3.6b, DS-3.7).
+  if (typeof loadDeskLiveDay === "function") {
+    if (!pendingDrafts.length && !deskDayError) await loadDeskLiveDay(deskSelectedDate);
+    else clearDeskLiveDay();
   }
   renderQueue();
 }
@@ -12006,6 +12016,167 @@ async function submitDigestAction(action, extras = null) {
     showToast(t("digest.actionFailed", { detail: error.message }), "error");
   } finally {
     setDigestBusy(false);
+  }
+}
+
+// --- The day of the search by the topic's description in the queue (steps DS-3.6b, DS-3.7) ---
+//
+// `docs/discovery/12-topic-intake-ux.md` U2 (д), Д3; decisions R-D13 and R-D21;
+// change `discovery-selection-v1`. For an owner whose posts the search by the
+// topic's description writes (`live`), a day of the queue without a draft says
+// what the search did, where the queue would say the day is empty: it is still
+// running and the draft comes by its time; it found fewer than three suitable
+// stories -- «Собрать всё равно» and «Искать заново»; it came up with no
+// selection -- «Искать заново», and «Собрать черновик дня» runs a quick search.
+// `GET /api/moderation/discovery/day?date=` answers in codes and numbers; the
+// topic's name is the owner's own and stays text. Nothing is drawn in another
+// mode, under the overview of every owner, or while the search is off on the
+// service. A state, never red: red is an action that broke (guide §2.4).
+
+// A day's search that stopped because its topic changed or waited for a check.
+const LIVE_DAY_TOPIC_REASONS = new Set([
+  "brief_changed", "policy_changed", "topic_not_allowed", "stale_brief_version", "not_allowed", "held_for_review",
+]);
+
+let deskLiveDayTicket = 0;
+let deskLiveDayStatus = { text: "", tone: "" };
+
+function liveDayPath(date) {
+  return `/api/moderation/discovery/day?date=${encodeURIComponent(date)}`;
+}
+
+function liveDayRunPath(runId, action) {
+  return `/api/moderation/discovery/runs/${encodeURIComponent(runId)}/${action}`;
+}
+
+function clearDeskLiveDay() {
+  deskLiveDayTicket += 1;
+  deskLiveDay = null;
+  deskLiveDayStatus = { text: "", tone: "" };
+}
+
+// Called with every day the queue shows empty: the owner's day of `live`, read again.
+async function loadDeskLiveDay(date) {
+  clearDeskLiveDay();
+  const ticket = deskLiveDayTicket;
+  if (!date || !isModeratorAuthorized || ownerScopeIsAll()) return null;
+  try {
+    const data = await apiFetch(liveDayPath(date));
+    if (ticket !== deskLiveDayTicket) return deskLiveDay;
+    deskLiveDay = data && data.mode === "live" ? data : null;
+  } catch (_) {
+    // The search off on the service, a view of no one owner, a day that did not
+    // load: the queue says what it always said.
+    if (ticket === deskLiveDayTicket) deskLiveDay = null;
+  }
+  return deskLiveDay;
+}
+
+// "YYYY-MM-DDTHH:MM" in the service's time, as the service writes it, said as "HH:MM".
+function liveDayTime(value) {
+  const text = String(value || "");
+  return text.length >= 16 ? text.slice(11, 16) : text;
+}
+
+function liveDayLabel(day) {
+  return localizedField(day, "topic_label", "topic_label_en") || String(day.topic || "");
+}
+
+function liveDayReasonKey(reason) {
+  if (!reason) return "";
+  if (LIVE_DAY_TOPIC_REASONS.has(reason)) return "liveDay.reason.topic";
+  if (reason === "search_limit") return "liveDay.reason.limit";
+  if (reason === "no_results") return "liveDay.reason.nothing";
+  if (reason === "discovery_off") return "liveDay.reason.off";
+  return "";
+}
+
+// The block that stands in the queue for a day of `live` without a draft, or `null`.
+function liveDayNode(day) {
+  if (!day || day.mode !== "live" || day.has_draft) return null;
+  const box = discoveryNode("div", "notice live-day");
+  box.setAttribute("role", "status");
+  if (day.state === "running") {
+    const key = Number(day.attempt || 1) > 1 ? "liveDay.searching" : "liveDay.running";
+    box.appendChild(discoveryNode("p", "live-day__line", t(key, { time: liveDayTime(day.generate_at_local) })));
+    return box;
+  }
+  if (day.state === "thin") {
+    const found = Number(day.found || 0);
+    box.appendChild(discoveryNode("p", "live-day__line", found
+      ? t("liveDay.thin", { label: liveDayLabel(day), found, need: Number(day.need || 3) })
+      : t("liveDay.empty", { label: liveDayLabel(day) })));
+  } else if (day.state === "no_pool") {
+    box.appendChild(discoveryNode("p", "live-day__line", t("liveDay.noPool")));
+    const reason = liveDayReasonKey(day.reason);
+    if (reason) box.appendChild(discoveryNode("p", "live-day__note", t(reason)));
+    box.appendChild(discoveryNode("p", "live-day__note", t("liveDay.generateHint")));
+  } else {
+    return null;
+  }
+  const buildAnyway = day.state === "thin" && Boolean(day.can_build_anyway);
+  const searchAgain = Boolean(day.can_search_again) && Boolean(day.run_id);
+  if (buildAnyway || searchAgain) {
+    const actions = discoveryNode("div", "live-day__actions");
+    if (buildAnyway) actions.appendChild(discoveryButton(t("liveDay.buildAnyway"), "btn", () => liveDayBuildAnyway(day)));
+    if (searchAgain) actions.appendChild(discoveryButton(t("liveDay.searchAgain"), "btn", () => liveDaySearchAgain(day)));
+    box.appendChild(actions);
+    if (buildAnyway) box.appendChild(discoveryNode("p", "live-day__note", t("liveDay.buildAnywayHint")));
+    if (searchAgain) {
+      const cap = day.limits && day.limits.search_again ? Number(day.limits.search_again.cap || 0) : 0;
+      box.appendChild(discoveryNode("p", "live-day__note", t("liveDay.searchAgainHint", { cap })));
+    }
+  }
+  const status = discoveryNode("p", "live-day__status", deskLiveDayStatus.text);
+  // Red is an action that broke (guide §2.4).
+  status.classList.toggle("is-error", deskLiveDayStatus.tone === "error");
+  box.appendChild(status);
+  return box;
+}
+
+// «Искать заново»: a later attempt of the day's run; the block then says the search is running.
+async function liveDaySearchAgain(day) {
+  if (actionInFlight) return;
+  if (refusedByOverview()) return;
+  setActionBusy(true);
+  deskLiveDayStatus = { text: "", tone: "" };
+  try {
+    const data = await apiFetch(liveDayRunPath(day.run_id, "search-again"), { method: "POST" });
+    if (data && data.day && data.day.mode === "live") deskLiveDay = data.day;
+    showToast(t("liveDay.started"), "success");
+  } catch (error) {
+    deskLiveDayStatus = { text: t("liveDay.failed", { detail: error.message }), tone: "error" };
+  } finally {
+    setActionBusy(false);
+  }
+  renderQueue();
+}
+
+// «Собрать всё равно»: the day's draft from what was found, followed like «Собрать черновик дня».
+async function liveDayBuildAnyway(day) {
+  if (actionInFlight) return;
+  if (refusedByOverview()) return;
+  generationInFlight = true;
+  setActionBusy(true);
+  deskLiveDayStatus = { text: "", tone: "" };
+  showToast(t("desk.generateStarted"), "info");
+  try {
+    const data = await trackJob(
+      generateJobs, "generate", "",
+      () => apiFetch(liveDayRunPath(day.run_id, "build-anyway"), { method: "POST" }),
+      async (job) => { selectedDraftId = (job.result && job.result.draft_id) || selectedDraftId; },
+      (result) => result.post_date,
+    ) || {};
+    selectedDraftId = data.draft_id || selectedDraftId;
+    await loadDeskDates();
+    await loadPendingDrafts();
+    showToast(t("liveDay.built"), "success");
+  } catch (error) {
+    deskLiveDayStatus = { text: t("liveDay.failed", { detail: error.message }), tone: "error" };
+    renderQueue();
+  } finally {
+    generationInFlight = false;
+    setActionBusy(false);
   }
 }
 

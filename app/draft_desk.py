@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -27,6 +27,8 @@ from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DRAFT, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
+from app.discovery.desk import META_RUN, clip_source_runs
+from app.discovery.extract import AUTHOR_LEAD_MAX
 from app.draft_store import DraftStore
 from app.job_progress import (
     STAGE_COVER,
@@ -106,6 +108,7 @@ class DraftDesk:
         owner_generation: Callable[[str | None], AbstractContextManager[None]] = _no_owner_context,
         generation_lock: threading.RLock,
         jobs: JobRegistry | None = None,
+        regenerate_from_pool: Callable[..., Draft | None] | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -124,6 +127,10 @@ class DraftDesk:
         # generator, their account on every line of the ledger. Lent by the
         # facade, which owns the settings (`AINewsService.owner_generation`).
         self.owner_generation = owner_generation
+        # A draft written from a pool of Discovery v2 regenerates from that pool
+        # (step DS-3.7, `DiscoveryDesk.regenerate`); `None` from it -- or no
+        # hook at all -- is the regeneration of v1 below.
+        self.regenerate_from_pool = regenerate_from_pool
 
     def _owner_of_material(self, draft_id: str | None) -> str | None:
         """Whose draft this is -- what `@generating_for("draft_id")` asks for."""
@@ -274,7 +281,9 @@ class DraftDesk:
         return body_en
 
     @usage_owned(IMAGE_OWNER_DRAFT, "draft_id")
-    def _apply_draft_review(self, draft_id: str, *, rounds: int) -> dict[str, object]:
+    def _apply_draft_review(
+        self, draft_id: str, *, rounds: int, source_leads: Mapping[str, str] | None = None
+    ) -> dict[str, object]:
         """Send the stored `body_ru` through `rounds` more author/editor cycles.
 
         The sources are the ones the post was written from: this is another pass over
@@ -286,6 +295,11 @@ class DraftDesk:
         A recommendation the moderator stored on this draft is read from its own
         metadata and carried into the loop, so it applies to this pass and to every
         later one until it is cleared.
+
+        `source_leads` -- the leads of a draft of a pool of Discovery v2, by the
+        address of each source, read by the facade before the lock (step DS-3.7):
+        the editor and the fact-checker get them again, as the author did, and
+        the prompt log and the review keep at most 300 characters of one (I-D7).
         """
         row = self.db.conn.execute(
             """
@@ -325,6 +339,7 @@ class DraftDesk:
         source_links = resolve_source_links_json(self.db, row["source_links_json"])
 
         self.generator.drain_prompt_logs()
+        leads = dict(source_leads or {})
         # The editor reads the text under the rubric it was written under, not
         # under whatever the plan calls that slug now: a renamed topic is a new
         # topic (`ContentGenerator.pinned_topic`).
@@ -332,12 +347,19 @@ class DraftDesk:
             reviewed = self.generator.run_editorial_review(
                 body,
                 topic=topic,
-                sources=self.generator.source_digest_from_links(source_links),
+                sources=(
+                    self.generator.source_digest_from_links(source_links, leads=leads, limit=AUTHOR_LEAD_MAX)
+                    if leads
+                    else self.generator.source_digest_from_links(source_links)
+                ),
                 max_rounds=rounds,
                 moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
             )
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()
+        if leads:
+            new_logs = clip_source_runs(new_logs, leads.values())
+            review = clip_source_runs(review, leads.values())
 
         merge_prompt_logs(metadata, new_logs)
 
@@ -626,8 +648,13 @@ class DraftDesk:
         actor: str,
         rounds: int,
         comment_text: str | None = None,
+        source_leads: Mapping[str, str] | None = None,
     ) -> dict[str, object]:
-        """Extra editorial cycles asked for by a moderator on a finished post."""
+        """Extra editorial cycles asked for by a moderator on a finished post.
+
+        `source_leads` -- a draft of a pool's leads, read by the facade with no
+        lock held (step DS-3.7): this method holds `db.lock` throughout.
+        """
         if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
             raise ValueError(
                 f"review rounds must be between 1 and {MAX_MANUAL_REVIEW_ROUNDS}"
@@ -668,7 +695,7 @@ class DraftDesk:
         if "review" not in actions_for_state(current):
             raise ValueError(f"action 'review' is unavailable for status '{current}'")
 
-        result = self._apply_draft_review(draft_id, rounds=rounds)
+        result = self._apply_draft_review(draft_id, rounds=rounds, source_leads=source_leads)
         self.db.conn.execute(
             """
             INSERT INTO moderation_events(draft_id, request_id, action, actor, comment_text, created_at)
@@ -834,13 +861,33 @@ class DraftDesk:
         comment_text: str | None,
         checked: dict[str, Any],
     ) -> dict[str, str | None]:
-        new_draft = self._regenerate_from_sources(
-            scheduled_post_date=str(checked["target_date"]),
-            topic=str(checked["topic"]),
-            parent_draft_id=draft_id,
-            regenerate_attempts=int(str(checked["attempts"])) + 1,
-            topic_snapshot=checked.get("topic_snapshot"),
-        )
+        new_draft = None
+        run_id = str(checked.get("discovery_run_id") or "")
+        if run_id and self.regenerate_from_pool is not None:
+            # The same pool, no new search (step DS-3.7, COST-02); `None` -- the owner
+            # is not in `live`, or their fallback is v1 and the pool is gone (U-3).
+            owner_account_id = self.draft_store.owner_of(draft_id)
+            target_date = str(checked["target_date"])
+            new_draft = self.regenerate_from_pool(
+                run_id=run_id,
+                owner_account_id=owner_account_id,
+                scheduled_post_date=target_date,
+                parent_draft_id=draft_id,
+                regenerate_attempts=int(str(checked["attempts"])) + 1,
+                moderation_deadline_at=utc_now_naive() + timedelta(minutes=self.settings.moderation_sla_minutes),
+                moderation_deadline_floor=self.deadline_floor(target_date, owner_account_id),
+                fallback_image_url=self.draft_store.cover_url(draft_id),
+                fallback_body_en=self.draft_store.translation(draft_id),
+                topic_snapshot=checked.get("topic_snapshot"),
+            )
+        if new_draft is None:
+            new_draft = self._regenerate_from_sources(
+                scheduled_post_date=str(checked["target_date"]),
+                topic=str(checked["topic"]),
+                parent_draft_id=draft_id,
+                regenerate_attempts=int(str(checked["attempts"])) + 1,
+                topic_snapshot=checked.get("topic_snapshot"),
+            )
         return self._record_regeneration_locked(draft_id, new_draft, request_id, actor, comment_text)
 
     @synchronized
@@ -949,6 +996,8 @@ class DraftDesk:
                 # The new version is written under the rubric of the one it
                 # replaces, even if the plan has renamed or dropped it since.
                 "topic_snapshot": topic_snapshot(metadata),
+                # A draft of a pool of Discovery v2 regenerates from it (step DS-3.7).
+                "discovery_run_id": str(metadata.get(META_RUN) or ""),
             }
         else:
             raise ValueError("unsupported action")

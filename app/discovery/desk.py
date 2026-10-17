@@ -1,4 +1,4 @@
-"""The day of an owner in `live` (step DS-3.6b): the seam of the tick and the draft written from a pool.
+"""The day of an owner in `live`: the seam of the tick (step DS-3.6b), the draft from a pool, the desk's buttons (DS-3.7).
 
 `docs/discovery/stage2/plan.md` §2.4, §2.5 (I-D1, I-D5, I-D7) and §5 (the
 tick); ADR-D01 items 5-6, ADR-D03 item 5; decisions R-D7, R-D27 and R-D29,
@@ -44,9 +44,32 @@ characters of one source (`clip_source_runs`, I-D7). The draft names its run
 and the texts it was written from (`discovery_texts`): the moderator's
 decision on it keeps them 72 hours more and no longer (`decided`, R-D7).
 
+**The moderator's actions** (step DS-3.7, only in the effective `live`:
+in the shadow and in `off` every one of them is v1's or refused, and nothing
+of v2 is paid for):
+- a regeneration of a draft of a pool (`regenerate`) is written from the same
+  pool, its run and its owner checked, with no new search (COST-02); a pool
+  gone -- expired, a search file lost, another owner's run -- is the owner's
+  fallback (U-3): `v1` regenerates as v1 does, `thin_day` refuses;
+- «Собрать черновик дня» (`manual_decision`) takes the newest pool of the
+  day; a day without one is topped up first, before the generation's lock
+  (`top_up_before_generation`, R-D13): a run of at most five synchronous
+  queries cut at once (`DayRuns.top_up`); a thin day, a run going, no pool
+  under the fallback `thin_day` -- refused with the reason;
+- «Искать заново» (M5, `search_again`) -- a later attempt of the day's run,
+  two a day (R-D21), worked by the job; the tick waits for it (step DS-3.6b);
+- «Собрать всё равно» (`12` Д3, `anyway_pool`) -- the day's draft from a thin
+  pool's issue as it is, one a day; never a post without a source;
+- another cycle of review of a draft of a pool reads its sources' leads again
+  (`leads_of_draft`), while the texts are kept.
+
+The desk sees the day through `day_view`: codes, numbers, the topic's name --
+never a word of a source.
+
 **Locks.** The tick holds `generation_lock`; everything here takes `db.lock`
-and the search file's lock one after the other, never one inside the other,
-and nothing here reaches a network.
+and the search file's lock one after the other, never one inside the other.
+Only the top-up reaches a network, on the request's thread and under neither
+service lock (`discovery_billing` refuses otherwise, I-D2).
 """
 
 from __future__ import annotations
@@ -60,13 +83,15 @@ from datetime import time as day_time
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from app.discovery import modes
+from app.calendar_logic import day_decision
+from app.db import lock_state
+from app.discovery import limits, modes
 from app.discovery.extract import author_lead, text_language
 from app.discovery.ranking import FALLBACKS, THIN_FLOOR, load_profile
 from app.discovery.runs import ACTIVE_STATES, DayRun, PooledDay, text_ref_of
 from app.discovery.schedule import load_schedule
 from app.discovery.shadow import issue_of, selection_k
-from app.discovery.store import POOL_STATES, PoolEntry, TextRef
+from app.discovery.store import POOL_STATES, PoolEntry, TextRef, read_pool
 from app.ingestion import canonicalize_url, dedup_signature, quality_score
 from app.material import parse_metadata
 from app.models import Draft, Language, NormalizedNewsItem, RawNewsItem
@@ -108,6 +133,14 @@ REASON_POOL_LOST = "pool_lost"  # the run says `ready`, the search file no longe
 # draws it as waiting, never red (`app/api/serializers.py`).
 DAY_DETAIL = "discovery day waits for the moderator"
 ISSUE_EMPTY_DETAIL = "discovery issue is empty"
+# The refusals of the desk's actions (step DS-3.7), each with its code in `app/api/errors.py`.
+RUN_GOING_DETAIL = "discovery run of the day is still going"
+THIN_DAY_DETAIL = "discovery day is thin: build it anyway or search again"
+NO_POOL_DETAIL = "discovery found no pool for the day"
+POOL_GONE_DETAIL = "discovery pool of the draft is gone"
+NOT_LIVE_DETAIL = "discovery is not live for this owner"
+RUN_NOT_FOUND_DETAIL = "run not found"
+SEARCH_AGAIN_DETAIL = "search again is unavailable"
 
 # The items of a pool, as `ingest_and_prepare` and its metadata see them.
 SOURCE_NAME = "discovery"
@@ -122,10 +155,18 @@ META_STATE = "discovery_run_state"
 META_LADDER = "discovery_ladder"
 META_TEXTS = "discovery_texts"
 META_FALLBACK = "discovery_fallback"
+META_BUILT_ANYWAY = "discovery_built_anyway"
 _LADDER_KEYS = ("outcome", "found", "k", "need", "window", "window_hours")
 
 # The moderator's decisions on a draft that start its texts' last 72 hours (R-D7).
 DECISIONS = frozenset({"approve", "reject"})
+
+# The owner's day of `live` as the desk shows it (`day_view`).
+DAY_NONE = "none"  # nothing of `live` to show: another mode, or nothing done yet
+DAY_RUNNING = "running"  # a run of the day is going
+DAY_POOL = "pool"  # a pool with an issue: the draft is, or will be, written from it
+DAY_THIN = "thin"  # a thin day, or an issue without a source: the moderator decides
+DAY_NO_POOL = "no_pool"  # no pool: the day goes by the owner's fallback
 
 
 @dataclass(frozen=True, slots=True)
@@ -407,6 +448,310 @@ class DiscoveryDesk:
         if self.fallback_of(owner) == FALLBACK_V1:
             return DayDecision(KIND_V1, reason=reason, run=run)
         return DayDecision(KIND_NO_DRAFT, reason=reason, run=run)
+
+    def _topic_runs(self, owner: str, post_date: str, topic: str) -> tuple[DayRun | None, PooledDay | None]:
+        """The newest run of the day's topic, and the newest that holds a pool."""
+
+        runs = [run for run in self.runs.runs_of(owner, post_date) if run.topic_slug == topic]
+        return (runs[-1] if runs else None), self.runs.pooled(owner, post_date, topic)
+
+    @staticmethod
+    def _going(newest: DayRun | None, pooled: PooledDay | None) -> bool:
+        """A run of the day is going and newer than any pool the day has."""
+
+        return newest is not None and newest.state in ACTIVE_STATES and (pooled is None or newest.id > pooled.run.id)
+
+    @staticmethod
+    def _no_pool_reason(newest: DayRun | None) -> str:
+        if newest is None:
+            return REASON_NO_RUN
+        return REASON_POOL_LOST if newest.state in POOL_STATES else REASON_RUN_FAILED
+
+    def pool_of(self, run: DayRun) -> PooledDay | None:
+        """A run's pool for its owner, the run checked in the main database (ADR-D03 item 5), or `None`."""
+
+        entries = read_pool(self.service.db, self.service.discovery_store, run_id=run.run_id, account_id=run.account_id)
+        return PooledDay(run, entries) if entries is not None else None
+
+    # --- the moderator's actions (step DS-3.7) --------------------------------------------------
+
+    def require_live(self, owner: str) -> None:
+        """The actions of v2 go only in the owner's effective `live`: in the shadow and in `off` nothing of v2 is paid for."""
+
+        if modes.mode_for(self.service, owner) != modes.MODE_LIVE:
+            raise ValueError(NOT_LIVE_DETAIL)
+
+    def owned_run(self, owner: str, run_id: str) -> DayRun:
+        """The owner's run -- another owner's does not exist for the asker (I-D1): `run not found`, 404."""
+
+        run = self.runs.run(run_id) if run_id else None
+        if run is None or run.account_id != owner:
+            raise ValueError(RUN_NOT_FOUND_DETAIL)
+        return run
+
+    def manual_decision(self, owner: str | None, post_date: str, topic: str) -> DayDecision | None:
+        """«Собрать черновик дня» under the generation's lock: `None` -- v1; the pool; the fallback `v1`; or a refusal.
+
+        The day is the newest pool's -- the one the top-up before the lock
+        wrote, when there was none. A run going, a thin day, an issue without a
+        source, no pool under the fallback `thin_day` -- a `ValueError` with the
+        reason, before anything is spent.
+        """
+
+        account = owner or self.service.admin_account_id
+        if account is None:
+            return None
+        mode = modes.mode_for(self.service, account)
+        if mode == modes.MODE_SHADOW:
+            return None
+        if mode == modes.MODE_OFF:
+            if modes.read_stored_mode(self.service, account) != modes.MODE_LIVE:
+                return None
+            decision = self._fallback(account, REASON_DISCOVERY_OFF)
+        else:
+            newest, pooled = self._topic_runs(account, post_date, topic)
+            if self._going(newest, pooled):
+                raise ValueError(RUN_GOING_DETAIL)
+            if pooled is not None:
+                if pooled.thin_day:
+                    raise ValueError(THIN_DAY_DETAIL)
+                if not self.issue(pooled):
+                    raise ValueError(ISSUE_EMPTY_DETAIL)
+                return DayDecision(KIND_POOL, pooled=pooled, run=pooled.run)
+            decision = self._fallback(account, self._no_pool_reason(newest), run=newest)
+        if decision.kind == KIND_NO_DRAFT:
+            raise ValueError(NO_POOL_DETAIL)
+        return decision
+
+    def top_up_before_generation(self, owner: str | None, post_date: str, topic: str) -> str | None:
+        """R-D13: before «Собрать черновик дня» takes the generation's lock, a day of `live` without a pool gets one.
+
+        The top-up of `DayRuns.top_up` -- five synchronous queries at most, on
+        this thread, under neither service lock. Nothing for another mode, a
+        day whose run is going or that has a pool, a topic without a brief in
+        force or one the administrator set to the feeds alone, a service
+        without a search file: the generation decides then. What happened, as
+        a code for the log.
+        """
+
+        account = owner or self.service.admin_account_id
+        if account is None or modes.mode_for(self.service, account) != modes.MODE_LIVE:
+            return None
+        newest, pooled = self._topic_runs(account, post_date, topic)
+        if self._going(newest, pooled):
+            return "run_going"
+        if pooled is not None:
+            return "pool"
+        basis = self.service.briefs.query_basis(account, topic)
+        if basis is None:
+            return "no_brief"
+        if str(basis.brief.get("channel_mix") or "") == "feeds":
+            # The administrator's explicit choice for the client (R-D20): their
+            # day goes by the feeds alone, and no search goes, not even a quick one.
+            return "feeds_only"
+        if self.service.discovery_store is None:
+            return "store_missing"
+        run = self.runs.top_up(account, topic, basis, date.fromisoformat(post_date))
+        if run is None:
+            raise ValueError(RUN_GOING_DETAIL)
+        logger.info("discovery desk: the top-up of a day ended %s", run.state)
+        return run.state
+
+    def search_again(self, owner: str, run_id: str) -> DayRun:
+        """«Искать заново» (M5): a later attempt of the day's run, today's only, two a day (R-D21), the owner paying.
+
+        Refused: another owner's run (404); not `live`; a day other than today
+        or one with no daily post; a run of the day still going; a topic the
+        plan no longer gives the day, or whose brief may not go out now; the
+        day's limit; the owner's month.
+        """
+
+        run = self.owned_run(owner, run_id)
+        self.require_live(owner)
+        moment = self.runs.clock()
+        today = limits.local_day(self.service.settings.timezone, moment)
+        if run.post_date != today or not day_decision(date.fromisoformat(today)).should_publish_daily:
+            raise ValueError(f"{SEARCH_AGAIN_DETAIL}: not_today")
+        if run.topic_slug != self.service.resolve_topic_for_date(today, owner):
+            raise ValueError(f"{SEARCH_AGAIN_DETAIL}: topic_changed")
+        newest, _pooled = self._topic_runs(owner, today, run.topic_slug)
+        if newest is not None and newest.state in ACTIVE_STATES:
+            raise ValueError(RUN_GOING_DETAIL)
+        basis = self.service.briefs.query_basis(owner, run.topic_slug)
+        if basis is None:
+            raise ValueError(f"{SEARCH_AGAIN_DETAIL}: topic_not_allowed")
+        if self.service.discovery_store is None:
+            raise ValueError(f"{SEARCH_AGAIN_DETAIL}: store_missing")
+        reservation = self.reserve(owner, limits.KIND_SEARCH_AGAIN)
+        try:
+            claimed = self.runs.search_again(run, basis, now=moment)
+        except BaseException:
+            self.release(reservation)
+            raise
+        if claimed is None:
+            self.release(reservation)
+            raise ValueError(RUN_GOING_DETAIL)
+        return claimed
+
+    def anyway_pool(self, owner: str, run_id: str) -> PooledDay:
+        """«Собрать всё равно» (`12` Д3): the run's pool, to write the day's draft from its issue as it is.
+
+        Refused: another owner's run (404); not `live`; a run without a pool;
+        an issue without one source -- never a post without a source (`02` §3.3).
+        """
+
+        run = self.owned_run(owner, run_id)
+        self.require_live(owner)
+        pooled = self.pool_of(run) if run.state in POOL_STATES else None
+        if pooled is None:
+            raise ValueError(NO_POOL_DETAIL)
+        if not [entry for entry in self.issue(pooled) if canonicalize_url(str(entry.url or ""))]:
+            raise ValueError(ISSUE_EMPTY_DETAIL)
+        return pooled
+
+    def reserve(self, owner: str, kind: str) -> limits.Reservation:
+        """A unit of the owner's day for an action of the desk (R-D21): «Искать заново», «Собрать всё равно»."""
+
+        return limits.reserve(
+            self.service.db, owner, [limits.Spend(kind)], timezone=self.service.settings.timezone, now=self.runs.clock()
+        )
+
+    def release(self, reservation: limits.Reservation) -> None:
+        limits.release(self.service.db, reservation, now=self.runs.clock())
+
+    def regenerate(
+        self,
+        *,
+        run_id: str,
+        owner_account_id: str | None,
+        scheduled_post_date: str,
+        parent_draft_id: str,
+        regenerate_attempts: int,
+        moderation_deadline_at: datetime | None,
+        moderation_deadline_floor: datetime | None,
+        fallback_image_url: str | None,
+        fallback_body_en: str | None,
+        topic_snapshot: TopicSnapshot | None,
+    ) -> Draft | None:
+        """A regeneration of a draft of a pool: the same pool, no new search (COST-02). `None` -- the regeneration of v1.
+
+        Only in the owner's effective `live` -- in the shadow and in `off` a
+        draft of v2 regenerates as v1, nothing of v2 paid for (I-D5). The pool
+        is read with its run and owner checked (ADR-D03 item 5); one gone -- or
+        another owner's -- is the owner's fallback (U-3): `v1` regenerates as
+        v1, `thin_day` refuses. The search file's lock is never taken under
+        `db.lock`: the legacy `moderate` holds it through a regeneration, and is
+        told so plainly.
+        """
+
+        account = owner_account_id or self.service.admin_account_id
+        if account is None or modes.mode_for(self.service, account) != modes.MODE_LIVE:
+            return None
+        if getattr(lock_state, "db_holds", 0) > 0:
+            raise RuntimeError("a regeneration from a pool reads the search file and must not run under db.lock")
+        run = self.runs.run(run_id)
+        pooled = self.pool_of(run) if run is not None and run.account_id == account and run.state in POOL_STATES else None
+        if pooled is None or not self.issue(pooled):
+            if self.fallback_of(account) == FALLBACK_V1:
+                return None
+            raise ValueError(POOL_GONE_DETAIL)
+        return self.write_draft(
+            pooled,
+            scheduled_post_date=scheduled_post_date,
+            owner_account_id=account,
+            moderation_deadline_at=moderation_deadline_at,
+            moderation_deadline_floor=moderation_deadline_floor,
+            parent_draft_id=parent_draft_id,
+            regenerate_attempts=regenerate_attempts,
+            extra_metadata={"regenerated_from": parent_draft_id},
+            fallback_image_url=fallback_image_url,
+            fallback_body_en=fallback_body_en,
+            topic_snapshot=topic_snapshot,
+        )
+
+    def leads_of_draft(self, draft_id: str) -> dict[str, str] | None:
+        """The leads of a draft of a pool for another cycle of its review: by the address of each source -- or `None`.
+
+        `None` for a draft of v1, an owner no longer in `live`, a pool gone:
+        the review then reads the headlines alone, as v1's does. Read with
+        no service lock held.
+        """
+
+        db = self.service.db
+        with db.lock:
+            row = db.conn.execute(
+                "SELECT owner_account_id, metadata_json FROM post_drafts WHERE draft_id = ?", (draft_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        run_id = str(parse_metadata(row["metadata_json"]).get(META_RUN) or "")
+        owner = row["owner_account_id"] or self.service.admin_account_id
+        if not run_id or owner is None or modes.mode_for(self.service, owner) != modes.MODE_LIVE:
+            return None
+        run = self.runs.run(run_id)
+        pooled = self.pool_of(run) if run is not None and run.account_id == owner and run.state in POOL_STATES else None
+        if pooled is None:
+            return None
+        items, _refs = self.sources(run, self.issue(pooled))
+        return {item.url: str(item.summary) for item in items if item.summary}
+
+    # --- the day on the desk --------------------------------------------------------------------
+
+    def day_view(self, owner: str, post_date: str) -> dict[str, Any]:
+        """The owner's day of `live` for the desk: the state, its reason and numbers, which button may go. Codes only."""
+
+        mode = modes.mode_for(self.service, owner)
+        view: dict[str, Any] = {
+            "date": post_date, "mode": mode, "state": DAY_NONE, "reason": None, "run_id": None, "attempt": None,
+            "found": None, "k": None, "need": THIN_FLOOR, "cutoff_at": None, "generate_at": None, "topic": None,
+            "has_draft": False, "can_build_anyway": False, "can_search_again": False, "limits": {},
+        }
+        if mode != modes.MODE_LIVE:
+            return view
+        topic = self.service.resolve_topic_for_date(post_date, owner)
+        newest, pooled = self._topic_runs(owner, post_date, topic)
+        view["topic"] = topic
+        view["has_draft"] = self.service.draft_store.existing_daily(post_date, owner) is not None
+        if self._going(newest, pooled):
+            assert newest is not None
+            view.update(state=DAY_RUNNING, run_id=newest.run_id, attempt=newest.attempt)
+            view["cutoff_at"] = newest.cutoff_at.isoformat() if newest.cutoff_at else None
+            view["generate_at"] = newest.generate_at.isoformat() if newest.generate_at else None
+        elif pooled is not None:
+            run = pooled.run
+            issue = self.issue(pooled)
+            ladder = run.ladder
+            view.update(run_id=run.run_id, attempt=run.attempt, found=ladder.get("found"), k=ladder.get("k"))
+            if pooled.thin_day or not issue:
+                view.update(state=DAY_THIN, reason=REASON_THIN if pooled.thin_day else REASON_ISSUE_EMPTY)
+                if view["found"] is None:
+                    view["found"] = len(issue)
+            else:
+                view["state"] = DAY_POOL
+            view["can_build_anyway"] = view["state"] == DAY_THIN and bool(issue)
+        elif newest is not None:
+            # A run without a pool: the day goes by the owner's fallback, and the desk says why.
+            view.update(state=DAY_NO_POOL, reason=newest.reason or self._no_pool_reason(newest))
+            view.update(run_id=newest.run_id, attempt=newest.attempt)
+        # No run of the day at all -- a day to come, a topic without a brief: nothing to show.
+        used = limits.used_today(self.service.db, owner, timezone=self.service.settings.timezone, now=self.runs.clock())
+        caps = limits.load_limits(self.service.db).daily
+        view["limits"] = {
+            name: {"used": int(used.get(name, 0)), "cap": int(caps.get(name, 0))} for name in ("search_again", "build_anyway")
+        }
+        today = limits.local_day(self.service.settings.timezone, self.runs.clock())
+        view["can_search_again"] = (
+            view["state"] in (DAY_THIN, DAY_NO_POOL, DAY_POOL)
+            and view["run_id"] is not None
+            and post_date == today
+            and day_decision(date.fromisoformat(today)).should_publish_daily
+            and self.service.briefs.query_basis(owner, topic) is not None
+            and view["limits"]["search_again"]["used"] < view["limits"]["search_again"]["cap"]
+        )
+        view["can_build_anyway"] = bool(
+            view["can_build_anyway"] and view["limits"]["build_anyway"]["used"] < view["limits"]["build_anyway"]["cap"]
+        )
+        return view
 
     # --- the draft from a pool ------------------------------------------------------------------
 

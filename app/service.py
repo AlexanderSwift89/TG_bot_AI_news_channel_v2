@@ -54,6 +54,7 @@ from app.discovery.desk import (
     KIND_NO_DRAFT,
     KIND_POOL,
     KIND_WAIT,
+    META_BUILT_ANYWAY,
     DiscoveryDesk,
     chosen_items,
     clip_source_runs,
@@ -61,12 +62,13 @@ from app.discovery.desk import (
 from app.discovery.embeddings import EmbeddingClient
 from app.discovery.extract import AUTHOR_LEAD_MAX
 from app.discovery.job import DiscoveryJob
+from app.discovery.limits import KIND_BUILD_ANYWAY
 from app.discovery.planner import ClientWordstat, QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
 from app.discovery.policy.manual_sites import load_manual_sites
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
-from app.discovery.runs import DayRuns, PooledDay
+from app.discovery.runs import DayRun, DayRuns, PooledDay
 from app.discovery.search_client import SearchClient
 from app.discovery.store import open_store
 from app.draft_desk import DraftDesk
@@ -333,7 +335,9 @@ class AINewsService:
         self.draft_store = DraftStore(settings, db, self.surfaces)
         # The draft desk: the moderator's actions over a post. A regeneration is
         # a whole day's generation, which stays with the facade (the tick owns
-        # it); the desk gets it, the day's topic and the SLA floor as callables.
+        # it); the desk gets it, the day's topic and the SLA floor as callables
+        # -- and, for a draft of a pool of Discovery v2, the regeneration from
+        # that pool (step DS-3.7).
         self.drafts = DraftDesk(
             settings, db, generator, self.surfaces, self.covers, self.draft_store,
             ingest=self.ingest_and_prepare,
@@ -342,6 +346,7 @@ class AINewsService:
             generation_lock=self.generation_lock,
             jobs=self.jobs,
             owner_generation=self.owner_generation,
+            regenerate_from_pool=self.discovery_desk.regenerate,
         )
         # Publication to the site: publish, schedule, unpublish, hide, restore.
         self.publisher = SitePublisher(
@@ -1763,8 +1768,19 @@ class AINewsService:
             manual_day = True
         # A rubric the topic policy suspended is refused here as well, before
         # the budget, the job and the sources (clarification U-4).
-        self.topic_level.refuse_if_suspended(owner, self.resolve_topic_for_date(post_date, owner))
+        topic = self.resolve_topic_for_date(post_date, owner)
+        self.topic_level.refuse_if_suspended(owner, topic)
         previous_draft_id = self._existing_daily_draft(post_date, owner)
+        # Discovery v2 (step DS-3.7): an owner in `live` gets the day's newest
+        # pool -- the top-up before this lock wrote one when there was none
+        # (`prepare_day_generation`) -- or a refusal with the reason, before
+        # anything is spent; `None` is the day of v1, as it always was.
+        live = self.discovery_desk.manual_decision(owner, post_date, topic)
+        metadata = {"manual_day_post": "true"} if manual_day else {}
+        if live is not None and live.fallback_metadata:
+            metadata.update(live.fallback_metadata)
+        # The pool only when there is one: the day of v1 is asked for exactly as it always was.
+        pooled = {"pooled": live.pooled} if live is not None and live.kind == KIND_POOL else {}
         with self.owner_generation(owner), job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,
             provider=self.generator.resolve_content_provider(),
@@ -1774,7 +1790,8 @@ class AINewsService:
                 post_date,
                 owner_account_id=owner,
                 parent_draft_id=previous_draft_id,
-                extra_metadata={"manual_day_post": "true"} if manual_day else None,
+                extra_metadata=metadata or None,
+                **pooled,
             )
             set_result(draft_id=draft_id)
         return {
@@ -1784,6 +1801,100 @@ class AINewsService:
             "previous_draft_id": previous_draft_id or "",
             "manual_day_post": "true" if manual_day else "",
         }
+
+    def prepare_day_generation(
+        self, *, owner_account_id: str | None = None, allow_skipped_day: bool = False, now: datetime | None = None
+    ) -> str | None:
+        """Before «Собрать черновик дня» takes the generation's lock: a day of `live` without a pool is topped up (R-D13).
+
+        Not `@generating`: the synchronous search of Discovery v2 goes on the
+        request's thread with neither service lock held (I-D2; ADR-D01 item 8),
+        and `generate_daily_draft_now` then writes the draft from the pool it
+        left (`app/discovery/desk.py`). Nothing for an owner in another mode,
+        nor where the generation is refused anyway -- an empty plan, a day
+        without a post, a suspended rubric: that refusal stays the
+        generation's. What it did, as a code; the money's or the day's limits'
+        refusal is the request's.
+        """
+
+        owner = owner_account_id or self.admin_account_id
+        if owner is None or not self.editorial_for(owner).plan.topics:
+            return None
+        today = self._resolve_local_now(now).date()
+        decision = day_decision(today)
+        if not decision.should_publish_daily and not (allow_skipped_day and decision.allows_manual_post):
+            return None
+        post_date = today.isoformat()
+        topic = self.resolve_topic_for_date(post_date, owner)
+        if self.topic_level.suspension(owner, topic) is not None:
+            return None
+        try:
+            return self.discovery_desk.top_up_before_generation(owner, post_date, topic)
+        except ValueError:
+            # The money, the day's limits, a click a moment before: the request's answer.
+            raise
+        except Exception:
+            # A defect of the quick search costs the day nothing more: the run it
+            # claimed failed, and the generation goes by what the day has.
+            logger.exception("generate now: the quick search of discovery v2 failed")
+            return "top_up_failed"
+
+    @generating
+    @usage_scoped("build_anyway")
+    def build_day_anyway(
+        self, run_id: str, *, owner_account_id: str | None = None, actor: str | None = None
+    ) -> dict[str, str]:
+        """«Собрать всё равно» (step DS-3.7, `12` Д3): the day's draft from a thin pool's issue, as it is.
+
+        Only in the owner's effective `live` and from their own run's pool;
+        one a day (R-D21); a new version of the day beside any draft it has,
+        as «Собрать черновик дня» writes one. The unit of the day goes back
+        when the month refuses the generation before it starts.
+        """
+
+        owner = owner_account_id or self.admin_account_id
+        if owner is None:
+            raise ValueError("owner not found")
+        pooled = self.discovery_desk.anyway_pool(owner, run_id)
+        post_date = pooled.run.post_date
+        previous_draft_id = self._existing_daily_draft(post_date, owner)
+        reservation = self.discovery_desk.reserve(owner, KIND_BUILD_ANYWAY)
+        try:
+            with self.owner_generation(owner), job_progress(
+                self.jobs, "generate", post_date, STAGES_GENERATE,
+                provider=self.generator.resolve_content_provider(),
+                rounds=self.settings.editorial_review_max_rounds,
+            ):
+                draft_id = self._create_daily_draft(
+                    post_date,
+                    owner_account_id=owner,
+                    parent_draft_id=previous_draft_id,
+                    extra_metadata={META_BUILT_ANYWAY: "true"},
+                    pooled=pooled,
+                )
+                set_result(draft_id=draft_id)
+        except BudgetExhausted:
+            self.discovery_desk.release(reservation)
+            raise
+        return {
+            "draft_id": draft_id,
+            "state": self._draft_state(draft_id),
+            "post_date": post_date,
+            "previous_draft_id": previous_draft_id or "",
+        }
+
+    def search_day_again(self, run_id: str, *, owner_account_id: str | None = None) -> DayRun:
+        """«Искать заново» (step DS-3.7, M5): a later attempt of the day's run, worked by the `discovery` job.
+
+        No generation and no network here: the attempt is claimed -- the
+        owner's month checked, a unit of their day taken -- and the job sends
+        its search; the tick waits for its pool (step DS-3.6b).
+        """
+
+        owner = owner_account_id or self.admin_account_id
+        if owner is None:
+            raise ValueError("owner not found")
+        return self.discovery_desk.search_again(owner, run_id)
 
     # --- The draft desk: delegated to `DraftDesk` -----------------------------
 
@@ -1828,7 +1939,13 @@ class AINewsService:
         rounds: int,
         comment_text: str | None = None,
     ) -> dict[str, object]:
-        return self.drafts.review_draft_again(draft_id, request_id, actor, rounds, comment_text)
+        # A draft of a pool of Discovery v2 is reviewed against its sources'
+        # leads again while their texts are kept (step DS-3.7) -- read here,
+        # with no lock held: the desk holds `db.lock` through its review.
+        leads = self.discovery_desk.leads_of_draft(draft_id)
+        if leads is None:
+            return self.drafts.review_draft_again(draft_id, request_id, actor, rounds, comment_text)
+        return self.drafts.review_draft_again(draft_id, request_id, actor, rounds, comment_text, source_leads=leads)
 
     def regenerate_draft_translation(
         self,

@@ -159,6 +159,24 @@ moderator's «Собрать всё равно» (the issue as it is) or «Ис�
 later attempt, its own run and ladder). A run whose ranking failed on a defect
 has no issue: its day is thin, its window not tried.
 
+**The later attempts of a day** (step DS-3.7) are runs of their own, with
+their own ladder, claimed by the owner in `live` and paid by them, their month
+checked at the claim (`_claim_manual`, `attempt` the next of the topic's
+version, `trigger` saying whose):
+- «Искать заново» (M5, `search_again`) -- the day's run once more, its moments
+  counted from the click as the schedule counts them from `G`: the plan's
+  search at once, the cutoff `submit_min - cutoff_min` later, its own `G`
+  `cutoff_min` after that, which the tick waits for (step DS-3.6b). The day's
+  `site:` went with the first attempt (`99` C4: three a day) and is not sent
+  again. The job works it as any run;
+- the top-up of «Собрать черновик дня» without a pool (R-D13, `top_up`): at
+  most five queries of the plan, synchronous, on the request's thread before
+  the generation's lock; their results through level S and level M, the
+  vectors and the grades of the ranking within two minutes, then the cutoff at
+  once -- a pool like any other, never a page fetched. The job leaves such a
+  run to its thread (`fetches`, `submissions`) and only cuts one a stopped
+  process left behind, at its cutoff fifteen minutes on.
+
 **Isolation** (plan §2.4): one run's or owner's failure is logged and the
 others go on; the step ends with a count, never a word of theirs (I-D12). The
 network goes with no lock held (I-D2): the fetcher, the extractor and the
@@ -224,7 +242,7 @@ from app.discovery.journal import (
     PURPOSE_RUN,
 )
 from app.discovery.llm_client import DiscoveryChat
-from app.discovery.paid import discovery_billing
+from app.discovery.paid import BillingRefused, discovery_billing
 from app.discovery.planner import (
     REFUSED_HELD_FOR_REVIEW,
     REFUSED_NOT_ALLOWED,
@@ -263,6 +281,7 @@ from app.discovery.search_client import (
     CODE_BREAKER_OPEN,
     CODE_HOURLY_LIMIT,
     CODE_LATE,
+    CODE_NOT_CONFIGURED,
     CODE_TOPIC_NOT_ALLOWED,
     FAILED,
     NOT_SENT,
@@ -275,7 +294,7 @@ from app.discovery.search_client import (
     SearchQuery,
     SearchRefused,
 )
-from app.discovery.store import POOL_STATES, PoolEntry, TextRef, commit_pool, read_pool, url_digest
+from app.discovery.store import POOL_STATES, PoolEntry, StoreMissing, TextRef, commit_pool, read_pool, url_digest
 from app.time_utils import utc_now_naive
 from app.usage_tracking import usage_owner, usage_scope
 
@@ -411,6 +430,28 @@ GRADE_LEAD = timedelta(minutes=25)
 # What a refused plan or batch says of the topic: the run is over (I-D4).
 TOPIC_CODES = frozenset({CODE_TOPIC_NOT_ALLOWED, REFUSED_NOT_ALLOWED, REFUSED_STALE_VERSION, REFUSED_HELD_FOR_REVIEW})
 
+# Who claimed a run (`discovery_runs.trigger`): the schedule's day, the
+# moderator's «Искать заново», the top-up of «Собрать черновик дня» without a
+# pool (step DS-3.7).
+TRIGGER_SCHEDULE = "schedule"
+TRIGGER_SEARCH_AGAIN = "search_again"
+TRIGGER_TOP_UP = "top_up"
+# A later attempt sends no `site:`: the day's went with its first (`99` C4).
+CODE_SITE_DONE = "site_done"
+# The top-up (R-D13): at most five synchronous queries of the plan, a page of
+# twenty groups each -- the best of each, ranked within two minutes -- and the
+# cutoff a stopped process leaves for the job, fifteen minutes on.
+CODE_TOP_UP = "top_up"
+CODE_NO_RESULTS = "no_results"
+TOP_UP_QUERIES = 5
+TOP_UP_GROUPS = 20
+TOP_UP_CUTOFF = timedelta(minutes=15)
+TOP_UP_SECONDS = 120.0
+# A refusal after which no query of the top-up is worth sending.
+_TOP_UP_STOP = frozenset(
+    {CODE_NOT_CONFIGURED, CODE_REGISTERS_STALE, CODE_BREAKER_OPEN, CODE_HOURLY_LIMIT, CODE_BILLING_REFUSED, *TOPIC_CODES}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class DayMoments:
@@ -467,6 +508,7 @@ class DayRun:
     counters: Mapping[str, Any]
     trace: tuple[Mapping[str, Any], ...]
     reason: str | None
+    trigger: str = TRIGGER_SCHEDULE
 
     @classmethod
     def from_row(cls, row: Any) -> DayRun:
@@ -493,6 +535,7 @@ class DayRun:
             counters=_object(row["counters_json"]),
             trace=tuple(entry for entry in _list(row["trace_json"]) if isinstance(entry, dict)),
             reason=row["reason"],
+            trigger=str(row["trigger"] or TRIGGER_SCHEDULE),
         )
 
     def batch(self, name: str) -> str:
@@ -1493,6 +1536,9 @@ class DayRuns:
             else:
                 self._claim(owner, slug, basis, day, now, report)
         for run in self._active(owners=[owner], before_cutoff=now):
+            if run.trigger == TRIGGER_TOP_UP:
+                # Worked by the request that claimed it (`top_up`), never by the job.
+                continue
             self._batches(self._shortfall_round(run, now, report), now, deadline, report)
 
     def _claim(self, owner: str, slug: str, basis: BriefVersion, day: DayMoments, now: datetime, report: Counter[str]) -> None:
@@ -1579,6 +1625,9 @@ class DayRuns:
         batches: Mapping[str, str],
         notes: Sequence[str],
         now: datetime,
+        *,
+        attempt: int = 1,
+        trigger: str = TRIGGER_SCHEDULE,
     ) -> bool:
         stamp = now.isoformat()
         trace = [{"at": stamp, "code": "claimed"}] + [{"at": stamp, "code": note} for note in notes]
@@ -1589,18 +1638,192 @@ class DayRuns:
                   run_id, account_id, payer_account_id, mode, post_date, topic_slug, brief_version, policy_version,
                   attempt, trigger, state, submit_at, cutoff_at, generate_at, claimed_at, lease_until, params_json,
                   counters_json, trace_json, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, 'schedule', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT DO NOTHING
                 """,
                 (
                     run_id, owner, payer, mode, day.post_date.isoformat(), slug, basis.version,
-                    self.service.briefs.policy_version, STATE_COLLECTING, day.submit_at.isoformat(),
+                    self.service.briefs.policy_version, attempt, trigger, STATE_COLLECTING, day.submit_at.isoformat(),
                     day.cutoff_at.isoformat(), day.generate_at.isoformat(), stamp, (now + LEASE).isoformat(),
                     _json(dict(params)), _json({"batches": dict(batches)}), _json(trace), stamp, stamp,
                 ),
             )
             self.db.conn.commit()
         return cursor.rowcount == 1
+
+    # --- the later attempts of a day (step DS-3.7) ----------------------------------------------
+
+    def next_attempt(self, owner: str, post_date: str, slug: str, brief_version: int) -> int:
+        """The next attempt of the day's topic at this version of its brief."""
+
+        with self.db.lock:
+            row = self.db.conn.execute(
+                "SELECT COALESCE(MAX(attempt), 0) FROM discovery_runs WHERE account_id = ? AND post_date = ? "
+                "AND topic_slug = ? AND brief_version = ?",
+                (owner, post_date, slug, brief_version),
+            ).fetchone()
+        return int(row[0]) + 1
+
+    def _claim_manual(
+        self,
+        owner: str,
+        slug: str,
+        basis: BriefVersion,
+        day: DayMoments,
+        now: datetime,
+        *,
+        trigger: str,
+        params: dict[str, Any],
+        batches: dict[str, str],
+        notes: Sequence[str],
+    ) -> DayRun | None:
+        """A later attempt of the day, claimed by its owner in `live` and paid by them: the month checked, the row written once.
+
+        `None` when another click claimed the same attempt a moment before.
+        `BudgetExhausted` when the owner's month is spent: no row.
+        """
+
+        ranking = load_params(self.db)
+        params = {
+            **params,
+            "selection": self.scoring.selection_for(owner, basis, ranking).as_dict(),
+            "ranking": ranking.snapshot(),
+        }
+        attempt = self.next_attempt(owner, day.post_date.isoformat(), slug, basis.version)
+        run_id = str(uuid.uuid4())
+        with discovery_billing(self.service, owner, payer=owner, budget=True):
+            inserted = self._insert(
+                run_id, owner, owner, modes.MODE_LIVE, slug, basis, day, params, batches, notes, now,
+                attempt=attempt, trigger=trigger,
+            )
+        if not inserted:
+            return None
+        self._held[run_id] = (now + LEASE).isoformat()
+        logger.info("discovery run %s: claimed, attempt %s by %s, payer owner", run_id, attempt, trigger)
+        return self.run(run_id)
+
+    def search_again(self, run: DayRun, basis: BriefVersion, *, now: datetime | None = None) -> DayRun | None:
+        """«Искать заново» (M5): the day's run once more, as a later attempt the job works -- `None` if one was just claimed.
+
+        Its moments are the schedule's, counted from now rather than from `G`:
+        the plan's search at once, the cutoff `submit_min - cutoff_min` on, its
+        own `G` `cutoff_min` after; no `site:` (`CODE_SITE_DONE`).
+        """
+
+        moment = now or self.clock()
+        schedule = load_schedule(self.db)
+        cutoff = moment + schedule.submit_lead - schedule.cutoff_lead
+        day = DayMoments(date.fromisoformat(run.post_date), moment, moment, moment, cutoff, moment + schedule.submit_lead)
+        params, batches, notes = self._plan_of_day(basis, day)
+        batches[BATCH_SITE] = BATCH_NONE
+        claimed = self._claim_manual(
+            run.account_id, run.topic_slug, basis, day, moment,
+            trigger=TRIGGER_SEARCH_AGAIN, params=params, batches=batches, notes=[*notes, CODE_SITE_DONE],
+        )
+        if claimed is not None:
+            self.wake()
+        return claimed
+
+    def top_up(
+        self, owner: str, slug: str, basis: BriefVersion, post_date: date, *, seconds: float = TOP_UP_SECONDS
+    ) -> DayRun | None:
+        """The top-up of «Собрать черновик дня» without a pool (R-D13): a run of five synchronous queries, cut at once.
+
+        On the request's thread, outside both service locks (`discovery_billing`
+        refuses under either). The queries are the first five of the plan of the
+        brief's version in force -- the plan's model answer is kept for the
+        version --, each through the client's gates, the owner's day (30
+        synchronous of the 150) and the run's payer; their results through the
+        owner's exclusions and level M; then the vectors and the grades of the
+        ranking, piece by piece, until `seconds` are spent; then the cutoff.
+        A run that found nothing, or whose topic may no longer go out, fails
+        with the reason; `None` when another click claimed the attempt.
+        """
+
+        now = self.clock()
+        store = self.service.discovery_store
+        if store is None:
+            raise StoreMissing("there is no search file to keep a top-up's pool in")
+        cutoff = now + TOP_UP_CUTOFF
+        day = DayMoments(post_date, now, now, now, cutoff, cutoff)
+        params, _batches, _notes = self._plan_of_day(basis, day)
+        params["feeds"] = False
+        params["top_up"] = TOP_UP_QUERIES
+        run = self._claim_manual(
+            owner, slug, basis, day, now, trigger=TRIGGER_TOP_UP, params=params,
+            batches={BATCH_SEARCH: BATCH_NONE, BATCH_SITE: BATCH_NONE}, notes=[CODE_TOP_UP],
+        )
+        if run is None:
+            return None
+        codes: list[str] = []
+        added = sent = 0
+        if self._stale():
+            codes.append(CODE_REGISTERS_STALE)
+        else:
+            try:
+                limits.check_run_caps(self.service, run_id=run.run_id, now=now)
+                with discovery_billing(self.service, owner, payer=run.payer, budget=False):
+                    with usage_scope(actor=ACTOR, trigger=TRIGGER_TOP_UP), usage_owner("discovery_run", run.run_id):
+                        plan = self.planner.plan(
+                            owner, slug, actor=ACTOR, purpose=PURPOSE_RUN, payer=run.payer, budget=False,
+                            run_id=run.run_id, brief_version=run.brief_version, site_domains=self._site_domains(run),
+                        )
+                        run = self._write(run, self.clock(), counters={**run.counters, "plan_top_up": plan.summary()})
+                        gate = MaterialGate(load_index(self.db))
+                        for query in plan.search_queries()[:TOP_UP_QUERIES]:
+                            limits.check_run_caps(self.service, run_id=run.run_id, now=self.clock())
+                            try:
+                                results = self.search_client.search_sync(
+                                    replace(query, groups_on_page=min(query.groups_on_page, TOP_UP_GROUPS)), plan.search_scope()
+                                )
+                            except SearchRefused as exc:
+                                codes.append(exc.code)
+                                if exc.code in _TOP_UP_STOP:
+                                    break
+                                continue
+                            except SearchFailed as exc:
+                                codes.append(exc.code)
+                                continue
+                            sent += 1
+                            moment = self.clock()
+                            entries = [
+                                replace(entry, text_status=TEXT_NOT_FETCHED)
+                                for entry in (self._from_search(document, 0, moment) for document in results.documents)
+                                if entry is not None
+                            ]
+                            admitted = self._admitted(run, entries)
+                            added += self._add(run, self._screen(run, [(entry, None) for entry in admitted], gate, moment), moment)
+            except PlanRefused as exc:
+                codes.append(exc.code)
+            except limits.RunCapReached as exc:
+                codes.append(exc.code)
+            except limits.SearchLimitReached:
+                codes.append(CODE_SEARCH_LIMIT)
+            except BillingRefused:
+                codes.append(CODE_BILLING_REFUSED)
+            except modes.DiscoveryOff:
+                codes.append(CODE_DISCOVERY_OFF)
+            except Exception:
+                self._fail(run, f"{CODE_TOP_UP}_defect", self.clock())
+                raise
+        moment = self.clock()
+        run = self._count(run, moment, top_up_sent=sent, added=added)
+        for code in dict.fromkeys(codes):
+            run = self._write(run, moment, code=code)
+        stopped = next((code for code in codes if code in TOPIC_CODES), None)
+        if stopped is not None or not added:
+            self._fail(run, stopped or (codes[0] if codes else CODE_NO_RESULTS), moment)
+            return self.run(run.run_id)
+        report: Counter[str] = Counter()
+        deadline = self.monotonic() + seconds
+        # The ranking's pieces, as a slice of the job would make them -- but
+        # all of them now: the vectors of what came in, then the grades.
+        while self.monotonic() < deadline and self.scoring.vectors(self.run(run.run_id) or run, store, deadline, report):
+            pass
+        while self.monotonic() < deadline and self.scoring.grades(self.run(run.run_id) or run, store, deadline, report):
+            pass
+        self._cut(self.run(run.run_id) or run, self.clock())
+        return self.run(run.run_id)
 
     def _batches(self, run: DayRun, now: datetime, deadline: float, report: Counter[str]) -> None:
         """The run's batches whose moment has come: the plan's first, then `site:`."""
@@ -1897,8 +2120,14 @@ class DayRuns:
             now = self.clock()
             owners = self._v2_owners()
             # A run in `submitting` here is no batch of this thread's: its
-            # sender stopped, and taking its lease settles it (`_take`).
-            runs = [run for run in self._active(owners=owners, before_cutoff=now) if run.run_id not in self._sending]
+            # sender stopped, and taking its lease settles it (`_take`). A
+            # top-up is its request's own (step DS-3.7): the job only cuts one
+            # left behind.
+            runs = [
+                run
+                for run in self._active(owners=owners, before_cutoff=now)
+                if run.run_id not in self._sending and run.trigger != TRIGGER_TOP_UP
+            ]
             active = bool(self._active(owners=owners))
             if not runs:
                 return {}

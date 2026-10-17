@@ -334,7 +334,8 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # to; what costs money or asks the administrator is a named person's below.
     # 49: the read of a topic's catalogue (step DS-2.8), beside the brief it is built from.
     # 50: the read of the shadow's comparison of a day (step DS-3.8b), beside the desk it stands on.
-    assert counts[frozenset({"moderator_auth"})] == 50
+    # 51: the read of the day of `live` (step DS-3.7), beside the queue of the desk it stands in.
+    assert counts[frozenset({"moderator_auth"})] == 51
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
@@ -446,7 +447,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # service fetches, a rebuild spends money: a named person, never the token.
     # 39: the mark of a source and the rating of the shadow's comparison (step
     # DS-3.8b) -- a person's judgement, the acceptance metric of G-S3: never the token.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 39
+    # 41: «Искать заново» and «Собрать всё равно» of a day of `live` (step DS-3.7):
+    # both spend the owner's money and a unit of their day -- a named person.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 41
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

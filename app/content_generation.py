@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -1748,7 +1748,9 @@ class ContentGenerator:
         return lines
 
     @staticmethod
-    def source_digest_from_links(links: list[SourceLink]) -> list[str]:
+    def source_digest_from_links(
+        links: list[SourceLink], *, leads: Mapping[str, str] | None = None, limit: int = SOURCE_EXCERPT_CHARS
+    ) -> list[str]:
         """Source lines for a review of material that is already stored.
 
         A stored draft keeps its sources as title and URL; the summaries that fed
@@ -1756,6 +1758,10 @@ class ContentGenerator:
         therefore see the headlines alone on a re-review -- less than during
         generation, which is exactly why a claim they cannot confirm against a
         headline comes back as a grounding issue rather than a silent pass.
+
+        `leads` -- a draft of a pool of Discovery v2 has its sources' leads
+        again while their texts are kept (step DS-3.7), by the address of each:
+        quoted up to `limit` characters, the way the author's lines quote them.
         """
         lines: list[str] = []
         for link in links:
@@ -1764,7 +1770,11 @@ class ContentGenerator:
                 continue
             language = str(link.get("language") or "").strip()
             prefix = f"[{language}] " if language else ""
-            lines.append(f"{prefix}{title}.")
+            lead = " ".join(str((leads or {}).get(str(link.get("url") or "")) or "").split())
+            if len(lead) > limit:
+                lead = f"{lead[: limit - 3]}..."
+            extra = f" Кратко: {lead}" if lead else ""
+            lines.append(f"{prefix}{title}.{extra}")
         return lines
 
     def generate_weekly_digest(self, post_bodies: list[str], week_key: str) -> str:
