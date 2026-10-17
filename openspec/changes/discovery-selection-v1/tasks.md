@@ -52,8 +52,19 @@
       - перегенерация v1 владельца B не видит URL пула владельца A;
       - тень не создаёт черновиков и не трогает поверхности (I-D5).
 
-      Роль 11; S; после DS-3.3. Сделано: `tests/discovery/test_tick_seam.py` — три
-      `xfail(strict=True)`, снимает их шаг DS-3.6b.
+      Роль 11; S; после DS-3.3. Сделано: `tests/discovery/test_tick_seam.py` — десять ожиданий
+      `xfail(strict=True, raises=AssertionError)`, каждое падает сейчас на утверждении: черновик `live`
+      из пула `ready` и `partial` (`ingest_and_prepare` с `persist_raw_items=False`, мимо
+      `normalize_items`, `select_items_with_ratio`, `select_items_for_topic`, `expand_topic_pool`, без
+      лент и GNews v1, `news_*` не меняются); `daily_waiting_discovery`, пока прогон идёт и `now < G +
+      20 мин`, — генерация прохода свободна; запасной путь `v1` у ниши ИИ с причиной в ключе
+      `metadata`, который начинается с `discovery`, и `thin_day` (`discovery_profile.fallback`) — без
+      черновика, причина на столе; `DISCOVERY_LIVE_ENABLED=true` — из пула; перегенерация v1 владельца B
+      не видит URL пула A; лид автору — из полного текста, пока он хранится, затем лид пула; в журнале
+      промптов — не больше 300 знаков подряд одного источника. Стражи, верные и до шва: тень — день по
+      v1, прогон тени не пишет черновиков и не трогает поверхности (I-D5); `DISCOVERY_LIVE_ENABLED=false`
+      — как тень; v1 без v2 прежний; `no_topics` и одна генерация прохода — до шва. Снимает ожидания
+      шаг DS-3.6b.
 - [ ] DS-3.6b. Шов тика, только `live`:
       - проверки `no_topics` и `allow_generation` — до шва;
       - пул `ready` или `partial` → `ingest_and_prepare` с `persist_raw_items=False` и уже отобранными
