@@ -1,9 +1,10 @@
-"""Command line of the discovery lab: record, replay, metrics, costs.
+"""Command line of the discovery lab: record, record-v2, replay, metrics, costs.
 
 Run from the repository root (see the package docstring for why):
 
     python -m scripts.discovery_lab.run record --dry-run     # trial run of the skeleton, offline
-    python -m scripts.discovery_lab.run replay --dry-run
+    python -m scripts.discovery_lab.run record-v2 --dry-run  # a case of v2 through app/discovery/*, offline
+    python -m scripts.discovery_lab.run replay --dry-run --pipeline v1 --pipeline v2
     python -m scripts.discovery_lab.run metrics --dry-run
     python -m scripts.discovery_lab.run costs summary --by role
 
@@ -104,6 +105,29 @@ def _v1_options(args: argparse.Namespace) -> dict[str, Any]:
     return options
 
 
+def _v2_options(args: argparse.Namespace) -> dict[str, Any]:
+    params: dict[str, object] = {}
+    for item in args.v2_rank or []:
+        name, sep, value = item.partition("=")
+        if not sep or not name.strip():
+            raise LabConfigError(f"--v2-rank {item!r}: expected NAME=VALUE (a parameter of app/discovery/ranking.py)")
+        params[name.strip()] = value.strip()
+    options: dict[str, Any] = {"depth": args.v2_depth}
+    if params:
+        options["rank_params"] = params
+    if args.v2_label:
+        options["label"] = args.v2_label
+    return options
+
+
+def _pipeline_options(name: str, args: argparse.Namespace) -> dict[str, Any]:
+    if name == "v1":
+        return _v1_options(args)
+    if name == "v2":
+        return _v2_options(args)
+    return {}
+
+
 # --- record -----------------------------------------------------------------
 
 
@@ -161,6 +185,96 @@ def cmd_record(args: argparse.Namespace) -> int:
     return 1 if recorder.errors else 0
 
 
+# --- record-v2 --------------------------------------------------------------
+
+# Production's window of the runs of a day (plan §7, risk R5): the lab shares
+# the cloud's quotas of the Search API and AI Studio and stays out of it.
+PRODUCTION_WINDOW_HOURS = (5, 10)
+
+
+def _moscow_now() -> datetime:
+    return datetime.now(ISSUE_TIMEZONE)
+
+
+def cmd_record_v2(args: argparse.Namespace) -> int:
+    """A case of v2 recorded: the product's run of the topic-day, every exchange of it kept for the replays.
+
+    `--dry-run` asks the fixture world (`v2_fixture.py`): no key, no network,
+    no money. `--live` asks the outside with the lab's keys of `.env.lab`,
+    never production's: outside production's window of runs, inside the lab's
+    budget -- the guard runs before every case with what a case may cost --,
+    and only once `--yes` confirms it; what the case cost by the product's
+    ledger goes on the lab's cost journal afterwards.
+    """
+
+    from scripts.discovery_lab.costs import CostJournal
+    from scripts.discovery_lab.exchanges import DRY_RUN_SESSION, MODE_DRY_RUN, MODE_LIVE
+    from scripts.discovery_lab.pipelines import Brief
+    from scripts.discovery_lab.pipelines.v2 import CASE_PLANNED_RUB, LIVE_VARIABLES, live_outside, record_case
+    from scripts.discovery_lab.storage import LabStore
+    from scripts.discovery_lab.v2_fixture import FixtureWorld
+
+    if args.dry_run == args.live:
+        raise LabConfigError("record-v2: --dry-run (the fixture world, offline) or --live (the lab's keys, paid) -- one of them")
+    env = _env(args)
+    root = _data_root(args, env)
+    day = args.day or (FIXTURE_DAY if args.dry_run else _today_in_moscow())
+    parse_day(day)
+    topics = load_topics(_topics_file(args))
+    chosen = select_topics(topics, args.topic or ([topics[0].topic_id] if args.dry_run else None))
+    store = LabStore(root)
+    journal = None
+    if args.live:
+        now = _moscow_now()
+        if PRODUCTION_WINDOW_HOURS[0] <= now.hour < PRODUCTION_WINDOW_HOURS[1]:
+            raise LabConfigError(
+                f"it is {now:%H:%M} in Moscow: {PRODUCTION_WINDOW_HOURS[0]:02d}:00-{PRODUCTION_WINDOW_HOURS[1]:02d}:00 is production's "
+                "window of runs, and the lab shares the cloud's quotas (plan §7, R5); record outside it"
+            )
+        env.require(LIVE_VARIABLES, "a live case of v2")
+        journal = CostJournal(root / DEFAULT_JOURNAL_NAME, budget_rub=_budget(args, env))
+        planned = CASE_PLANNED_RUB * len(chosen)
+        journal.guard(planned, what=f"v2: {len(chosen)} live case(s) of {day}")
+        if not args.yes:
+            print(
+                f"v2 live: {len(chosen)} case(s) of {day} ({', '.join(topic.topic_id for topic in chosen)}), "
+                f"up to {planned:.2f} RUB of the lab's budget; nothing was sent. Run again with --yes to record."
+            )
+            return 2
+    session = DRY_RUN_SESSION if args.dry_run else datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    failed = 0
+    for topic in chosen:
+        brief = Brief(topic=topic, day=day, formulation=args.formulation)
+        if journal is not None:
+            journal.guard(CASE_PLANNED_RUB, what=f"v2 {day}/{topic.topic_id}")
+            outside, mode, client = live_outside(env), MODE_LIVE, "live"
+        else:
+            outside, mode, client = FixtureWorld(topic, day).outside(), MODE_DRY_RUN, "fixture"
+        result, sink = record_case(store, brief, outside, mode=mode, session=session, secrets=env.secret_values(), client=client)
+        ledger = result.trace.get("ledger") or []
+        if journal is not None and ledger:
+            journal.append_many(
+                [
+                    {"provider": row["provider"], "model": row["model"], "unit": "request", "quantity": row["requests"], "rub": row["rub"]}
+                    for row in ledger
+                ],
+                role=args.role,
+                experiment=args.experiment,
+                note=f"v2 {day}/{topic.topic_id}",
+            )
+        state = result.trace.get("state") or result.error
+        print(
+            f"{day}/{topic.topic_id}: {sink.written} records written; run {state}, issue {result.trace.get('issue', 0)}, "
+            f"{result.cost.get('total', 0.0):.4f} RUB by the ledger"
+        )
+        for error in sink.errors:
+            print(f"  error: {error}")
+        failed += bool(sink.errors) or result.failed
+    if args.dry_run:
+        print("next: python -m scripts.discovery_lab.run replay --dry-run --pipeline v2")
+    return 1 if failed else 0
+
+
 # --- replay -----------------------------------------------------------------
 
 
@@ -176,7 +290,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
     if not days:
         raise LabConfigError(f"nothing recorded under {store.root}; record first")
     names = args.pipeline or ["v1"]
-    pipelines = [get_pipeline(name, **(_v1_options(args) if name == "v1" else {})) for name in names]
+    pipelines = [get_pipeline(name, **_pipeline_options(name, args)) for name in names]
     run_id = args.run_id or f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{'-'.join(names)}"
     summary = run_replay(
         store, pipelines, topics, days, run_id=run_id, formulation=args.formulation, strict_models=not args.lenient_models
@@ -321,6 +435,19 @@ def build_parser() -> argparse.ArgumentParser:
     _add_v1_options(record)
     record.set_defaults(handler=cmd_record)
 
+    record_v2 = commands.add_parser("record-v2", help="record a case of v2: the product's run of a topic-day, its exchanges kept")
+    record_v2.add_argument("--dry-run", action="store_true", help="the fixture world: no key, no network, no money")
+    record_v2.add_argument("--live", action="store_true", help="the outside, with the lab's keys of .env.lab (paid)")
+    record_v2.add_argument("--yes", action="store_true", help="confirm a live recording within the lab's budget")
+    record_v2.add_argument("--day", help="issue day YYYY-MM-DD (default: today in Moscow; dry run: the fixture day)")
+    record_v2.add_argument("--topics", help="topics.json (default: scripts/discovery_lab/topics.json)")
+    record_v2.add_argument("--topic", action="append", help="topic_id (repeatable; default: all, dry run: first)")
+    record_v2.add_argument("--formulation", choices=FORMULATIONS, default="normal", help="the description the brief is saved with")
+    record_v2.add_argument("--role", default="11", help="role number for the cost journal")
+    record_v2.add_argument("--experiment", default="v2", help="experiment id for the cost journal")
+    record_v2.add_argument("--budget-rub", type=float, help="stage budget (default: DISCOVERY_LAB_BUDGET_RUB)")
+    record_v2.set_defaults(handler=cmd_record_v2)
+
     replay = commands.add_parser("replay", help="run pipelines on recorded topic-days")
     replay.add_argument("--dry-run", action="store_true", help="replay the dry-run recordings of the fixture day")
     replay.add_argument("--pipeline", action="append", help="pipeline name (repeatable; default: v1)")
@@ -335,6 +462,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--lenient-models", action="store_true", help="a missing recorded answer reads as no answer instead of failing"
     )
     _add_v1_options(replay)
+    replay.add_argument("--v2-depth", type=int, default=20, help="ranks of the v2 pool written (default 20: the issue and under it)")
+    replay.add_argument(
+        "--v2-rank", action="append", metavar="NAME=VALUE", help="re-rank the recorded pool by a parameter of app/discovery/ranking.py"
+    )
+    replay.add_argument("--v2-label", help="the name a re-ranked v2 is recorded under (e.g. v2-l05)")
     replay.set_defaults(handler=cmd_replay)
 
     measure = commands.add_parser("metrics", help="metrics table (Markdown) of one or more runs")

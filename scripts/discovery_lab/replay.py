@@ -24,6 +24,7 @@ from xml.etree.ElementTree import ParseError
 
 from scripts.discovery_lab import LAB_VERSION, REPO_ROOT
 from scripts.discovery_lab.contract import (
+    EXCHANGE_DIR,
     MODEL_DIR,
     Topic,
     iso_utc,
@@ -51,10 +52,16 @@ def load_day_inputs(
     records: list[RecordInfo] = []
     failures: list[str] = []
     model_records = []
+    exchanges = []
     for path, record in store.iter_records(day, topic_id):
         channel = str(record.get("channel"))
         if channel == MODEL_DIR:
             model_records.append((path, record))
+            continue
+        if channel == EXCHANGE_DIR:
+            # What a run of v2 asked of the outside: no document of a channel,
+            # the transports of `pipelines/v2.py` answer from it (`exchanges.py`).
+            exchanges.append((path, record))
             continue
         cost = record.get("cost") or {}
         records.append(
@@ -90,6 +97,7 @@ def load_day_inputs(
         model_answers=model_answers or RecordedModelAnswers(model_records, strict=strict_models),
         as_of=min(starts) if starts else None,
         failures=failures,
+        exchanges=exchanges,
     )
 
 

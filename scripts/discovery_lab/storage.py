@@ -28,6 +28,7 @@ from typing import Any
 from scripts.discovery_lab import LAB_VERSION, ensure_repo_app
 from scripts.discovery_lab.contract import (
     DAY_PATTERN,
+    EXCHANGE_DIR,
     LAB_CHANNELS,
     MODEL_DIR,
     TOPIC_ID_PATTERN,
@@ -150,7 +151,7 @@ class LabStore:
     def channel_dir(self, day: str, topic_id: str, channel: str) -> Path:
         if not isinstance(topic_id, str) or not TOPIC_ID_PATTERN.match(topic_id):
             raise ContractError("record", [f"topic_id {topic_id!r} is not [a-z0-9_]{{2,40}}"])
-        if channel not in LAB_CHANNELS and channel != MODEL_DIR:
+        if channel not in LAB_CHANNELS and channel not in (MODEL_DIR, EXCHANGE_DIR):
             raise ContractError("record", [f"channel {channel!r} is not a lab channel"])
         return self.day_dir(day) / topic_id / channel
 

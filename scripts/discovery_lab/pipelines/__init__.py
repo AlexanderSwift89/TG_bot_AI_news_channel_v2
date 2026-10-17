@@ -75,6 +75,12 @@ class DayInputs:
     # Exchanges that failed or could not be parsed: a pipeline reports them, it
     # does not hide them.
     failures: list[str] = field(default_factory=list)
+    # The v2 adapter's: what a run of `app/discovery/*` asked of the outside
+    # (`<topic>/v2/`, `exchanges.py`), as `(path, record)`; and, while a case
+    # is being recorded, the transports that ask the outside and keep what
+    # it answers -- `None` on a replay, which answers from the records.
+    exchanges: list[tuple[str, Mapping[str, Any]]] = field(default_factory=list)
+    transports: Any = None
 
 
 @dataclass(frozen=True)
@@ -143,12 +149,16 @@ def get_pipeline(name: str, **options: Any) -> Pipeline:
         from scripts.discovery_lab.pipelines.v1 import V1Pipeline
 
         return V1Pipeline(**options)
+    if name == "v2":
+        from scripts.discovery_lab.pipelines.v2 import V2Pipeline
+
+        return V2Pipeline(**options)
     if name in PLANNED_CANDIDATES:
         raise PipelineNotAssembled(
             f"candidate {name!r} ({PLANNED_CANDIDATES[name]}) is not assembled yet (search optimization stage, decision Р-Д9); "
             "docs/discovery/10-lab.md, «Как добавить кандидата»"
         )
-    raise LabConfigError(f"unknown pipeline {name!r}; built: v1; planned: {', '.join(PLANNED_CANDIDATES)}")
+    raise LabConfigError(f"unknown pipeline {name!r}; built: v1, v2; planned: {', '.join(PLANNED_CANDIDATES)}")
 
 
 def cost_of(records: Iterable[RecordInfo], answers: Iterable[ModelAnswer]) -> dict[str, float]:
