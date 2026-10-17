@@ -32,7 +32,6 @@ from typing import Any
 
 import pytest
 
-from app.api.serializers import Serializers
 from app.config import Settings
 from app.discovery import desk as dk
 from app.discovery import modes, publishers
@@ -121,6 +120,27 @@ def test_the_draft_is_the_issue_in_its_slots_and_names_its_run_and_texts(setting
 
 
 def test_a_thin_day_writes_no_draft_and_waits_on_the_desk_never_red(settings: Settings) -> None:
+    """A moderator's fallback is the thin day: the day waits for their decision on the desk (step DS-3.7)."""
+
+    service = _service(settings, discovery_live_enabled=True)
+    _admin_day_done(service)
+    editor = _moderator(service, "editor.thin", live=True)
+    run_id = _pool(service, editor, _topic(service, editor), _entries(service))
+    _counters(service, run_id, {"ladder": {"outcome": "thin", "found": 2, "k": 10, "need": 3}})
+
+    result = service.run_scheduler_tick(now=_at(6, 30))
+
+    assert _drafts(service, editor) == []
+    assert result["owners"][editor] == {"action": dk.ACTION_NO_DRAFT, "reason": dk.REASON_THIN}
+    assert service.pipeline_error_for(editor) == f"{dk.DAY_DETAIL}: {DAY}, thin_day, 2 of 3 suitable"
+    # The next pass says the same and generates nothing: the moderator decides.
+    assert service.run_scheduler_tick(now=_at(6, 31))["owners"][editor]["action"] == dk.ACTION_NO_DRAFT
+    assert _drafts(service, editor) == []
+
+
+def test_a_thin_day_of_the_niche_of_ai_falls_back_to_v1_and_keeps_its_daily_post(settings: Settings) -> None:
+    """U-21: the administrator's fallback is v1, so a thin day of the search writes the day by v1."""
+
     service = _service(settings)
     admin = _admin(service)
     run_id = _pool(service, admin, _topic(service, admin), _entries(service))
@@ -128,29 +148,31 @@ def test_a_thin_day_writes_no_draft_and_waits_on_the_desk_never_red(settings: Se
 
     result = service.run_scheduler_tick(now=_at(6, 30))
 
-    assert _drafts(service, admin) == []
-    assert (result["action"], result["reason"]) == (dk.ACTION_NO_DRAFT, dk.REASON_THIN)
-    detail = service.pipeline_error_for(admin)
-    assert detail == f"{dk.DAY_DETAIL}: {DAY}, thin_day, 2 of 3 suitable"
-    stages = Serializers(service.settings, service).load_pipeline_status("run")["stages"]
-    assert stages[0] == {"name": "scheduler", "status": "pending", "result": detail}
-    # The next pass says the same and generates nothing: the moderator decides (step DS-3.7).
-    assert service.run_scheduler_tick(now=_at(6, 31))["action"] == dk.ACTION_NO_DRAFT
-    assert _drafts(service, admin) == []
+    [draft] = _drafts(service, admin)
+    assert result["action"] == "daily_draft_prepared"
+    assert draft["metadata"][dk.META_FALLBACK] == dk.REASON_THIN
+    assert service.pipeline_error_for(admin) is None
 
 
 def test_a_pool_without_one_source_of_its_issue_writes_no_draft(settings: Settings) -> None:
-    """A pool whose ranking marked no card of the issue -- and no thin day on its run: nothing to write a post from."""
+    """A pool whose ranking marked no card of the issue -- and no thin day on its run: nothing to write a post
+    from. A moderator's day waits; the administrator's falls back to v1 (U-21)."""
 
-    service = _service(settings)
+    service = _service(settings, discovery_live_enabled=True)
     admin = _admin(service)
-    entries = [replace(entry, features={**entry.features, "pool": "story"}) for entry in _entries(service)]
-    _pool(service, admin, _topic(service, admin), entries)
+    editor = _moderator(service, "editor.empty", live=True)
+    for owner in (admin, editor):
+        entries = [replace(entry, features={**entry.features, "pool": "story"}) for entry in _entries(service)]
+        _pool(service, owner, _topic(service, owner), entries)
 
-    result = service.run_scheduler_tick(now=_at(6, 30))
+    first = service.run_scheduler_tick(now=_at(6, 30))
+    second = service.run_scheduler_tick(now=_at(6, 31))
 
-    assert _drafts(service, admin) == []
-    assert (result["action"], result["reason"]) == (dk.ACTION_NO_DRAFT, dk.REASON_ISSUE_EMPTY)
+    [draft] = _drafts(service, admin)
+    assert draft["metadata"][dk.META_FALLBACK] == dk.REASON_ISSUE_EMPTY
+    assert first["owners"][admin]["action"] == "daily_draft_prepared"
+    assert _drafts(service, editor) == []
+    assert second["owners"][editor] == {"action": dk.ACTION_NO_DRAFT, "reason": dk.REASON_ISSUE_EMPTY}
 
 
 # --- the switches, the fallback and the grace -------------------------------------------------

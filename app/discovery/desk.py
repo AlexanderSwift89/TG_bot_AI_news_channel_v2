@@ -431,10 +431,14 @@ class DiscoveryDesk:
             if pooled is None:
                 return self._fallback(owner, REASON_RUN_LATE, run=newest)
         if pooled is not None:
-            if pooled.thin_day:
-                return DayDecision(KIND_NO_DRAFT, reason=REASON_THIN, pooled=pooled, run=pooled.run)
-            if not self.issue(pooled):
-                return DayDecision(KIND_NO_DRAFT, reason=REASON_ISSUE_EMPTY, pooled=pooled, run=pooled.run)
+            if pooled.thin_day or not self.issue(pooled):
+                reason = REASON_THIN if pooled.thin_day else REASON_ISSUE_EMPTY
+                if self.fallback_of(owner) == FALLBACK_V1:
+                    # The niche of AI keeps its daily post (coordinator's U-21): its fallback is
+                    # v1, and a thin day of the search is no reason to leave its channel without
+                    # one. An owner whose fallback is the thin day decides on the desk (DS-3.7).
+                    return DayDecision(KIND_V1, reason=reason, run=pooled.run)
+                return DayDecision(KIND_NO_DRAFT, reason=reason, pooled=pooled, run=pooled.run)
             return DayDecision(KIND_POOL, pooled=pooled, run=pooled.run)
         if newest is None:
             reason = REASON_NO_RUN
