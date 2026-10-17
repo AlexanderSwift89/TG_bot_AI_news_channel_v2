@@ -433,6 +433,117 @@ def test_a_shadow_run_also_stops_at_the_platforms_ceiling(service: AINewsService
     assert reached.value.code == limits.CAP_PLATFORM
 
 
+# --- the administrator's own `live` and the platform's ceiling (clarification U-15) ----------------
+
+
+def _platform_day(service: AINewsService, *, own_live: bool) -> int:
+    """What the ceiling counts today, in micro-roubles at the test's rate of 90."""
+
+    spent = limits.platform_spend(
+        service.db, service.admin_account_id, limits.local_day(service.settings.timezone), own_live=own_live
+    )
+    return int(spent.get("RUB", 0))
+
+
+def _owner_in(service: AINewsService, owner: str, mode: str) -> None:
+    modes.store_switch(service, True, by="test")
+    modes.store_mode(service, owner, mode, by="test")
+
+
+def test_the_administrators_own_live_is_neither_stopped_nor_counted_by_the_platforms_ceiling(settings) -> None:
+    """U-15: the administrator's own `live` is billed to the platform's account,
+    but the administrator has no limit (R-D26) -- the ceiling of the day bounds
+    what the platform pays for somebody. Past the ceiling the administrator's
+    own steps still start, and what they cost leaves the ceiling to the shadow."""
+
+    service = discovery_service(settings)
+    admin = service.admin_account_id
+    moderator = add_moderator(service)
+    _owner_in(service, admin, modes.MODE_LIVE)
+    _owner_in(service, moderator, modes.MODE_SHADOW)
+    limits.store_platform_cap(service.db, "1", by="test")
+
+    # The administrator's own live, each far past 1 ₽: a run in `live`, the
+    # catalogue of a topic and the brief, both named `<owner>:<topic>`.
+    _run(service, "run-admin-live", admin, admin, mode="live")
+    _ledger(service, account=admin, owner_kind="discovery_run", owner_id="run-admin-live", units=200)
+    _ledger(service, account=admin, owner_kind="discovery_catalog", owner_id=f"{admin}:ai_news", units=200)
+    _ledger(service, account=admin, owner_kind="topic_brief", owner_id=f"{admin}:ai_news", units=200)
+    assert _platform_day(service, own_live=True) == 0
+    # None of it is the platform's: a moderator's shadow step still starts.
+    with paid.discovery_billing(service, moderator, payer=admin) as payer:
+        assert payer == admin
+
+    # The shadow of the moderator spends the platform's day past its ceiling.
+    _run(service, "run-shadow", moderator, admin)
+    _ledger(service, account=admin, owner_kind="discovery_run", owner_id="run-shadow", units=200)
+    assert _platform_day(service, own_live=True) == _cost(service, "discovery_run", "run-shadow")
+    with pytest.raises(PlatformLimitReached):
+        with paid.discovery_billing(service, moderator, payer=admin):
+            pass
+    with pytest.raises(RunCapReached) as reached:
+        limits.check_run_caps(service, run_id="run-shadow")
+    assert reached.value.code == limits.CAP_PLATFORM
+    # The administrator's own live goes on: the steps of the material, the run's steps.
+    for owner in (admin, None):
+        with paid.discovery_billing(service, owner, payer=admin) as payer:
+            assert payer == admin
+    with paid.discovery_billing(service, admin) as payer:
+        assert payer == admin
+    assert limits.check_run_caps(service, run_id="run-admin-live") == _cost(service, "discovery_run", "run-admin-live")
+    # Without the dollar rate the platform pays for nobody (U-2), and the administrator's own live still starts.
+    service.db.write_runtime_setting(BUDGET_FX_SETTING_KEY, "", "test")
+    with pytest.raises(PlatformLimitReached, match="no USD -> RUB rate"):
+        with paid.discovery_billing(service, moderator, payer=admin):
+            pass
+    with paid.discovery_billing(service, admin, payer=admin):
+        pass
+
+
+def test_the_shadow_and_the_platforms_briefs_stay_counted_and_stopped_by_its_ceiling(settings) -> None:
+    """U-15, the other side: the ceiling still counts and stops what the platform
+    pays for somebody -- the shadow, the administrator's own among it, and a
+    brief of an existing topic (R-D23) -- whatever the administrator's mode is."""
+
+    service = discovery_service(settings)
+    admin = service.admin_account_id
+    moderator = add_moderator(service)
+    _owner_in(service, admin, modes.MODE_SHADOW)
+    _owner_in(service, moderator, modes.MODE_SHADOW)
+    limits.store_platform_cap(service.db, "1", by="test")
+
+    # The administrator's own shadow is the platform's: its run, its catalogue --
+    # 20 deferred requests, 0.51-0.61 ₽ in either window of the day.
+    _run(service, "run-admin-shadow", admin, admin)
+    _ledger(service, account=admin, owner_kind="discovery_run", owner_id="run-admin-shadow", units=10)
+    _ledger(service, account=admin, owner_kind="discovery_catalog", owner_id=f"{admin}:ai_news", units=10)
+    shadow_run = _cost(service, "discovery_run", "run-admin-shadow")
+    own_shadow = shadow_run + _cost(service, "discovery_catalog", f"{admin}:ai_news")
+    assert _platform_day(service, own_live=False) == own_shadow < 1_000_000
+    # A moderator's brief of an existing topic the platform pays for (R-D23): past 1 ₽ together.
+    _ledger(service, account=admin, owner_kind="topic_brief", owner_id=f"{moderator}:housing", units=40)
+    brief = _cost(service, "topic_brief", f"{moderator}:housing")
+    assert _platform_day(service, own_live=False) == own_shadow + brief > 1_000_000
+    with pytest.raises(PlatformLimitReached, match="of 1.000000 RUB"):
+        with paid.discovery_billing(service, admin, payer=admin):
+            pass
+    with pytest.raises(RunCapReached) as reached:
+        limits.check_run_caps(service, run_id="run-admin-shadow")
+    assert reached.value.code == limits.CAP_PLATFORM
+
+    # The administrator goes `live`: the shadow already spent -- a run carries the
+    # mode it was claimed in -- and the moderator's brief stay the platform's, and
+    # stop the moderator's shadow; the catalogue outside a run follows the mode now.
+    _owner_in(service, admin, modes.MODE_LIVE)
+    assert _platform_day(service, own_live=True) == shadow_run + brief > 1_000_000
+    with pytest.raises(PlatformLimitReached, match="^platform limit reached: the platform's day of search is spent$"):
+        with paid.discovery_billing(service, moderator, payer=admin):
+            pass
+    # A step the moderator pays for themselves is never the platform's to stop.
+    with paid.discovery_billing(service, moderator) as payer:
+        assert payer == moderator
+
+
 def test_every_owner_kind_v2_bills_under_is_counted_by_the_platforms_ceiling() -> None:
     """A paid step of `app/discovery` names its material with `usage_owner`;
     the platform's ceiling sums the spend of those kinds, so a step billed

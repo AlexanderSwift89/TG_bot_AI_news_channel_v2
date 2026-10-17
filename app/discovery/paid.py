@@ -14,7 +14,10 @@ second), so the guard belongs to this way in alone.
   the day (`app/discovery/limits.py`), then opens the context: one object
   naming the service and the payer, closed when the block ends. A refusal of
   a bill that is not the asker's own -- the platform's month or its day --
-  names no sum: the sums go to the log.
+  names no sum: the sums go to the log. The administrator's own `live` is
+  billed to the platform's account and is not asked the ceiling: it is not
+  the platform paying for somebody, and the administrator has no limit
+  (clarification U-15).
 - `require_billing` is the first statement of every function of
   `PAID_MODULES` that reaches a transport, naming the pair it is about to
   bill. It refuses before the request when the calling thread holds either
@@ -70,7 +73,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.budget import BudgetExhausted
 from app.db import lock_state
-from app.discovery.limits import ensure_platform_cap
+from app.discovery.limits import administrators_own_live, ensure_platform_cap
 from app.time_utils import utc_now_naive
 from app.usage_pricing import cost_for, select_rates
 from app.usage_tracking import STATUS_OK, UsageRecord, current_account
@@ -190,9 +193,10 @@ def discovery_billing(
     payer the owner pays. `budget=False` is for the steps of a run whose
     month was checked when it was claimed (I-D3), and for the poll of what
     was paid for already. With the budget checked and the platform paying,
-    the platform's ceiling of the day is checked too (`app/discovery/limits.py`).
-    The context closes with the block, for every copy of it a pool task
-    carries.
+    the platform's ceiling of the day is checked too (`app/discovery/limits.py`)
+    -- unless the step is the administrator's own in the administrator's
+    `live` (U-15). The context closes with the block, for every copy of it a
+    pool task carries.
     """
 
     _refuse_under_locks("discovery_billing", service)
@@ -206,10 +210,11 @@ def discovery_billing(
             # Somebody else's month: its sums to the log, a fixed answer to the asker (I-3).
             logger.warning("discovery: a step billed to another account did not start: %s", exc)
             raise BudgetExhausted(PAYER_BUDGET_DETAIL) from None
-        if budget and account is not None and account == service.admin_account_id:
+        if budget and account is not None and account == service.admin_account_id and not administrators_own_live(service, owner):
             # The platform pays (plan §2.6) -- the shadow, a brief of an
             # existing topic: its ceiling of the day before the first request,
-            # as the month's just above (R-D26, U-2).
+            # as the month's just above (R-D26, U-2). The administrator's own
+            # `live` is billed to the same account and has no limit (U-15).
             ensure_platform_cap(service, asker=owner)
         context = _Context(service, account)
         token = _open.set(context)

@@ -42,6 +42,16 @@ administrator's dollar rate (`budget_fx_usd_rub`) the spend of DeepSeek
 cannot be measured in roubles, so a step the platform pays for does not
 start at all (U-2). `app.preflight` reads no database and cannot see the
 rate; the refusal says it, in the log and in its code.
+
+**The administrator's own `live`** (clarification U-15) is billed to the same
+account and is not the platform's spend: the ceiling bounds what the platform
+pays for somebody -- the shadow, the administrator's own among it, and the
+briefs of existing topics -- while the administrator has no limit (R-D26).
+So a step of the administrator's own material in the administrator's `live`
+is neither stopped by the ceiling (`administrators_own_live`) nor counted in
+it (`platform_spend`), and a run in `live` -- the platform's account pays one
+only when it is the administrator's own -- is not asked it at all
+(`check_run_caps`).
 """
 
 from __future__ import annotations
@@ -59,7 +69,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.budget import BUDGET_FX_SETTING_KEY, BudgetExhausted, parse_fx, rub_micros_from_text, to_rub
 from app.db import Database
-from app.discovery.modes import MODE_LIVE
+from app.discovery.modes import MODE_LIVE, mode_for
 from app.time_utils import local_date_from_utc, utc_now_naive
 from app.usage_pricing import format_micros
 
@@ -436,15 +446,34 @@ def _spend(db: Database, sql: str, params: tuple[Any, ...]) -> dict[str, int]:
     return {str(row["currency"]): int(row["cost"] or 0) for row in rows if row["currency"]}
 
 
-def platform_spend(db: Database, platform: str, day: str) -> dict[str, int]:
-    """What the platform's account spent on v2 in a local day, by currency, in micros."""
+def platform_spend(db: Database, platform: str, day: str, *, own_live: bool = False) -> dict[str, int]:
+    """What the platform's account spent on v2 for somebody in a local day, by currency, in micros.
+
+    Not the administrator's own `live` (clarification U-15), billed to the
+    same account: the rows of a run in `live` -- a run carries the mode it
+    was claimed in, and the platform's account pays a run in `live` only when
+    it is the administrator's own --, and, while the administrator is in
+    `live` (`own_live`), the rows of the administrator's own material outside
+    a run: the brief, the votes, the plan, the catalogue. Those carry no mode
+    of their own, so they are counted by the administrator's mode now -- a
+    day the mode changed in is counted by the mode it is in. Everything else
+    the account pays for in v2 is the platform's: the shadow of every owner,
+    the administrator's own among it, and the briefs of existing topics
+    (plan §2.6). The material of an owner outside a run is named
+    `<owner>:<topic>` in the ledger (`usage_owner`).
+    """
 
     marks = ", ".join("?" for _ in V2_OWNER_KINDS)
+    own = f"{platform}:"
     return _spend(
         db,
-        "SELECT currency, SUM(cost_micros) AS cost FROM generation_usage "
-        f"WHERE account_id = ? AND local_day = ? AND owner_kind IN ({marks}) GROUP BY currency",
-        (platform, day, *V2_OWNER_KINDS),
+        "SELECT u.currency AS currency, SUM(u.cost_micros) AS cost FROM generation_usage u "
+        f"WHERE u.account_id = ? AND u.local_day = ? AND u.owner_kind IN ({marks}) "
+        "AND NOT EXISTS (SELECT 1 FROM discovery_runs r "
+        "WHERE u.owner_kind = ? AND r.run_id = u.owner_id AND r.mode = ?) "
+        "AND NOT (? AND u.owner_kind <> ? AND substr(u.owner_id, 1, ?) = ?) "
+        "GROUP BY u.currency",
+        (platform, day, *V2_OWNER_KINDS, OWNER_KIND_RUN, MODE_LIVE, int(own_live), OWNER_KIND_RUN, len(own), own),
     )
 
 
@@ -476,7 +505,10 @@ def _platform_refusal(service: AINewsService, now: datetime | None) -> tuple[str
     platform = service.admin_account_id
     if platform is None:
         return None
-    spent, unconverted = to_rub(platform_spend(db, platform, local_day(service.settings.timezone, now)), fx)
+    own_live = mode_for(service, platform) == MODE_LIVE
+    spent, unconverted = to_rub(
+        platform_spend(db, platform, local_day(service.settings.timezone, now), own_live=own_live), fx
+    )
     cap = platform_cap_micros(db)
     if unconverted or spent >= cap:
         return CAP_PLATFORM, (
@@ -491,6 +523,22 @@ def _platform_refusal(service: AINewsService, now: datetime | None) -> tuple[str
 # finding I-3) -- so they go to the log, and the answer says only that the
 # ceiling is reached; the administrator, the platform itself, is told the sums.
 PLATFORM_LIMIT_DETAIL = "platform limit reached: the platform's day of search is spent"
+
+
+def administrators_own_live(service: AINewsService, owner: str | None) -> bool:
+    """Whether a step is of the administrator's own material while the administrator is in `live` (U-15).
+
+    Such a step is billed to the platform's account -- the administrator's --
+    and is not the platform's spend for anybody: the administrator has no
+    limit (R-D26), so the ceiling of the day neither stops it nor counts it.
+    `owner` is whose material the step is for; `None` is the administrator's,
+    as in `app/discovery/modes.py`. The mode is the effective one, read now.
+    """
+
+    admin = service.admin_account_id
+    if admin is None or (owner or admin) != admin:
+        return False
+    return mode_for(service, admin) == MODE_LIVE
 
 
 def ensure_platform_cap(service: AINewsService, *, now: datetime | None = None, asker: str | None = None) -> None:
@@ -523,9 +571,9 @@ def check_run_caps(
     (`discovery_runs`, ADR-D02 item 4): a run of the shadow stops at
     `run_cap_rub`; a run in `live` has no ceiling of its own -- its owner's
     month was checked at the claim (clarification U-14). The platform's
-    ceiling of the day is asked whenever the platform pays; until step 4.4b
-    no `live` run exists (`live_not_available`), and the platform pays for
-    the shadow alone (clarification U-15).
+    ceiling of the day is asked of a run of the shadow the platform pays
+    for: a run in `live` is its owner's, and the one the platform's account
+    pays for is the administrator's own, which has no limit (U-15).
 
     `RunCapReached` with a code for the run's trace; the rest of the run's
     paid steps do not start and the pool is made of what there is. The cost,
@@ -555,7 +603,7 @@ def check_run_caps(
             raise RunCapReached(
                 CAP_RUN, f"run cap reached: {format_micros(spent)} of {format_micros(ceiling)} RUB{unmeasured}"
             )
-    if row["payer_account_id"] == service.admin_account_id:
+    if row["mode"] != MODE_LIVE and row["payer_account_id"] == service.admin_account_id:
         refusal = _platform_refusal(service, now)
         if refusal is not None:
             raise RunCapReached(*refusal)
