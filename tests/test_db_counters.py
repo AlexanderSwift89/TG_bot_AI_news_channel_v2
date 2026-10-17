@@ -112,7 +112,10 @@ def test_a_migration_moves_nothing_that_is_counted(tmp_path: Path) -> None:
     # sequences of its journals read zero on both sides.
     assert (before["preserved"]["topic_briefs"], after["preserved"]["topic_briefs"]) == (None, 0)
     assert (before["preserved"]["discovery_queries_sequence"], after["preserved"]["discovery_queries_sequence"]) == (0, 0)
-    assert (before["changing"]["discovery_runs"], after["changing"]["discovery_runs"]) == (None, 0)
+    # Schema S2's catalogue and journals are preserved from the release of S3a on
+    # (step DS-3.8a), their sequences too.
+    assert (before["preserved"]["discovery_runs"], after["preserved"]["discovery_runs"]) == (None, 0)
+    assert (before["preserved"]["discovery_runs_sequence"], after["preserved"]["discovery_runs_sequence"]) == (0, 0)
 
 
 def test_a_lost_channel_showcase_is_a_loss(tmp_path: Path) -> None:
@@ -248,6 +251,11 @@ def test_the_counters_only_a_loss_lowers_are_named() -> None:
         "policy_sync_runs_sequence",
         "policy_decisions_sequence",
         "discovery_queries_sequence",
+        # Schema S2's catalogue and journals, preserved from S3a on (step
+        # DS-3.8a): an owner or the retention lowers the counts, nothing the ids.
+        "owner_sources_sequence",
+        "discovery_runs_sequence",
+        "discovery_operations_sequence",
     }
 
 
