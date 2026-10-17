@@ -498,6 +498,7 @@ apex, и отправка формы с `www` упала бы на preflight. Д
 | `YC_HOST` | public IP или SSH hostname VM |
 | `YC_USER` | `yc-user` или отдельный deploy user |
 | `YC_SSH_PRIVATE_KEY` | private SSH key GitHub Actions → VM |
+| `YC_SSH_KEY_PASSPHRASE` | необязательно; см. [02-github.ru.md](02-github.ru.md) §4 |
 | `YC_SSH_KNOWN_HOSTS` | проверенная host-key строка VM |
 | `REG_RU_HOST` | SFTP host |
 | `REG_RU_USER` | SFTP user |

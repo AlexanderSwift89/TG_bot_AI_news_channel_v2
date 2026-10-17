@@ -82,6 +82,7 @@ jobs:
         shell: bash
         env:
           YC_SSH_PRIVATE_KEY: ${{ secrets.YC_SSH_PRIVATE_KEY }}
+          YC_SSH_KEY_PASSPHRASE: ${{ secrets.YC_SSH_KEY_PASSPHRASE }}
           YC_SSH_KNOWN_HOSTS: ${{ secrets.YC_SSH_KNOWN_HOSTS }}
           REG_RU_SSH_KNOWN_HOSTS: ${{ secrets.REG_RU_SSH_KNOWN_HOSTS }}
         run: |
@@ -90,7 +91,11 @@ jobs:
           # newline. OpenSSH then said "error in libcrypto" and the server
           # answered "Permission denied (publickey)" to an attempt with no key
           # (2026-10-16). The script also strips CR, which failed known_hosts
-          # the same day ("Host key verification failed").
+          # the same day ("Host key verification failed"). After that repair
+          # the same secret parsed and OpenSSH said "incorrect passphrase":
+          # the key is encrypted, or the body is truncated. The script tells
+          # those apart and unlocks an encrypted key when YC_SSH_KEY_PASSPHRASE
+          # is set. An empty secret is fine: the key from chapter 1 has none.
           python scripts/normalize_ssh_material.py \
             --private-key "$HOME/.ssh/yc_deploy" \
             --known-hosts "$HOME/.ssh/known_hosts"
