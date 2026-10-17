@@ -56,6 +56,11 @@ CHANNELS: tuple[str, ...] = (
 LAB_CHANNELS: tuple[str, ...] = CHANNELS + ("fixture",)
 # Recorded model answers live next to the channels, under this directory name.
 MODEL_DIR = "model"
+# The other exchanges of the v2 adapter (step DS-3.10 of stage 2,
+# `exchanges.py`): the Search API, the vectors and the fetches a run of
+# `app/discovery/*` makes, each kept by the hash of its request. Not a channel
+# either: nothing in it is a document until the product's own code reads it.
+EXCHANGE_DIR = "v2"
 RELEVANCE: tuple[int, ...] = (0, 1, 2)
 SOURCE_QUALITY: tuple[int, ...] = (1, 2, 3)
 POLICY_FLAGS: tuple[str, ...] = ("none", "label", "forbidden")
@@ -195,6 +200,14 @@ class Topic:
     (`account_settings.source_feeds`, step DS-0b.1): a topic that has one is
     a client's day on "v1.5", and the v1 adapter records it so
     (`pipelines/v1.py`).
+
+    `v2_*` is what the v2 adapter (`pipelines/v2.py`) needs beyond the
+    formulations: the brief a person would save on the card -- fields of
+    `topic_brief_draft.v2`, checked by the product's `check_brief` when the
+    case saves it; the ones not given are derived from the v1 rubric and the
+    topic --, the catalogue of sources the run reads (`{"url", "feed_url"}`,
+    as the catalogue's machine leaves an active source), and the approval
+    conditions of a restricted topic.
     """
 
     topic_id: str
@@ -208,10 +221,37 @@ class Topic:
     v1_keywords: tuple[str, ...] = ()
     v1_rubric_given: bool = False
     v1_feeds: tuple[str, ...] = ()
+    v2_brief: Mapping[str, Any] | None = None
+    v2_catalog: tuple[Mapping[str, str], ...] = ()
+    v2_conditions: tuple[str, ...] = ()
     extra: Mapping[str, Any] = field(default_factory=dict)
 
 
-_TOPIC_KEYS = frozenset({"topic_id", "category", "tier", "window_hours", "formulations", "ru_ratio", "v1"})
+_TOPIC_KEYS = frozenset({"topic_id", "category", "tier", "window_hours", "formulations", "ru_ratio", "v1", "v2"})
+_V2_KEYS = frozenset({"brief", "catalog", "conditions"})
+
+
+def _v2_problems(value: object, where: str) -> list[str]:
+    """The shape of a topic's `v2` extension; its fields are the product's to check when a case saves them."""
+
+    if not isinstance(value, dict):
+        return [f"{where}.v2: expected an object with brief, catalog, conditions"]
+    problems = [f"{where}.v2.{key}: unknown key" for key in sorted(set(value) - _V2_KEYS)]
+    if "brief" in value and not isinstance(value["brief"], dict):
+        problems.append(f"{where}.v2.brief: expected an object of topic_brief_draft.v2 fields")
+    catalog = value.get("catalog", [])
+    if not isinstance(catalog, list):
+        problems.append(f"{where}.v2.catalog: expected a list of sources")
+    else:
+        for index, source in enumerate(catalog):
+            if not isinstance(source, dict) or not isinstance(source.get("url"), str) or not source["url"].strip():
+                problems.append(f"{where}.v2.catalog[{index}]: expected an object with a url")
+            elif set(source) - {"url", "feed_url"} or not isinstance(source.get("feed_url") or "", str):
+                problems.append(f"{where}.v2.catalog[{index}]: url and feed_url (a string or null) only")
+    conditions = value.get("conditions", [])
+    if not isinstance(conditions, list) or not all(isinstance(item, str) for item in conditions):
+        problems.append(f"{where}.v2.conditions: expected a list of approval conditions")
+    return problems
 
 
 def _topic_problems(entry: object, index: int) -> list[str]:
@@ -257,6 +297,8 @@ def _topic_problems(entry: object, index: int) -> list[str]:
             feeds = rubric.get("feeds", [])
             if not isinstance(feeds, list) or not all(isinstance(url, str) for url in feeds):
                 problems.append(f"{where}.v1.feeds: expected a list of feed addresses")
+    if entry.get("v2") is not None:
+        problems.extend(_v2_problems(entry["v2"], where))
     return problems
 
 
@@ -277,6 +319,7 @@ def parse_topics(payload: object, source: str = "topics") -> list[Topic]:
     topics: list[Topic] = []
     for entry in payload:
         rubric = entry.get("v1") or {}
+        v2 = entry.get("v2") or {}
         formulations = {name: entry["formulations"][name].strip() for name in FORMULATIONS}
         label_ru = (rubric.get("label_ru") or formulations["short"]).strip()
         topics.append(
@@ -294,6 +337,11 @@ def parse_topics(payload: object, source: str = "topics") -> list[Topic]:
                 # As typed: the product's validator reads it when the day runs,
                 # as `pipelines.v1.rubric_plan` reads the keywords.
                 v1_feeds=tuple(rubric.get("feeds", [])),
+                # As typed as well: `check_brief` reads the brief when a case
+                # of v2 saves it (`pipelines/v2.py`), level S the catalogue.
+                v2_brief=dict(v2["brief"]) if isinstance(v2.get("brief"), dict) else None,
+                v2_catalog=tuple(dict(source) for source in v2.get("catalog", [])),
+                v2_conditions=tuple(v2.get("conditions", [])),
                 extra={key: value for key, value in entry.items() if key not in _TOPIC_KEYS},
             )
         )

@@ -35,8 +35,12 @@ text: the journal of decisions keeps those for the administrator, and a
 moderator is shown neither (step 1.7).
 
 Sized for what level T reads -- an input of up to 2 000 characters, the
-fields of a brief, a rubric's name and keywords. Level M reads a whole pool
-and may index the terms once per run.
+fields of a brief, a rubric's name and keywords: `signals` meets every term of
+every dictionary at every word, some 17 ms for a title and a lead. Level M
+reads a whole pool -- four hundred candidates at a cutoff -- and so reads
+through `Reader`, the same dictionaries indexed once by the first word of each
+term: the same signals for the same texts (step DS-3.4, compared in
+`tests/discovery/test_level_m.py`), a fraction of a millisecond a candidate.
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
-from app.discovery.policy.catalogue import CATALOGUE, Catalogue, check_term
+from app.discovery.policy.catalogue import CATALOGUE, MIN_STEM, Catalogue, check_term
 
 SIGNAL_STRONG = "strong"
 SIGNAL_WEAK = "weak"
@@ -193,3 +197,70 @@ def signals(*texts: str, catalogue: Catalogue = CATALOGUE) -> tuple[Signal, ...]
         elif subject:
             found.append(Signal(dictionary.code, SIGNAL_WEAK, tuple(subject)))
     return tuple(found)
+
+
+class Reader:
+    """The dictionaries of a catalogue indexed once by the first word of each term: `signals` for a whole pool.
+
+    Every term of every dictionary -- its subject, its strong phrases, its
+    intents -- is filed under its first word: a whole word under itself, a
+    stem under its first `MIN_STEM` characters, which every stem has. A word
+    of a text then meets only the terms that can begin at it, not all of them.
+    What comes out is `signals` itself: the same spans in the same order, the
+    same rules of strength.
+    """
+
+    def __init__(self, catalogue: Catalogue = CATALOGUE) -> None:
+        self.catalogue = catalogue
+        every: list[str] = []
+        for dictionary in catalogue.dictionaries:
+            every += [*dictionary.terms, *dictionary.strong, *dictionary.intents]
+        self._words: dict[str, list[_Pattern]] = {}
+        self._stems: dict[str, list[_Pattern]] = {}
+        for pattern in _patterns(tuple(dict.fromkeys(every))):
+            text, stem = pattern.words[0]
+            if stem:
+                self._stems.setdefault(text[:MIN_STEM], []).append(pattern)
+            else:
+                self._words.setdefault(text, []).append(pattern)
+
+    def _found(self, segments: tuple[Segment, ...]) -> dict[str, list[Span]]:
+        """Every span of every term in the texts, by term, in the order `_spans` gives them."""
+
+        found: dict[str, list[Span]] = {}
+        for index, segment in enumerate(segments):
+            for start, word in enumerate(segment):
+                for pattern in (*self._words.get(word, ()), *self._stems.get(word[:MIN_STEM], ())):
+                    width = len(pattern.words)
+                    if start + width <= len(segment) and all(
+                        _word_matches(segment[start + offset], pattern.words[offset]) for offset in range(width)
+                    ):
+                        found.setdefault(pattern.term, []).append((index, start, start + width))
+        return found
+
+    def signals(self, *texts: str) -> tuple[Signal, ...]:
+        """`signals(*texts, catalogue=self.catalogue)`, through the index."""
+
+        spans = self._found(_segments(texts))
+        found = []
+        for dictionary in self.catalogue.dictionaries:
+            subject = {term: spans[term] for term in dictionary.terms if term in spans}
+            strong = [term for term in dictionary.strong if term in spans]
+            if subject and dictionary.intents:
+                for intent in dictionary.intents:
+                    for span in spans.get(intent, ()):
+                        paired = [term for term, found_at in subject.items() if _near(span, found_at, self.catalogue.intent_window)]
+                        if paired:
+                            strong += [intent, *paired]
+            if strong:
+                found.append(Signal(dictionary.code, SIGNAL_STRONG, tuple(dict.fromkeys(strong))))
+            elif subject:
+                found.append(Signal(dictionary.code, SIGNAL_WEAK, tuple(subject)))
+        return tuple(found)
+
+
+@lru_cache(maxsize=4)
+def reader(catalogue: Catalogue = CATALOGUE) -> Reader:
+    """The index of a catalogue's dictionaries, built once per catalogue."""
+
+    return Reader(catalogue)

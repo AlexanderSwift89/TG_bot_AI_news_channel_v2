@@ -10,7 +10,8 @@ here does. The parameters live in the database and are read here too
 **The formula** (`05` §3.3) -- a gate times a weighted sum:
 
     score = 0                                                   if g = 0, not news, a forbidden flag,
-                                                                out of the window, or seen before
+                                                                out of the window, or seen before;
+                                                                no grade where level M asks for one
     score = 0.45 R + 0.15 C + 0.15 F + 0.10 A + 0.10 T + 0.05 N otherwise
 
 The weights are a projection of role 9's Q_v0 (0.40 nDCG_u + 0.25 ER + 0.20
@@ -35,7 +36,10 @@ reaches the issue -- the failure of v1 this stage exists to end.
   `exclude` than to them; a percentile because cosines are not calibrated
   between topics and models. No vector: R = g/2 (the formula without the
   cosine). No grade: the gate is the embedding's (`05` §3.8) -- the
-  percentile at least 0.5 -- and R the percentile;
+  percentile at least 0.5 -- and R the percentile; but only for a card
+  level M lets through unchecked (`Card.needs_grade`, step DS-3.4, `07`
+  §1.2): in a restricted topic nothing passes without the model's grade, and
+  in an allowed one a material the dictionaries recognised does not either;
 - C -- the sites of the card's story over the pool: log(1 + n) / log(1 + n_max);
 - F -- 2^(-age / h), h = W / 2, W the window of the owner's profile or of the
   brief (48 h by default); older than W -- out of the issue; no date, a date
@@ -60,13 +64,22 @@ its free slot to another one with slots of its own, above the fill score
 material of another topic. The lead goes first: the best grade-2 card with
 a known date and a source of tier 2 or better.
 
+**The thin day** (`99` C8, `05` §3.6, step DS-3.5): `found` -- the issue's
+size -- against k decides the day: `full`; `short` from `THIN_FLOOR` (three)
+up to k - 1, an issue of what there is with the banner's numbers; `thin` below
+three, a draft no one writes until the moderator decides. The rungs a run
+climbs before -- the shortfall round, the window of 72 hours -- are the run's
+(`app/discovery/runs.py`, `app/discovery/scoring.py`); their vocabulary is
+here.
+
 **Reading an answer** (`06` L3.4, L7): by id -- a foreign id is dropped, a
 repeated one keeps its first grade, a missing one is unevaluated; a grade
 outside {0, 1, 2} (a fraction, `true`) is unevaluated; fewer than 80 % of a
 packet's ids graded -- the packet is asked once more, in another order; a
 flag is one of the catalogue's codes or `label_needed`, and only adds to
-what the dictionaries set (D10); `why_ru` loses its addresses and stays
-under 100 characters.
+what the code set before -- level M's flags and the extraction's
+`date_conflict` alike: none of them is lost to an answer (D10); `why_ru`
+loses its addresses and stays under 100 characters.
 """
 
 from __future__ import annotations
@@ -459,6 +472,52 @@ def store_profile(db: Database, owner: str, changes: Mapping[str, object], *, by
 _PROFILE_NAMES = frozenset(item.name for item in fields(Profile))
 
 
+# --- the thin day (`99` C8, `05` §3.6, step DS-3.5) -------------------------------------------------
+
+# Fewer suitable stories than this at the cutoff, and the day's draft waits for
+# the moderator; from it up to k - 1 the issue is what there is, with the banner.
+THIN_FLOOR = 3
+# The last window a run widens to, for itself alone: 72 hours (`05` §3.6 item 2).
+WIDEST_WINDOW_HOURS = max(WINDOWS)
+
+# What the day is (`counters_json.ladder.outcome`): the issue full, short of k
+# from three on, or thin.
+OUTCOME_FULL = "full"
+OUTCOME_SHORT = "short"
+OUTCOME_THIN = "thin"
+# The first rung: the pool the day accumulated -- k suitable stories or fewer.
+POOL_ENOUGH = "enough"
+POOL_SHORT = "short"
+# The second rung, the shortfall round of `search_on_shortfall`: never this
+# mix's; judged and not needed; due, then sent, skipped (a ceiling, a limit,
+# the registers) or never sent; judged too late for U-1; never judged.
+ROUND_NOT_IN_MIX = "not_in_mix"
+ROUND_NOT_NEEDED = "not_needed"
+ROUND_DUE = "due"
+ROUND_SENT = "sent"
+ROUND_SKIPPED = "skipped"
+ROUND_NOT_SENT = "not_sent"
+ROUND_LATE = "late"
+ROUND_UNDECIDED = "undecided"
+# The fourth rung, the window of 72 hours: not needed, taken, tried for
+# nothing, already the profile's -- or not tried, the ranking having failed.
+WINDOW_NOT_NEEDED = "not_needed"
+WINDOW_EXTENDED = "extended"
+WINDOW_NO_GAIN = "no_gain"
+WINDOW_WIDEST = "widest"
+WINDOW_NOT_TRIED = "not_tried"
+
+
+def day_outcome(found: int, k: int) -> str:
+    """The day by its issue: `full` at k, `short` from `THIN_FLOOR` up, `thin` below it."""
+
+    if found >= k:
+        return OUTCOME_FULL
+    if found >= THIN_FLOOR:
+        return OUTCOME_SHORT
+    return OUTCOME_THIN
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
     """What a run selects by: k slots, the quota of Russian, the window and K -- fixed at the claim, numbers only."""
@@ -567,6 +626,11 @@ class Card:
     vector; `lexical` -- the percentile of the brief's words in its title and
     lead, the prefilter of a run without vectors (`05` §3.8). `flags` -- what
     the dictionaries set (level M, step 3.4): the model only adds to them.
+    `needs_grade` -- level M lets it into the issue only with the model's
+    grade: its topic is restricted, or a dictionary recognised it (`07` §1.2).
+    `in_window` -- within the run's window, the issue's; `reachable` -- within
+    the widest one the thin day's ladder may climb to (72 hours, step DS-3.5):
+    what the preliminary order -- the pages, the K to grade -- still counts.
     `suspected` -- the code's markers of an injection in its own text (D7).
     `seen` -- the owner published it, or the same event: out of the issue.
     `centroid` -- its story's unit vector for MMR, `None` without vectors.
@@ -587,9 +651,11 @@ class Card:
     has_text: bool = False
     novelty: float = 1.0
     in_window: bool = True
+    reachable: bool = True
     seen: bool = False
     date_known: bool = False
     flags: frozenset[str] = field(default_factory=frozenset)
+    needs_grade: bool = False
     suspected: bool = False
     centroid: tuple[float, ...] | None = None
     domains: int = 1
@@ -674,18 +740,30 @@ def clean_why(text: object) -> str:
 
 
 def merge_flags(prior: Iterable[str], offered: object) -> frozenset[str]:
-    """The dictionaries' flags stay; the model may only add a code of the catalogue or `label_needed` (D10)."""
+    """Every flag the code set stays; the model may only add a code of the catalogue or `label_needed` (D10).
+
+    The code's own are kept whatever they are: level M's codes and
+    `label_needed`, and the extraction's `date_conflict` too -- a grade that
+    dropped it would have made a disputed date known (step DS-3.4).
+    """
 
     extra: set[str] = set()
     if isinstance(offered, (list, tuple, set, frozenset)):
         extra = {item for item in offered if isinstance(item, str) and FLAG.fullmatch(item)}
-    return frozenset(flag for flag in prior if isinstance(flag, str) and FLAG.fullmatch(flag)) | extra
+    return frozenset(flag for flag in prior if isinstance(flag, str) and flag) | extra
 
 
 def forbidden(flags: Iterable[str]) -> bool:
-    """A flag of a forbidden category: the material is out of the issue (`05` §3.3)."""
+    """A flag of a forbidden category: the material is out of the issue (`05` §3.3) and of the pool (step DS-3.4)."""
 
     return any(flag in _FORBIDDEN for flag in flags)
+
+
+def forbidden_code(flags: Iterable[str]) -> str | None:
+    """The strictest forbidden category among the flags, or `None`."""
+
+    found = sorted(flag for flag in flags if flag in _FORBIDDEN)
+    return found[0] if found else None
 
 
 def _aspects(value: object) -> tuple[int, ...]:
@@ -834,7 +912,12 @@ def shuffled(items: Sequence[Any], seed: str) -> list[Any]:
 
 
 def score(card: Card, grade: Grade | None, params: RankingParams = DEFAULT_PARAMS) -> float:
-    """The gate times the formula (`05` §3.3); with no grade, the embedding's gate (`05` §3.8). 0 -- out of the issue."""
+    """The gate times the formula (`05` §3.3); with no grade, the embedding's gate (`05` §3.8). 0 -- out of the issue.
+
+    No grade and level M asks for one (`Card.needs_grade`): 0, never the
+    embedding's gate -- fail-closed for a restricted topic and for what a
+    dictionary recognised (`07` §1.2).
+    """
 
     flags = set(card.flags) | (set(grade.flags) if grade is not None else set())
     if not card.in_window or card.seen or forbidden(flags):
@@ -855,7 +938,7 @@ def score(card: Card, grade: Grade | None, params: RankingParams = DEFAULT_PARAM
         if grade.freshness_doubt:
             freshness = params.freshness_unknown
     else:
-        if card.relevance is None or card.relevance < params.embedding_gate:
+        if card.needs_grade or card.relevance is None or card.relevance < params.embedding_gate:
             return 0.0
         r = card.relevance
     return _sum(card, r, freshness, params)
@@ -865,10 +948,13 @@ def preliminary(card: Card, params: RankingParams = DEFAULT_PARAMS) -> float:
     """The formula without the grade and without its gate: what orders the pages and picks the K to grade.
 
     R is the percentile of rel_emb, or of the brief's words without a vector;
-    a card out of the window or seen before is last.
+    a card seen before, or out of the reach of the thin day's ladder, is last.
+    One older than the run's window but within 72 hours keeps its place, lower
+    by its freshness: the rung of the window takes it in on a thin day, and
+    then with its grade (step DS-3.5).
     """
 
-    if not card.in_window or card.seen:
+    if not card.reachable or card.seen:
         return 0.0
     r = card.relevance if card.relevance is not None else card.lexical
     return _sum(card, r, card.freshness, params)

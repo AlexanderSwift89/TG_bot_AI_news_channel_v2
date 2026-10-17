@@ -13,6 +13,20 @@
       "label_ru": "LLM и агенты",
       "label_en": "LLM and agents",
       "keywords": ["llm", "agent", "copilot", "gpt", "claude", "prompt", "агент", "промпт", "нейросет", "языков"]
+    },
+    "v2": {
+      "brief": {
+        "include": [
+          {"text_ru": "релизы языковых моделей", "text_en": "language model releases", "origin": "user", "verbatim": ""},
+          {"text_ru": "ИИ-агенты и инструменты разработчиков", "text_en": "AI agents and developer tools", "origin": "user", "verbatim": ""},
+          {"text_ru": "внедрение в компаниях", "text_en": "adoption in companies", "origin": "user", "verbatim": ""}
+        ],
+        "exclude": [{"text_ru": "криптовалюты", "text_en": "cryptocurrencies", "origin": "user", "verbatim": ""}]
+      },
+      "catalog": [
+        {"url": "https://ai-wire.example/", "feed_url": "https://ai-wire.example/rss.xml"},
+        {"url": "https://research-wire.example/"}
+      ]
     }
   },
   {
@@ -30,6 +44,20 @@
       "label_ru": "Ипотека и рынок жилья",
       "label_en": "Mortgages and housing",
       "keywords": ["ипотека", "ипотеки", "ипотеку", "ипотеке", "ставки", "жилья", "жилье", "новостройки", "квартиры", "mortgage", "housing"]
+    },
+    "v2": {
+      "brief": {
+        "include": [
+          {"text_ru": "ставки по ипотеке", "text_en": "mortgage rates", "origin": "user", "verbatim": ""},
+          {"text_ru": "программы господдержки", "text_en": "state support programmes", "origin": "user", "verbatim": ""},
+          {"text_ru": "цены на жильё", "text_en": "housing prices", "origin": "user", "verbatim": ""}
+        ],
+        "geography": [{"name_ru": "Россия", "name_en": "Russia", "level": "country", "origin": "user", "verbatim": ""}]
+      },
+      "catalog": [
+        {"url": "https://realty-news.example/", "feed_url": "https://realty-news.example/rss.xml"},
+        {"url": "https://finance-daily.example/"}
+      ]
     }
   }
 ]

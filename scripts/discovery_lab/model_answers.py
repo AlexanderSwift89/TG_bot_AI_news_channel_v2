@@ -49,6 +49,13 @@ class ModelAnswer:
     error: str | None = None
     cost_rub: float = 0.0
     elapsed_ms: int | None = None
+    # What the v2 adapter replays to the product's own reader of a completion
+    # (`DiscoveryChat`, `extract_chat_completion`, the ledger's
+    # `chat_usage_record`): the provider's answer as it came, or its usage and
+    # finish reason when only the text was kept (`exchanges.ReplayChat`).
+    raw: Mapping[str, Any] | None = None
+    usage: Mapping[str, Any] = field(default_factory=dict)
+    finish_reason: str = ""
 
 
 class ModelAnswers(Protocol):
@@ -98,6 +105,8 @@ class RecordedModelAnswers:
         path, record = hits[-1]
         response = record.get("response") or {}
         cost = record.get("cost") or {}
+        raw = response.get("raw")
+        usage = response.get("usage")
         return ModelAnswer(
             text=response.get("text"),
             provider=provider,
@@ -107,6 +116,9 @@ class RecordedModelAnswers:
             error=record.get("error"),
             cost_rub=float(cost.get("rub") or 0.0),
             elapsed_ms=record.get("elapsed_ms"),
+            raw=raw if isinstance(raw, Mapping) else None,
+            usage=usage if isinstance(usage, Mapping) else {},
+            finish_reason=str(response.get("finish_reason") or ""),
         )
 
 
