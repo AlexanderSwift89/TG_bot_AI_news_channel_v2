@@ -1206,6 +1206,63 @@ class Database:
               UNIQUE(comparison_id, list_side, position),
               CHECK ((label IS NULL) = (labeled_at IS NULL) AND (label IS NULL) = (labeled_by IS NULL))
             );
+
+            -- Schema S3 of Discovery v2 (step DS-4.1, plan §2.3 and §4;
+            -- decision R-D24; FB-03, FB-04, FB-08 of docs/discovery/
+            -- 02-product.md): what the owner said of the sources of a draft
+            -- written from a pool, kept for good -- the acceptance metric of
+            -- gate G-S4 (FB-08) and the input of the selection's rules
+            -- (R-D24). One row is one action on one source of one draft:
+            -- `off_topic` -- «Не по теме…» with one of its six reasons (FB-03);
+            -- `exclude_site` -- «Исключить сайт…» from the topic or the whole
+            -- niche, `scope` (FB-04: the rule itself is the catalogue's row of
+            -- `owner_sources`, this is who asked for it from which source);
+            -- `catalog_add` -- «Добавить в каталог» of a site outside the
+            -- topic's catalogue. No row is ever deleted: the owner's «Отменить»
+            -- of a mark is `withdrawn_at` and `withdrawn_by`, so the counters
+            -- act of the release after this one preserves the count (plan §4).
+            --
+            -- `account_id` -- the draft's owner, whose marks these are and whose
+            -- runs alone they change (I-D1, FB-06); `draft_id` -- the draft the
+            -- mark was put on; `run_id` -- the run whose pool the draft was
+            -- written from; `post_date`, `topic_slug`, `brief_version` -- the
+            -- issue, its rubric and the version of the brief the run searched
+            -- by (FB-03). `source_url` -- the source as the draft links it;
+            -- `source_host` -- its site in level S's form, what the trust of
+            -- R-D24 is kept by; `story_id` -- the pool's story of the source,
+            -- while the search file still had it (`05` §6.2). `reason` -- one
+            -- of FB-03's six for a mark and nothing else; `note` -- the owner's
+            -- words of «Другое…», 200 characters at most and never a source's.
+            -- An owner has one mark in force on an address of an issue: the
+            -- partial index below holds it, a withdrawn mark leaves room for a
+            -- new one.
+            CREATE TABLE IF NOT EXISTS discovery_feedback (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT NOT NULL,
+              draft_id TEXT NOT NULL,
+              run_id TEXT NOT NULL,
+              post_date TEXT NOT NULL,
+              topic_slug TEXT NOT NULL,
+              brief_version INTEGER NOT NULL,
+              source_url TEXT NOT NULL,
+              source_host TEXT NOT NULL,
+              story_id TEXT,
+              kind TEXT NOT NULL CHECK (kind IN ('off_topic', 'exclude_site', 'catalog_add')),
+              reason TEXT CHECK (
+                reason IS NULL OR reason IN ('off_topic', 'outdated', 'advertising', 'duplicate', 'unreliable', 'other')
+              ),
+              note TEXT CHECK (note IS NULL OR length(note) BETWEEN 1 AND 200),
+              scope TEXT CHECK (scope IS NULL OR scope IN ('topic', 'niche')),
+              created_by TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              withdrawn_by TEXT,
+              withdrawn_at TEXT,
+              CHECK ((kind = 'off_topic') = (reason IS NOT NULL)),
+              CHECK (note IS NULL OR coalesce(reason, '') = 'other'),
+              CHECK ((kind = 'exclude_site') = (scope IS NOT NULL)),
+              CHECK ((withdrawn_at IS NULL) = (withdrawn_by IS NULL)),
+              CHECK (withdrawn_at IS NULL OR kind = 'off_topic')
+            );
             """
         )
         # `body_en` is nullable on purpose: legacy rows created before the
@@ -1545,6 +1602,24 @@ class Database:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_discovery_quota_days_day "
             "ON discovery_quota_days(local_day)"
+        )
+        # Schema S3 (the table above). One mark in force per address of an
+        # owner's issue: a second click, a second tab, a regeneration that
+        # kept the source cannot count it twice -- the desk reads a day's marks
+        # by this key too. The trust of a site (R-D24) is counted by owner and
+        # site; FB-08 reads an owner's issues over a window of days.
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_discovery_feedback_in_force "
+            "ON discovery_feedback(account_id, post_date, topic_slug, source_url) "
+            "WHERE kind = 'off_topic' AND withdrawn_at IS NULL"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_feedback_site "
+            "ON discovery_feedback(account_id, kind, source_host)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_feedback_day "
+            "ON discovery_feedback(account_id, post_date)"
         )
         self.conn.commit()
         self._ensure_column("usage_rates", "created_by", "TEXT")

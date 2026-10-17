@@ -170,6 +170,14 @@ PRESERVED: tuple[tuple[str, str], ...] = (
         "discovery_operations_sequence",
         "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'discovery_operations'",
     ),
+    # Schema S3a's comparisons of the shadow and the sources of their lists,
+    # preserved from schema S3 (step DS-4.1), as their release promised
+    # (clarification U-20). They are the acceptance metric of gate G-S3 and
+    # nothing in the application deletes a row of either, so the counts are
+    # not in LOWERED_BY_USE: fewer rows is a loss, a day rated between the
+    # backup and the act is growth.
+    ("discovery_shadow_comparisons", "SELECT COUNT(*) FROM discovery_shadow_comparisons"),
+    ("discovery_shadow_ratings", "SELECT COUNT(*) FROM discovery_shadow_ratings"),
     ("latest_post_date", "SELECT MAX(post_date) FROM published_posts"),
     ("latest_publication_at", "SELECT MAX(created_at) FROM published_posts"),
 )
@@ -262,13 +270,12 @@ CHANGING: tuple[tuple[str, str], ...] = (
     # `owner_sources`, `discovery_runs` and `discovery_operations` moved to
     # PRESERVED in schema S3a (step DS-3.8a).
     ("discovery_quota_days", "SELECT COUNT(*) FROM discovery_quota_days"),
-    # Schema S3a (step DS-3.8a): the shadow's comparisons and the sources of
-    # their lists arrive with what will write them, so `None -> N` in
-    # PRESERVED would be a loss. Neither is ever deleted -- they are the
-    # acceptance metric of G-S3 -- so the schema commit after them preserves
-    # both counts (plan §4, step 5.2).
-    ("discovery_shadow_comparisons", "SELECT COUNT(*) FROM discovery_shadow_comparisons"),
-    ("discovery_shadow_ratings", "SELECT COUNT(*) FROM discovery_shadow_ratings"),
+    # Schema S3a's two tables moved to PRESERVED with schema S3 (step DS-4.1).
+    # Schema S3 (step DS-4.1): the owner's marks on the sources of a draft
+    # arrive with what writes them, so `None -> N` in PRESERVED would be a
+    # loss. No mark is ever deleted -- «Отменить» writes `withdrawn_at` -- so
+    # the schema commit after it preserves the count (plan §4, step 5.2).
+    ("discovery_feedback", "SELECT COUNT(*) FROM discovery_feedback"),
 )
 
 LOSS_LABELS: frozenset[str] = frozenset({"shrank", "changed"})

@@ -116,6 +116,11 @@ def test_a_migration_moves_nothing_that_is_counted(tmp_path: Path) -> None:
     # (step DS-3.8a), their sequences too.
     assert (before["preserved"]["discovery_runs"], after["preserved"]["discovery_runs"]) == (None, 0)
     assert (before["preserved"]["discovery_runs_sequence"], after["preserved"]["discovery_runs_sequence"]) == (0, 0)
+    # Schema S3a's comparisons of the shadow are preserved from the release of
+    # S3 on (step DS-4.1); S3's marks are an expected change in their release.
+    assert (before["preserved"]["discovery_shadow_ratings"], after["preserved"]["discovery_shadow_ratings"]) == (None, 0)
+    assert (before["changing"]["discovery_feedback"], after["changing"]["discovery_feedback"]) == (None, 0)
+    assert "discovery_feedback" not in after["preserved"]
 
 
 def test_a_lost_channel_showcase_is_a_loss(tmp_path: Path) -> None:
@@ -256,6 +261,10 @@ def test_the_counters_only_a_loss_lowers_are_named() -> None:
         "owner_sources_sequence",
         "discovery_runs_sequence",
         "discovery_operations_sequence",
+        # Schema S3a's comparisons of the shadow, preserved from S3 on (step
+        # DS-4.1): the acceptance metric of G-S3, deleted by nothing.
+        "discovery_shadow_comparisons",
+        "discovery_shadow_ratings",
     }
 
 
@@ -922,39 +931,87 @@ def test_a_schema_s2_table_changes_as_expected_and_never_as_a_loss(tmp_path: Pat
     assert "LOST OR REWRITTEN" not in capsys.readouterr().err
 
 
-# --- Schema S3a of Discovery v2: the shadow's comparisons, expected to change in their release ---
+# --- Schema S3a of Discovery v2: the shadow's comparisons, preserved from the release of schema S3 on ---
 
-# One row of each table, as the shadow writes one (step DS-3.8b): the columns
+# A row of each table, as the shadow writes one (step DS-3.8b): the columns
 # without a default and nothing else -- a failed day of a run, and a source of
-# a list of v2.
+# a list of v2. `{n}` makes each row its own under the tables' keys.
 S3A_ROWS: dict[str, str] = {
     "discovery_shadow_comparisons": (
         "INSERT INTO discovery_shadow_comparisons(account_id, post_date, topic_slug, run_id, run_state, k, created_at) "
-        "VALUES('acct-admin', '2026-10-19', 'llm_and_agents', 'run-1', 'failed', 10, '2026-10-19T03:00:00')"
+        "VALUES('acct-admin', '2026-10-1{n}', 'llm_and_agents', 'run-{n}', 'failed', 10, '2026-10-19T03:00:00')"
     ),
     "discovery_shadow_ratings": (
         "INSERT INTO discovery_shadow_ratings(comparison_id, list_side, position, source_url, source_host, title, "
-        "excerpt, created_at) VALUES(1, 'v2', 1, 'https://news.example.test/a', 'news.example.test', 'A title', '', "
+        "excerpt, created_at) VALUES(1, 'v2', {n}, 'https://news.example.test/{n}', 'news.example.test', 'A title', '', "
         "'2026-10-19T03:00:00')"
     ),
 }
 
 
-def test_schema_s3a_is_counted_among_the_changing_in_the_release_that_brings_it() -> None:
-    """Plan §4: the comparisons and the sources of their lists arrive with what
-    writes them, so `None -> N` among the preserved would be a loss. Nothing
-    deletes either -- they are the acceptance metric of G-S3 -- so the schema
-    commit after them preserves both counts, never among the lowered."""
+def test_schema_s3a_is_preserved_from_the_release_after_the_one_that_brought_it() -> None:
+    """Plan §4, clarification U-20: the release of S3a counted the comparisons
+    and the sources of their lists among the changing -- they arrived with
+    what writes them -- and the schema commit after it, S3 (step DS-4.1),
+    preserves both counts. Nothing deletes either: they are the acceptance
+    metric of G-S3, so a lower count is a loss, never among the lowered."""
 
     changing = {name for name, _ in db_counters.CHANGING}
     preserved = {name for name, _ in db_counters.PRESERVED}
-    assert set(S3A_ROWS) <= changing
-    assert set(S3A_ROWS).isdisjoint(preserved)
+    assert set(S3A_ROWS) <= preserved
+    assert set(S3A_ROWS).isdisjoint(changing)
     assert set(S3A_ROWS).isdisjoint(db_counters.LOWERED_BY_USE)
 
 
 @pytest.mark.parametrize("table", sorted(S3A_ROWS))
-def test_a_schema_s3a_table_changes_as_expected_and_never_as_a_loss(tmp_path: Path, capsys, table: str) -> None:
+def test_a_lost_comparison_of_the_shadow_is_a_loss(tmp_path: Path, capsys, table: str) -> None:
+    """A case per table: a day or a source of the shadow written between the
+    backup and the act is growth; one gone is `shrank`, the loss path."""
+
+    path = _released_s1(tmp_path, {})
+    _write(path, S3A_ROWS[table].format(n=1))
+    baseline = _baseline(path, tmp_path, capsys)
+    assert json.loads(baseline.read_text(encoding="utf-8"))["preserved"][table] == 1
+
+    _write(path, S3A_ROWS[table].format(n=2))
+    assert main([str(path), "--compare", str(baseline)]) == 3
+    assert f"{table}: 1 -> 2 (grew)" in capsys.readouterr().err
+
+    _write(path, f"DELETE FROM {table}")
+    assert main([str(path), "--compare", str(baseline)]) == 1
+    lost = capsys.readouterr().err
+    assert f"{table}: 1 -> 0 (shrank)" in lost[lost.index("LOST OR REWRITTEN:"):]
+
+
+# --- Schema S3 of Discovery v2: the marks of the sources, expected to change in their release ---
+
+# One row of the table, as the desk writes a mark (step DS-4.2): the columns
+# without a default and nothing else -- «Не по теме…» with its reason.
+S3_ROWS: dict[str, str] = {
+    "discovery_feedback": (
+        "INSERT INTO discovery_feedback(account_id, draft_id, run_id, post_date, topic_slug, brief_version, source_url, "
+        "source_host, kind, reason, created_by, created_at) VALUES('acct-admin', 'draft-1', 'run-1', '2026-10-19', "
+        "'llm_and_agents', 1, 'https://news.example.test/a', 'news.example.test', 'off_topic', 'off_topic', "
+        "'moderator:editor', '2026-10-19T07:00:00')"
+    ),
+}
+
+
+def test_schema_s3_is_counted_among_the_changing_in_the_release_that_brings_it() -> None:
+    """Plan §4: the marks arrive with what writes them, so `None -> N` among the
+    preserved would be a loss. No mark is ever deleted -- «Отменить» writes
+    `withdrawn_at` -- so the schema commit after them preserves the count
+    (step 5.2), never among the lowered."""
+
+    changing = {name for name, _ in db_counters.CHANGING}
+    preserved = {name for name, _ in db_counters.PRESERVED}
+    assert set(S3_ROWS) <= changing
+    assert set(S3_ROWS).isdisjoint(preserved)
+    assert set(S3_ROWS).isdisjoint(db_counters.LOWERED_BY_USE)
+
+
+@pytest.mark.parametrize("table", sorted(S3_ROWS))
+def test_a_schema_s3_table_changes_as_expected_and_never_as_a_loss(tmp_path: Path, capsys, table: str) -> None:
     """A case per table: absent before the release, empty after its first
     start, its first rows an expected change that never decides the verdict."""
 
@@ -968,7 +1025,7 @@ def test_a_schema_s3a_table_changes_as_expected_and_never_as_a_loss(tmp_path: Pa
     assert after["changing"][table] == 0
     assert table not in after["preserved"]
 
-    _write(path, S3A_ROWS[table])
+    _write(path, S3_ROWS[table])
     assert main([str(path), "--compare", str(baseline)]) == 0
     report = capsys.readouterr().err
     expected = report[report.index("changed as expected:"):]

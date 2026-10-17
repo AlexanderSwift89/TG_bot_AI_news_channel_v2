@@ -33,7 +33,11 @@ well: `user_version` still 4. `schema_v9.sql` is the shape before schema S3a of
 Discovery v2: the shadow's blind comparison -- `discovery_shadow_comparisons`,
 one row a day with its rating, and `discovery_shadow_ratings`, the sources of
 its two lists with their marks (`discovery-modes-v1`, step DS-3.8a). Additive
-as well: `user_version` still 4.
+as well: `user_version` still 4. `schema_v10.sql` is the shape before schema
+S3 of Discovery v2: `discovery_feedback`, the owner's marks on the sources of a
+draft written from a pool -- «Не по теме…», «Исключить сайт…», «Добавить в
+каталог» (`discovery-feedback-v1`, step DS-4.1). Additive as well:
+`user_version` still 4.
 The search file of Discovery v2,
 `data/discovery.sqlite3`, is another file with a version of its own and a
 snapshot of its own per version, `discovery_v<N>.sql` (`tests/test_discovery_store.py`).
@@ -58,7 +62,7 @@ from app.db import Database
 from app.service import AINewsService
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
-CURRENT = "schema_v10.sql"
+CURRENT = "schema_v11.sql"
 
 
 def _normalize(sql: str) -> str:
