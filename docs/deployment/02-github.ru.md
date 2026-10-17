@@ -207,6 +207,11 @@ Workflow делает checkout указанного SHA, поэтому frontend
   Строка `posts/latest returned no item` значит, что архив пуст и при этом
   задана `PRODUCTION_SMOKE_EXPECT_CONTENT=true`. Без этой переменной пустой
   архив в логе отмечен `posts/latest: empty archive` и выкладку не останавливает.
+  Строка `a login POST with no Origin answered 401` значит, что в
+  `/opt/signal-desk/.env` не `APP_ENV=production`: правило источника выключено,
+  и смоук это ловит. Рядом должен быть `CORS_ALLOW_ORIGINS` с адресом сайта.
+  Минимум остальных полей production — [deployment-guide.ru.md](deployment-guide.ru.md) §5.4.
+  После правки `.env` контейнер нужно пересоздать, иначе процесс держит старые значения.
 
 ## Чеклист главы
 

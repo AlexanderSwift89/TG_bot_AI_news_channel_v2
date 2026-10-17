@@ -587,6 +587,8 @@ def test_smoke_login_probe_expects_what_production_actually_answers(service) -> 
 
     script = _deploy_script("smoke-test.sh")
     assert '"$bare_post_status" != "403"' in script
+    assert "The origin rule did not run" in script
+    assert "APP_ENV" in script
     assert "Origin: $FRONTEND_URL" in script
     assert "Sec-Fetch-Site: same-origin" in script
 

@@ -91,6 +91,11 @@ bare_post_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
   --data '{"login":"smoke-test-no-such-user","password":"smoke-test-wrong-password"}')
 if [ "$bare_post_status" != "403" ]; then
   echo "FAIL: a login POST with no Origin answered $bare_post_status, expected 403" >&2
+  if [ "$bare_post_status" = "401" ]; then
+    echo "      The origin rule did not run. APP_ENV in /opt/signal-desk/.env must be production;" >&2
+    echo "      any other value checks the password and answers 401. CORS_ALLOW_ORIGINS must" >&2
+    echo "      list ${FRONTEND_URL:-the console origin}, or sign-in from the site answers 403." >&2
+  fi
   exit 1
 fi
 
