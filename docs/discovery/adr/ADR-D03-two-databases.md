@@ -44,7 +44,8 @@
      - каталог `owner_sources`;
      - прогоны и операции: `discovery_runs`, `discovery_operations`;
      - дневные счётчики `discovery_quota_days`;
-     - оценки тени и отметки: `discovery_shadow_ratings`, `discovery_feedback`.
+     - оценки тени и отметки: `discovery_shadow_comparisons`, `discovery_shadow_ratings`,
+       `discovery_feedback`.
 
      Таблицы аддитивны, в `init_schema`, без шага `MIGRATIONS` (`plan.md` §4).
    - **`data/discovery.sqlite3`** (без бэкапа): `candidates`, `texts`, `embeddings`, `stories`,
