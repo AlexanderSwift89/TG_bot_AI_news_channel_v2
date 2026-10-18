@@ -29,9 +29,16 @@
       `thinDay.*`, `daySummary.*`, `runStage.*`, `runReason.*`, `topUp.*`, `opsDay.*`,
       `usage.discovery.*`, `usage.limits.*`. Тесты — `tests/discovery/test_day_transparency.py`,
       `tests/test_transparency_console_ui.py`.
-- [ ] DS-4.5. «Для бизнеса» при первом `live` клиента: `landing.faq.a4`, `landing.limits.item1`,
+- [x] DS-4.5. «Для бизнеса» при первом `live` клиента: `landing.faq.a4`, `landing.limits.item1`,
       `landing.how.step1.text`, `landing.limits.lead`, RU и EN. Роли 2, 8; S; после DS-4.4b. Проверка:
       `tests/test_landing_build.py`.
+      Сделано: четыре текста в `app/static/landing.i18n.js` и русский текст страницы
+      `app/static/business/index.html` — тема своими словами, каталог по описанию и поиск, свой сайт и
+      исключение сайта, проверка темы по правилам, мало новостей у узкой темы без чужих тем; дата границ —
+      ноябрь 2026 (месяц релиза уточняется при выкладке). Сверх строки плана — ответ «Сколько это стоит?»
+      (`landing.faq.a5`): модель цены Р-Д48 черновиком — цены провайдеров, цена шага до нажатия и в
+      «Расходах», только комиссия сервиса, без цифр. Тексты ждут утверждения владельцем; выходят с релизом
+      первого `live` клиента (шаг 4.6).
 
 ## Выкладка
 
