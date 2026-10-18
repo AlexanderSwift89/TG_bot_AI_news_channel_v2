@@ -3168,6 +3168,40 @@ class Database:
         query += " GROUP BY category, provider, model, currency, status"
         return self.conn.execute(query, params).fetchall()
 
+    def usage_by_kind(
+        self, from_at: str, to_at: str, kinds: tuple[str, ...], actor: str | None = None, account_id: str | None = None
+    ) -> list[sqlite3.Row]:
+        """`usage_breakdown`'s sums for the calls of the given kinds, per (kind, provider, model, currency, status).
+
+        The lines of the search by the topic's description in «Расходы» (step
+        DS-4.3): its kinds of call are its own, so the kind says which step paid.
+        """
+
+        if not kinds:
+            return []
+        marks = ", ".join("?" for _ in kinds)
+        query = f"""
+            SELECT kind, provider, model, currency, status,
+                   COUNT(*) AS calls,
+                   SUM(COALESCE(cost_micros, 0)) AS cost_micros,
+                   SUM(cost_micros IS NULL AND status IN ('ok', 'empty')) AS unpriced,
+                   SUM(COALESCE(input_tokens, 0)) AS input_tokens,
+                   SUM(COALESCE(input_cached_tokens, 0)) AS input_cached_tokens,
+                   SUM(COALESCE(output_tokens, 0)) AS output_tokens,
+                   SUM(units) AS units
+            FROM generation_usage
+            WHERE created_at >= ? AND created_at < ? AND kind IN ({marks})
+        """
+        params: list[object] = [from_at, to_at, *kinds]
+        if actor is not None:
+            query += " AND actor = ?"
+            params.append(actor)
+        if account_id is not None:
+            query += " AND account_id = ?"
+            params.append(account_id)
+        query += " GROUP BY kind, provider, model, currency, status"
+        return self.conn.execute(query, params).fetchall()
+
     def usage_by_actor(
         self, from_at: str, to_at: str, account_id: str | None = None
     ) -> list[sqlite3.Row]:

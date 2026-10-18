@@ -64,7 +64,11 @@ of v2 is paid for):
   (`leads_of_draft`), while the texts are kept.
 
 The desk sees the day through `day_view`: codes, numbers, the topic's name --
-never a word of a source.
+never a word of a source. Step DS-4.3 shows the moderator what the search did
+and what it costs: the stages of the day's run (`run_stages`), the ladder of
+its pool, the price and the payer of the top-up «Собрать черновик дня» would
+run (decision R-D48), the owner's day limits, and what a draft says of its
+search (`issue_view`) -- for its banner, the queue and «Сводка дня».
 
 **Locks.** The tick holds `generation_lock`; everything here takes `db.lock`
 and the search file's lock one after the other, never one inside the other.
@@ -86,9 +90,23 @@ from zoneinfo import ZoneInfo
 from app.calendar_logic import day_decision
 from app.db import lock_state
 from app.discovery import limits, modes
+from app.discovery.catalog import rub_text
 from app.discovery.extract import author_lead, text_language
+from app.discovery.prices import top_up_price
 from app.discovery.ranking import FALLBACKS, THIN_FLOOR, load_profile
-from app.discovery.runs import ACTIVE_STATES, DayRun, PooledDay, text_ref_of
+from app.discovery.runs import (
+    ACTIVE_STATES,
+    BATCH_DUE,
+    BATCH_NONE,
+    BATCH_SEARCH,
+    BATCH_SENDING,
+    BATCH_SKIPPED,
+    TOP_UP_QUERIES,
+    TRIGGER_TOP_UP,
+    DayRun,
+    PooledDay,
+    text_ref_of,
+)
 from app.discovery.schedule import load_schedule
 from app.discovery.shadow import issue_of, selection_k
 from app.discovery.store import POOL_STATES, PoolEntry, TextRef, read_pool
@@ -156,7 +174,10 @@ META_LADDER = "discovery_ladder"
 META_TEXTS = "discovery_texts"
 META_FALLBACK = "discovery_fallback"
 META_BUILT_ANYWAY = "discovery_built_anyway"
-_LADDER_KEYS = ("outcome", "found", "k", "need", "window", "window_hours")
+# The run's first reason of a pool that is `partial` (`counters_json.reasons`): a code, for «Сводка дня» (step DS-4.3).
+META_REASON = "discovery_run_reason"
+# `round` -- whether the shortfall round went: the banner says «сделали дополнительный поиск» (step DS-4.3).
+_LADDER_KEYS = ("outcome", "found", "k", "need", "window", "window_hours", "round")
 
 # The moderator's decisions on a draft that start its texts' last 72 hours (R-D7).
 DECISIONS = frozenset({"approve", "reject"})
@@ -358,6 +379,138 @@ def texts_of(metadata: Mapping[str, Any]) -> list[TextRef]:
             except (TypeError, ValueError):
                 continue
     return refs
+
+
+# --- the transparency of a day (step DS-4.3) ------------------------------------------------------
+#
+# `docs/discovery/12-topic-intake-ux.md` U2 (д), Д1-Д3; `02-product.md` FB-05; decision
+# R-D48. What the desk's queue, the draft's banner, «Сводка дня» and «Контроль выпуска»
+# show of a day of `live`: codes and numbers, never a word of a query or a source (I-D12) --
+# the console words them (`app/static/app.js`, «Transparency of the day»).
+
+# The stages of a run, in their order: its claim -- by the schedule, «Искать заново» or the
+# top-up of «Собрать черновик дня» --, the search of its plan, its cutoff and, cut with a
+# pool, its issue.
+STAGE_CLAIM = "claim"
+STAGE_SEARCH = "search"
+STAGE_CUTOFF = "cutoff"
+STAGE_ISSUE = "issue"
+# Why a run sends no search of its plan: the codes its claim writes (`DayRuns._plan_of_day`).
+NO_SEARCH_CODES = ("feeds_only", "early_window", "shortfall_round_held")
+# The search of a top-up: its synchronous queries went, or none did (step DS-3.7).
+SEARCH_TOP_UP = "top_up"
+SEARCH_NOT_SENT = "not_sent"
+# Where a draft of `live` came from (`issue_view`): a pool's issue, or the ordinary day standing in.
+SOURCE_POOL = "pool"
+SOURCE_FALLBACK = "fallback"
+
+
+def _whole(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _code(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _stamp(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _issue_numbers(ladder: Mapping[str, Any]) -> dict[str, Any]:
+    """The ladder's numbers of a cut run (step DS-3.5): the outcome, found of k, the window's rung, the round."""
+
+    return {
+        "outcome": _code(ladder.get("outcome")),
+        "found": _whole(ladder.get("found")),
+        "k": _whole(ladder.get("k")),
+        "need": _whole(ladder.get("need")) or THIN_FLOOR,
+        "window": _code(ladder.get("window")),
+        "window_hours": _whole(ladder.get("window_hours")),
+        "round": _code(ladder.get("round")),
+    }
+
+
+def run_stages(run: DayRun) -> list[dict[str, Any]]:
+    """A run's stages for the desk, in order: codes, numbers and moments in naive UTC (I-D12).
+
+    `claim` -- what claimed it (`schedule`, `search_again`, `top_up`, its
+    `status`), the attempt and the moment; `search` -- the plan's batch
+    (`none`, `due`, `sending`, `sent`, `skipped`; a top-up's `top_up` with
+    the queries sent, or `not_sent`), the moment it is due, why there is none
+    or why it was skipped; `cutoff` -- `due` with its moment, or the state the
+    run left (`ready`, `partial`, `failed`) and its reason; `issue`, once cut
+    with a pool -- the ladder's outcome and numbers.
+    """
+
+    claimed = next((entry.get("at") for entry in run.trace if entry.get("code") == "claimed"), None)
+    stages: list[dict[str, Any]] = [{"code": STAGE_CLAIM, "status": run.trigger, "attempt": run.attempt, "at": claimed}]
+    if run.trigger == TRIGGER_TOP_UP:
+        sent = _whole(run.counters.get("top_up_sent")) or 0
+        status = SEARCH_TOP_UP if sent else (BATCH_SENDING if run.state in ACTIVE_STATES else SEARCH_NOT_SENT)
+        stages.append({"code": STAGE_SEARCH, "status": status, "count": sent})
+    else:
+        batch = run.batch(BATCH_SEARCH)
+        search: dict[str, Any] = {"code": STAGE_SEARCH, "status": batch}
+        if batch == BATCH_DUE:
+            search["at"] = _stamp(run.submit_at)
+        elif batch == BATCH_NONE:
+            search["reason"] = next((code for code in run.codes() if code in NO_SEARCH_CODES), None)
+        elif batch == BATCH_SKIPPED:
+            codes = run.counters.get("batch_codes")
+            search["reason"] = _code(codes.get(BATCH_SEARCH)) if isinstance(codes, Mapping) else None
+        stages.append(search)
+    if run.state in ACTIVE_STATES:
+        stages.append({"code": STAGE_CUTOFF, "status": "due", "at": _stamp(run.cutoff_at)})
+        return stages
+    stages.append({"code": STAGE_CUTOFF, "status": run.state, "reason": run.reason})
+    if run.state in POOL_STATES:
+        stages.append({"code": STAGE_ISSUE, **_issue_numbers(run.ladder), "status": _code(run.ladder.get("outcome"))})
+    return stages
+
+
+def issue_view(metadata: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What a draft says of the search it came from, for its banner and «Сводка дня»: codes and numbers, or `None`.
+
+    `None` for a draft the search by the topic's description had no part in.
+    `source` -- `pool`: written from a pool's issue (`write_draft`), with the
+    run's state, its first reason of a `partial` pool and the ladder's
+    numbers at the cutoff; `built_anyway` -- the moderator's «Собрать всё
+    равно» of a thin day. `fallback`: the ordinary day standing in for
+    `live`, and why (`discovery_fallback`, the reasons of `live_day`).
+    """
+
+    run_id = _code(metadata.get(META_RUN))
+    fallback = _code(metadata.get(META_FALLBACK))
+    if run_id is None and fallback is None:
+        return None
+    try:
+        ladder = json.loads(str(metadata.get(META_LADDER) or "{}"))
+    except ValueError:
+        ladder = {}
+    view: dict[str, Any] = {
+        "source": SOURCE_POOL if run_id is not None else SOURCE_FALLBACK,
+        "fallback": fallback if run_id is None else None,
+        "run_state": _code(metadata.get(META_STATE)),
+        "reason": _code(metadata.get(META_REASON)),
+        "built_anyway": metadata.get(META_BUILT_ANYWAY) == "true",
+    }
+    view.update(_issue_numbers(ladder if isinstance(ladder, Mapping) else {}))
+    return view
+
+
+def detail_date(text: str | None) -> str | None:
+    """The post date a day's line of the desk names (`DayDecision.detail`), or `None` for any other line."""
+
+    prefix = f"{DAY_DETAIL}: "
+    if not text or not text.startswith(prefix):
+        return None
+    named = text[len(prefix) : len(prefix) + 10]
+    try:
+        date.fromisoformat(named)
+    except ValueError:
+        return None
+    return named
 
 
 # --- the desk -------------------------------------------------------------------------------------
@@ -702,14 +855,28 @@ class DiscoveryDesk:
     # --- the day on the desk --------------------------------------------------------------------
 
     def day_view(self, owner: str, post_date: str) -> dict[str, Any]:
-        """The owner's day of `live` for the desk: the state, its reason and numbers, which button may go. Codes only."""
+        """The owner's day of `live` for the desk: the state, its reason and numbers, which button may go. Codes only.
+
+        Step DS-4.3 adds what the console shows of the day: the stages of its
+        run (`run_stages`), the ladder of its pool, the price and the payer of
+        the top-up «Собрать черновик дня» would run (`top_up`, decision R-D48),
+        and the owner's day limits of v2 by name -- spent in the shadow too
+        (I-D6), so they are there in every mode but `off` (`limits`,
+        `topic_limits` for the ones per topic, `limits_day` -- the service's
+        local day they are of).
+        """
 
         mode = modes.mode_for(self.service, owner)
         view: dict[str, Any] = {
             "date": post_date, "mode": mode, "state": DAY_NONE, "reason": None, "run_id": None, "attempt": None,
             "found": None, "k": None, "need": THIN_FLOOR, "cutoff_at": None, "generate_at": None, "topic": None,
             "has_draft": False, "can_build_anyway": False, "can_search_again": False, "limits": {},
+            "topic_limits": [], "limits_day": None, "stages": [], "ladder": {}, "top_up": None,
         }
+        if mode == modes.MODE_OFF:
+            return view
+        today = limits.local_day(self.service.settings.timezone, self.runs.clock())
+        view.update(self._day_limits(owner), limits_day=today)
         if mode != modes.MODE_LIVE:
             return view
         topic = self.service.resolve_topic_for_date(post_date, owner)
@@ -721,6 +888,7 @@ class DiscoveryDesk:
             view.update(state=DAY_RUNNING, run_id=newest.run_id, attempt=newest.attempt)
             view["cutoff_at"] = newest.cutoff_at.isoformat() if newest.cutoff_at else None
             view["generate_at"] = newest.generate_at.isoformat() if newest.generate_at else None
+            view["stages"] = run_stages(newest)
         elif pooled is not None:
             run = pooled.run
             issue = self.issue(pooled)
@@ -733,17 +901,15 @@ class DiscoveryDesk:
             else:
                 view["state"] = DAY_POOL
             view["can_build_anyway"] = view["state"] == DAY_THIN and bool(issue)
+            view["stages"] = run_stages(run)
+            view["ladder"] = _issue_numbers(ladder)
         elif newest is not None:
             # A run without a pool: the day goes by the owner's fallback, and the desk says why.
             view.update(state=DAY_NO_POOL, reason=newest.reason or self._no_pool_reason(newest))
             view.update(run_id=newest.run_id, attempt=newest.attempt)
+            view["stages"] = run_stages(newest)
         # No run of the day at all -- a day to come, a topic without a brief: nothing to show.
-        used = limits.used_today(self.service.db, owner, timezone=self.service.settings.timezone, now=self.runs.clock())
-        caps = limits.load_limits(self.service.db).daily
-        view["limits"] = {
-            name: {"used": int(used.get(name, 0)), "cap": int(caps.get(name, 0))} for name in ("search_again", "build_anyway")
-        }
-        today = limits.local_day(self.service.settings.timezone, self.runs.clock())
+        view["top_up"] = self._top_up_offer(owner, post_date, topic, newest, pooled, today)
         view["can_search_again"] = (
             view["state"] in (DAY_THIN, DAY_NO_POOL, DAY_POOL)
             and view["run_id"] is not None
@@ -756,6 +922,45 @@ class DiscoveryDesk:
             view["can_build_anyway"] and view["limits"]["build_anyway"]["used"] < view["limits"]["build_anyway"]["cap"]
         )
         return view
+
+    def _day_limits(self, owner: str) -> dict[str, Any]:
+        """The owner's day limits of v2 (R-D21) as the desk and «Расходы» show them: used and cap by name, and per topic."""
+
+        used = limits.used_today(self.service.db, owner, timezone=self.service.settings.timezone, now=self.runs.clock())
+        caps = limits.load_limits(self.service.db).daily
+        per_topic = {name for name, (kind, _mode) in limits.DAILY_LIMITS.items() if kind in limits.PER_TOPIC}
+        day = {name: {"used": int(used.get(name, 0)), "cap": int(caps[name])} for name in limits.DAILY_LIMITS if name not in per_topic}
+        topics = []
+        for key, count in sorted(used.items()):
+            name, _, topic = key.partition(":")
+            if topic and name in per_topic:
+                topics.append({"name": name, "topic": topic, "used": int(count), "cap": int(caps[name])})
+        return {"limits": day, "topic_limits": topics}
+
+    def _top_up_offer(
+        self, owner: str, post_date: str, topic: str, newest: DayRun | None, pooled: PooledDay | None, today: str
+    ) -> dict[str, Any] | None:
+        """What «Собрать черновик дня» would spend first on this day, said before the click (R-D48), or `None`.
+
+        The conditions of `top_up_before_generation`: today's day of `live`
+        with no run going and no pool, a brief in force, a mix that searches,
+        a search file. The price is the upper bound of `app/discovery/prices.py`
+        -- `None` when it cannot be said --, the payer the owner's account in
+        `live` (plan §2.6): `owner`, or `platform` should the platform ever pay.
+        """
+
+        if post_date != today or self._going(newest, pooled) or pooled is not None:
+            return None
+        basis = self.service.briefs.query_basis(owner, topic)
+        if basis is None or str(basis.brief.get("channel_mix") or "") == "feeds" or self.service.discovery_store is None:
+            return None
+        try:
+            price = top_up_price(self.service, owner, topic, basis, post_date, now=self.runs.clock())
+        except Exception:  # noqa: BLE001 - a price that cannot be read is said as unknown, never a broken desk
+            logger.warning("discovery desk: the price of a top-up could not be read", exc_info=True)
+            price = None
+        payer = modes.payer_for(self.service, owner, modes.MODE_LIVE)
+        return {"queries": TOP_UP_QUERIES, "price_rub": rub_text(price), "payer": "owner" if payer == owner else "platform"}
 
     # --- the draft from a pool ------------------------------------------------------------------
 
@@ -811,6 +1016,7 @@ class DiscoveryDesk:
             META_TEXTS: json.dumps([[ref.url_sha256, ref.fetched_on, ref.chars, ref.text_sha256] for ref in refs]),
             # The diagnostic line of «Сводка дня» (`build_day_summary`): v1's selection did not run.
             "topic_selection_reason": f"discovery issue: {len(items)} of k {selection_k(run.params)}, run {run.state}",
+            **({META_REASON: str(run.reason)} if run.reason else {}),
         }
 
     def write_draft(

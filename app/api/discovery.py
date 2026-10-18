@@ -113,6 +113,7 @@ from app.api.serializers import (
     category_card,
     dispute_view,
     journal_row,
+    live_day_view,
     moderator_verdict,
     owner_label,
     shadow_admin_row,
@@ -159,7 +160,6 @@ from app.security_audit import (
     record_event,
 )
 from app.service import AINewsService
-from app.time_utils import format_local_datetime
 
 # The refusal of a topic by level T, as the save of a v1 plan answers it
 # (`app/api/settings.py`): `detail` the moderator's sentence, `refusal` the
@@ -715,18 +715,9 @@ def discovery_shadow_rate(
 
 
 def _live_day(service: AINewsService, owner: str, post_date: str) -> dict[str, object]:
-    """`DiscoveryDesk.day_view`, with the topic's names and the run's moments in the service's local time."""
+    """`DiscoveryDesk.day_view` with the topic's names and the moments in local time (`live_day_view`, step DS-4.3)."""
 
-    view = service.discovery_desk.day_view(owner, post_date)
-    topic = view.get("topic")
-    editorial = service.editorial_for(owner)
-    zone = service.settings.timezone
-    for name in ("cutoff_at", "generate_at"):
-        value = view.get(name)
-        view[f"{name}_local"] = format_local_datetime(datetime.fromisoformat(str(value)), zone) if value else None
-    view["topic_label"] = editorial.topic_label(str(topic)) if topic else None
-    view["topic_label_en"] = editorial.topic_label(str(topic), "en") if topic else None
-    return view
+    return live_day_view(service, owner, post_date)
 
 
 @router.get("/api/moderation/discovery/day")

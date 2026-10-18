@@ -218,6 +218,9 @@
         </div>
         <div class="notice image-warning hidden" id="draftImageWarning" role="status"></div>
         <div class="notice image-warning hidden" id="draftTranslationWarning" role="status"></div>
+        <!-- The banner of a short or thin issue of the search by the topic's description (step DS-4.3):
+             drawn by `renderThinDayNotice`, hidden for any other draft. -->
+        <div class="notice image-warning thin-day-notice hidden" id="draftThinDayNotice" role="status"></div>
         <details class="md-expansion" id="deskSourcesPanel">
           <summary class="md-expansion__summary">
             <h3 class="md-expansion__title" data-i18n="common.sourceArticles">Source articles</h3>
@@ -516,6 +519,8 @@
             <progress class="md-progress-linear" id="generateProgressBar" max="100" value="0" aria-labelledby="generateProgressLabel"></progress>
             <p class="md-progress__meta" id="generateProgressMeta"></p>
           </div>
+          <!-- The price and the payer of the quick search of a day without a pool (step DS-4.3, R-D48). -->
+          <p class="provider-hint top-up-price hidden" id="generateTopUpPrice" role="status" aria-live="polite"></p>
           <p class="provider-hint owner-scope-note hidden" data-i18n="owner.singleOnly">Обзор только для чтения: чтобы что-то изменить или запустить, выберите одного владельца.</p>
         </div>
         <div class="queue-datebar">
@@ -763,6 +768,9 @@
         <div class="status-list" id="pipelineList">
           <div class="status"><span class="label">Scheduler</span><div class="value">loading...</div></div>
         </div>
+        <!-- The day of the search by the topic's description without its draft (step DS-4.3, Д3): what it
+             did, the stages of its run and its buttons; drawn by `renderOpsLiveDay`. -->
+        <div class="ops-live-day hidden" id="opsLiveDay"></div>
       </article>
       <aside class="card">
         <details class="md-expansion" id="opsPublishTimePanel" data-owner-single>
@@ -952,6 +960,14 @@
               </div>
             </form>
           </div>
+        </section>
+        <!-- The owner's day limits of the search by the topic's description (step DS-4.3): what is spent
+             of each today; drawn by `renderUsageDayLimits`, hidden while the search is off. -->
+        <section class="usage-budget usage-limits hidden" id="usageDayLimits" aria-labelledby="usageDayLimitsTitle">
+          <h3 class="usage-budget__title" id="usageDayLimitsTitle" data-i18n="usage.limits.title">Дневные лимиты поиска</h3>
+          <p class="provider-hint" id="usageDayLimitsLede"></p>
+          <ul class="usage-limits__list" id="usageDayLimitsList"></ul>
+          <p class="provider-hint usage-budget__note hidden" id="usageDayLimitsNote" role="status"></p>
         </section>
         <div class="usage-tiles" id="usageTiles" role="group" data-i18n-aria="usage.tilesAria" aria-label="Период"></div>
         <div class="week-nav usage-period-nav">

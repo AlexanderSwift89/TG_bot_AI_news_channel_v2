@@ -45,6 +45,21 @@ from app.usage_tracking import STATUS_EMPTY, STATUS_FAILED, STATUS_NO_USAGE, STA
 
 GRANULARITIES: tuple[str, ...] = ("day", "week", "month", "year")
 
+# The spend of the search by the topic's description, one line a step it pays
+# for, in the order the tab shows them (Discovery v2, step DS-4.3; `02-product.md`
+# COST-04): the deferred requests of the Search API, the synchronous ones,
+# Wordstat, the vectors, the grades of the ranking (L3) with the pairs of its
+# grey zone, and the brief of a topic with its votes and its plan of queries.
+# Its kinds of call are its own (`app/usage_tracking.py`, `app/discovery/*`).
+DISCOVERY_LINES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("search", ("search_submit",)),
+    ("search_sync", ("search_sync",)),
+    ("wordstat", ("wordstat",)),
+    ("embedding", ("embedding",)),
+    ("grades", ("candidate_grades", "story_pairs")),
+    ("topic", ("topic_brief", "policy_check", "query_plan")),
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Period:
@@ -533,6 +548,15 @@ def summary(
         entry["totals"] = {c: format_micros(v) or "0.000000" for c, v in sorted(micros.items())}
         return entry
 
+    # The search by the topic's description, a line a step (step DS-4.3): the
+    # same sums as the breakdowns above, of the same range and the same bill.
+    line_of = {kind: line for line, kinds in DISCOVERY_LINES for kind in kinds}
+    by_discovery: dict[str, dict[str, object]] = {}
+    for row in db.usage_by_kind(from_at, to_at, tuple(line_of), actor, account_id):
+        line = line_of[str(row["kind"])]
+        add(bucket(by_discovery, line, {"line": line}), row)
+    order = [line for line, _kinds in DISCOVERY_LINES]
+
     points = series(
         db,
         spend_range.from_utc,
@@ -549,6 +573,7 @@ def summary(
         "calls": calls,
         "by_category": [finish(entry) for _, entry in sorted(by_category.items())],
         "by_model": [finish(entry) for _, entry in sorted(by_model.items())],
+        "by_discovery": [finish(by_discovery[line]) for line in order if line in by_discovery],
         "by_period": points,
         "unpriced_reasons": unpriced_reasons(
             db, spend_range, actor=actor, timezone=timezone, account_id=account_id

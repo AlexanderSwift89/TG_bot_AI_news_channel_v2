@@ -10,6 +10,7 @@ names. No shape changed: `tests/test_api_shapes.py` pins them.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 
@@ -18,6 +19,7 @@ from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
+from app.discovery import modes as discovery_modes
 from app.discovery.brief import STATE_ACTIVE, BriefVersion, held_for_review
 from app.discovery.catalog import ERROR_SITE_EXCLUDED, CatalogSource, CatalogView, rub_text
 from app.discovery.catalog import MAX_EXCLUDED as CATALOG_MAX_EXCLUDED
@@ -25,7 +27,10 @@ from app.discovery.catalog import MAX_SOURCES as CATALOG_MAX_SOURCES
 from app.discovery.catalog import SEARCH_AWAITING as CATALOG_SEARCH_AWAITING
 from app.discovery.catalog import STATE_REFUSED as CATALOG_STATE_REFUSED
 from app.discovery.desk import DAY_DETAIL as DISCOVERY_DAY_DETAIL
+from app.discovery.desk import DAY_NONE as DISCOVERY_DAY_NONE
+from app.discovery.desk import detail_date, issue_view
 from app.discovery.disputes import Dispute, overturn_allowed
+from app.discovery.limits import local_day
 from app.discovery.policy import decisions as journal
 from app.discovery.policy import mention_check
 from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
@@ -56,6 +61,12 @@ def digest_window_bounds(week_key: str) -> tuple[str | None, str | None]:
     return window[0].isoformat(), sunday.isoformat()
 
 
+logger = logging.getLogger(__name__)
+
+# The scheduler's line of the release card when it is a day of `live` waiting for the moderator.
+STAGE_DISCOVERY_DAY = "discovery_day"
+
+
 def _scheduler_stage(last_error: str | None, idle: dict[str, str]) -> dict[str, str]:
     """The scheduler's line of the release card: `idle` unless the day failed.
 
@@ -70,9 +81,42 @@ def _scheduler_stage(last_error: str | None, idle: dict[str, str]) -> dict[str, 
 
     if not last_error:
         return idle
-    if last_error.startswith((EMPTY_PLAN_DETAIL, TOPIC_SUSPENDED_DETAIL, DISCOVERY_DAY_DETAIL)):
+    if last_error.startswith(DISCOVERY_DAY_DETAIL):
+        # The console words this line from the day it names (`discovery_day`,
+        # step DS-4.3): the line is the diagnostic, the code says what it is.
+        return {"name": "scheduler", "status": "pending", "result": last_error, "code": STAGE_DISCOVERY_DAY}
+    if last_error.startswith((EMPTY_PLAN_DETAIL, TOPIC_SUSPENDED_DETAIL)):
         return {"name": "scheduler", "status": "pending", "result": last_error}
     return {"name": "scheduler", "status": "failed", "result": f"last generation failed: {last_error}"}
+
+
+def live_day_view(service: AINewsService, owner: str, post_date: str) -> dict[str, object]:
+    """The owner's day of `live` (`DiscoveryDesk.day_view`), with the topic's names and the moments in local time.
+
+    The desk's queue reads it (`GET /api/moderation/discovery/day`), and so do
+    the release card and the button «Собрать черновик дня» (step DS-4.3): every
+    moment of the run and of its stages also as `…_local`, the service's own
+    wall clock, the topic's label in both languages. Codes and numbers only.
+    """
+
+    view = service.discovery_desk.day_view(owner, post_date)
+    topic = view.get("topic")
+    editorial = service.editorial_for(owner)
+    zone = service.settings.timezone
+
+    def local(value: object) -> str | None:
+        return format_local_datetime(datetime.fromisoformat(str(value)), zone) if value else None
+
+    for name in ("cutoff_at", "generate_at"):
+        view[f"{name}_local"] = local(view.get(name))
+    view["stages"] = [{**stage, "at_local": local(stage.get("at"))} for stage in view.get("stages") or []]
+    view["topic_label"] = editorial.topic_label(str(topic)) if topic else None
+    view["topic_label_en"] = editorial.topic_label(str(topic), "en") if topic else None
+    view["topic_limits"] = [
+        {**item, "topic_label": editorial.topic_label(str(item["topic"])), "topic_label_en": editorial.topic_label(str(item["topic"]), "en")}
+        for item in view.get("topic_limits") or []
+    ]
+    return view
 
 
 class Serializers:
@@ -232,6 +276,10 @@ class Serializers:
             # `moderation_state` is the raw key the console localises itself.
             "moderation": self.moderation_label(row["state"]),
             "moderation_state": row["state"],
+            # What the search by the topic's description did for this draft --
+            # the issue, the ladder, the reason -- in codes the console words in
+            # place of `sources` (step DS-4.3); `None` for a draft it had no part in.
+            "discovery": issue_view(metadata),
         }
 
     def build_title(self, text: str | None, language: str = "ru") -> str:
@@ -402,7 +450,34 @@ class Serializers:
             "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
             "publication_visibility": visibility,
             "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,
+            # The search a draft of `live` came from -- the banner of a short or
+            # thin issue, the chip of the queue (step DS-4.3): codes and numbers.
+            "discovery_issue": issue_view(metadata),
         }
+
+    def discovery_day(self, owner: str, last_error: str | None) -> dict[str, object] | None:
+        """The owner's day of `live` the release card shows (step DS-4.3), or `None`.
+
+        The day the scheduler's line names when it waits for the moderator,
+        else the service's today: the search still running, its pool not yet a
+        draft, a thin day, a day without a pool -- with the stages of its run
+        and the buttons «Собрать всё равно» and «Искать заново» (`12` Д3), in
+        place of the line's English diagnostics. `None` for an owner whose
+        effective mode is not `live`, a day that has its draft, a day the
+        search did nothing for.
+        """
+
+        if discovery_modes.mode_for(self.service, owner) != discovery_modes.MODE_LIVE:
+            return None
+        post_date = detail_date(last_error) or local_day(self.settings.timezone, self.service.runs.clock())
+        try:
+            view = live_day_view(self.service, owner, post_date)
+        except Exception:  # noqa: BLE001 - the release card stands without the day, which is said in the log
+            logger.warning("release card: the day of discovery v2 of an owner could not be read", exc_info=True)
+            return None
+        if view.get("state") == DISCOVERY_DAY_NONE or view.get("has_draft"):
+            return None
+        return view
 
     def load_pipeline_status(
         self, run_id: str, owner_account_id: str | None = None
@@ -434,6 +509,7 @@ class Serializers:
         ).fetchone()
         last_error = self.service.pipeline_error_for(owner)
         publish_time = self.service.editorial_for(owner).publish_time
+        discovery_day = self.discovery_day(owner, last_error)
         if row is None:
             window_opens_at = draft_generation_time(
                 publish_time, self.settings.draft_lead_time_hours
@@ -447,6 +523,7 @@ class Serializers:
                 "summary": None,
                 "prompt_logs": [],
                 "last_error": last_error,
+                "discovery_day": discovery_day,
                 "stages": [
                     _scheduler_stage(
                         last_error, {"name": "scheduler", "status": "pending", "result": waiting_result}
@@ -509,6 +586,7 @@ class Serializers:
             "prompt_logs": parse_prompt_logs(metadata),
             "editorial_review": parse_editorial_review(metadata),
             "last_error": last_error,
+            "discovery_day": discovery_day,
             "stages": [
                 _scheduler_stage(
                     last_error,

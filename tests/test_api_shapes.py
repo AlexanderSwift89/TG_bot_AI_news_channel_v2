@@ -97,6 +97,9 @@ DRAFT = {
     "title_en": "str|null", "topic": "str|null", "topic_label": "str|null", "topic_label_en": "str|null",
     "translation_error": "str|null", "translation_fallback": "str|null",
     "translation_inherited_from": "str|null", "translation_provider": "str|null",
+    # What the search by the topic's description did for a draft of `live` -- the
+    # banner of a short or thin issue (step DS-4.3); `null` for any other draft.
+    "discovery_issue": "dict|null",
 }
 
 POST = {
@@ -147,6 +150,8 @@ USAGE_OVERVIEW = {"periods": "dict", "tracking_since": "str|null"}
 USAGE_SUMMARY = {
     "by_actor": "list", "by_category": "list", "by_model": "list", "by_period": "list", "calls": "dict",
     "period": "dict", "totals": "dict", "tracking_since": "str|null", "unpriced_reasons": "list",
+    # The lines of the search by the topic's description (step DS-4.3).
+    "by_discovery": "list",
 }
 USAGE_RATES = {"checks": "list", "models": "dict", "rates": "list", "stale_hours": "int", "sync_hours": "int"}
 

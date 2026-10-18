@@ -15,9 +15,20 @@
       - новое поле стола `discovery`; `source_links` не трогать.
 
       Роли 5, 8; L; после DS-4.1. Проверка: изоляция отметок; перегенерация без поиска; XSS.
-- [ ] DS-4.3. Прозрачность: баннер тонкого дня; «Сводка дня» — без правки закреплённой разметки
+- [x] DS-4.3. Прозрачность: баннер тонкого дня; «Сводка дня» — без правки закреплённой разметки
       `#public-feed`; стадии прогона — кодами; «Расходы» — строки поиска и дневные лимиты. Роль 8; M;
       после DS-4.2. Проверка: UI-тесты.
+      Сделано (параллельно с DS-4.2, не после него): сервис — `app/discovery/desk.py` (`run_stages`,
+      `issue_view`, `detail_date`; в `day_view` — стадии, лестница подбора, цена быстрого поиска `top_up`
+      и все дневные лимиты владельца; в метаданных черновика — `round` лестницы и
+      `discovery_run_reason`), `app/discovery/prices.py` (верхняя граница цены «Собрать черновик дня»),
+      `app/api/serializers.py` (`discovery_issue` у черновика, `discovery` у «Сводки дня»,
+      `discovery_day` и код `discovery_day` строки планировщика у «Контроля выпуска», `live_day_view`),
+      `app/usage_reports.py` (`by_discovery`). Новых маршрутов нет: лимиты и цена — в
+      `GET /api/moderation/discovery/day`. Кабинет — блок «Transparency of the day» в `app.js`, ключи
+      `thinDay.*`, `daySummary.*`, `runStage.*`, `runReason.*`, `topUp.*`, `opsDay.*`,
+      `usage.discovery.*`, `usage.limits.*`. Тесты — `tests/discovery/test_day_transparency.py`,
+      `tests/test_transparency_console_ui.py`.
 - [ ] DS-4.5. «Для бизнеса» при первом `live` клиента: `landing.faq.a4`, `landing.limits.item1`,
       `landing.how.step1.text`, `landing.limits.lead`, RU и EN. Роли 2, 8; S; после DS-4.4b. Проверка:
       `tests/test_landing_build.py`.

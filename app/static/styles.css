@@ -4509,6 +4509,28 @@ a.shadow-source__title { color: var(--md-sys-color-primary); }
 .live-day__actions .btn { flex: 1 1 10rem; }
 .live-day__status:empty { display: none; }
 .live-day__status.is-error { color: var(--md-sys-color-error); }
+/* Transparency of the day (step DS-4.3) -------------------------------------------------------------
+   The banner of a short issue is the desk's warning notice, never red (FB-05, guide §2.4); it sits in
+   the card's flow, not glued to the cover as the cover's warning is. The stages of a run are a quiet
+   numbered list inside the day's notice; the price under «Собрать черновик дня» is a hint. A day limit
+   spent is the accent: nothing broke. Every line wraps at 320 px (§8). */
+.thin-day-notice { display: grid; gap: 6px; margin: 0 0 16px; }
+.thin-day-notice__line,
+.thin-day-notice__tip { margin: 0; overflow-wrap: anywhere; }
+.thin-day-notice__tip { font-size: 13px; }
+.thin-day-chip { margin-top: 8px; padding: 4px 10px; font-size: 11px; }
+.run-stages { display: grid; gap: 4px; min-width: 0; }
+.run-stages__title { margin: 0; font-size: 13px; font-weight: 600; }
+.run-stages__list { margin: 0; padding-left: 20px; display: grid; gap: 2px; }
+.run-stages__item { font-size: 13px; overflow-wrap: anywhere; }
+.top-up-price { margin: 8px 0 0; overflow-wrap: anywhere; }
+.ops-live-day { margin-top: 16px; min-width: 0; }
+.usage-limits { min-width: 0; }
+.usage-limits__list { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.usage-limits__item { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 13px; }
+.usage-limits__name { min-width: 0; overflow-wrap: anywhere; }
+.usage-limits__value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-limits__value.is-spent { color: var(--accent-dark); font-weight: 600; }
 
 /* Level P (step DS-4.4b): why «Одобрить» waits, and the doubtful matches of a
    name on a card and in the desk's queue. Attention, not failure: a match

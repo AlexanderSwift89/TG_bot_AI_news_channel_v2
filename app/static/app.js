@@ -4459,9 +4459,11 @@ function renderPublicWeek(data) {
 
 function applyDaySummary(summary) {
   lastDaySummary = summary || null;
+  const sourcesLine = document.getElementById("summarySources");
+  sourcesLine.removeAttribute("title");
   if (!summary) {
     document.getElementById("summaryTopic").textContent = "n/a";
-    document.getElementById("summarySources").textContent = t("summary.sourcesPending");
+    sourcesLine.textContent = t("summary.sourcesPending");
     document.getElementById("summaryQuota").textContent = "n/a";
     document.getElementById("summaryModeration").textContent = t("state.awaiting_moderation");
     return;
@@ -4470,7 +4472,11 @@ function applyDaySummary(summary) {
     ? (summary.topic_label_en || summary.topic)
     : summary.topic;
   document.getElementById("summaryTopic").textContent = topicLabel || "n/a";
-  document.getElementById("summarySources").textContent = summary.sources || t("summary.sourcesPending");
+  // A draft of the search by the topic's description says its issue in words (step DS-4.3);
+  // the English diagnostics stay in the line's title.
+  const searchLine = typeof daySummaryDiscoveryText === "function" ? daySummaryDiscoveryText(summary.discovery) : "";
+  sourcesLine.textContent = searchLine || summary.sources || t("summary.sourcesPending");
+  if (searchLine && summary.sources) sourcesLine.setAttribute("title", summary.sources);
   const quota = document.getElementById("summaryQuota");
   quota.textContent = summary.quota || "n/a";
   quota.className = "value";
@@ -4581,6 +4587,9 @@ function rerenderForLanguage() {
   }
   if (typeof renderSurfaceStorageState === "function") renderSurfaceStorageState();
   if (ownerScopeIsAll() && typeof renderPipelineOverview === "function") renderPipelineOverview();
+  // The price under «Собрать черновик дня» and the day on the release card (step DS-4.3).
+  if (typeof renderTopUpPrice === "function") renderTopUpPrice();
+  if (typeof rerenderOpsLiveDay === "function") rerenderOpsLiveDay();
 }
 
 function bindCoverFallback(cover) {
@@ -4636,6 +4645,8 @@ function renderDraftDetails(draft) {
   if (typeof loadShadow === "function") void loadShadow(draft);
   // Level P: why «Одобрить» waits, and the matches the administrator decides (step DS-4.4b).
   if (typeof renderLevelP === "function") void renderLevelP("post", draft);
+  // The banner of a short or thin issue of the search (step DS-4.3).
+  if (typeof renderThinDayNotice === "function") renderThinDayNotice(draft);
   if (!draft) {
     document.getElementById("draftLabel").textContent = t("desk.draftNone");
     document.getElementById("draftTitle").textContent = t("desk.draftTitle");
@@ -4944,6 +4955,14 @@ function renderQueue() {
       chip.textContent = owner;
       item.appendChild(chip);
     }
+    // «нашлось N из K» of a short issue of the search (step DS-4.3).
+    const thin = typeof thinDayChipText === "function" ? thinDayChipText(draft) : "";
+    if (thin) {
+      const chip = document.createElement("span");
+      chip.className = "chip thin-day-chip";
+      chip.textContent = thin;
+      item.appendChild(chip);
+    }
     queueList.appendChild(item);
   });
   document.querySelectorAll(".queue-item").forEach((node) => {
@@ -4997,6 +5016,8 @@ async function loadPendingDrafts() {
     else clearDeskLiveDay();
   }
   renderQueue();
+  // What «Собрать черновик дня» would spend first today, under the button (step DS-4.3).
+  if (typeof loadTopUpPrice === "function") void loadTopUpPrice();
 }
 
 // --- Access tab --------------------------------------------------------
@@ -6412,11 +6433,17 @@ async function loadPipeline() {
       label.textContent = stage.name || "unknown";
       const value = document.createElement("div");
       value.className = `value ${styleClass}`;
-      value.textContent = `${stage.status || "unknown"}: ${stage.result || "n/a"}${extra}`;
+      // A day of the search waiting for the moderator is said in words (step DS-4.3, `12` Д3).
+      const words = typeof pipelineStageWords === "function" ? pipelineStageWords(stage, data) : "";
+      value.textContent = words || `${stage.status || "unknown"}: ${stage.result || "n/a"}${extra}`;
+      if (words) value.setAttribute("title", String(stage.result || ""));
       item.append(label, value);
       pipelineList.appendChild(item);
     });
+    // The day of the search without its draft: its stages, «Собрать всё равно», «Искать заново».
+    if (typeof renderOpsLiveDay === "function") renderOpsLiveDay(data);
   } catch (error) {
+    if (typeof renderOpsLiveDay === "function") renderOpsLiveDay(null);
     pipelineList.replaceChildren();
     const item = document.createElement("div");
     item.className = "status";
@@ -6449,6 +6476,7 @@ function renderPipelineOverview() {
   pipelineList.appendChild(item);
   renderPromptLogs(pipelinePromptLogs, [], t("owner.pickForStatus"));
   applyDaySummary(null);
+  if (typeof renderOpsLiveDay === "function") renderOpsLiveDay(null);
 }
 
 // "DeepSeek · deepseek-v4-flash": the network and the model id the
@@ -12107,6 +12135,8 @@ function liveDayNode(day) {
   if (day.state === "running") {
     const key = Number(day.attempt || 1) > 1 ? "liveDay.searching" : "liveDay.running";
     box.appendChild(discoveryNode("p", "live-day__line", t(key, { time: liveDayTime(day.generate_at_local) })));
+    const running = typeof runStagesNode === "function" ? runStagesNode(day) : null;
+    if (running) box.appendChild(running);
     return box;
   }
   if (day.state === "thin") {
@@ -12118,10 +12148,15 @@ function liveDayNode(day) {
     box.appendChild(discoveryNode("p", "live-day__line", t("liveDay.noPool")));
     const reason = liveDayReasonKey(day.reason);
     if (reason) box.appendChild(discoveryNode("p", "live-day__note", t(reason)));
-    box.appendChild(discoveryNode("p", "live-day__note", t("liveDay.generateHint")));
+    // The price of the quick search and who pays, before the click (step DS-4.3, R-D48).
+    const price = typeof topUpHintText === "function" ? topUpHintText(day) : "";
+    box.appendChild(discoveryNode("p", "live-day__note", price || t("liveDay.generateHint")));
   } else {
     return null;
   }
+  // What the day's run did, stage by stage (step DS-4.3).
+  const stages = typeof runStagesNode === "function" ? runStagesNode(day) : null;
+  if (stages) box.appendChild(stages);
   const buildAnyway = day.state === "thin" && Boolean(day.can_build_anyway);
   const searchAgain = Boolean(day.can_search_again) && Boolean(day.run_id);
   if (buildAnyway || searchAgain) {
@@ -12158,6 +12193,8 @@ async function liveDaySearchAgain(day) {
     setActionBusy(false);
   }
   renderQueue();
+  // The release card shows the same day and buttons (step DS-4.3): it follows.
+  if (typeof loadPipeline === "function") void loadPipeline();
 }
 
 // «Собрать всё равно»: the day's draft from what was found, followed like «Собрать черновик дня».
@@ -12186,6 +12223,8 @@ async function liveDayBuildAnyway(day) {
     generationInFlight = false;
     setActionBusy(false);
   }
+  // The release card shows the same day and buttons (step DS-4.3): it follows.
+  if (typeof loadPipeline === "function") void loadPipeline();
 }
 
 // --- The shadow's comparison on the desk (step DS-3.8b) ---------------------
@@ -13383,6 +13422,9 @@ function renderUsageSummary() {
       usageBadgesFor(entry, (reason) => reason.category === entry.category),
     ));
   if (categories.length) usageBody.append(usageGroup("usage.group.category", categories));
+  // The search by the topic's description, a line a step it paid for (step DS-4.3, COST-04).
+  const search = typeof usageDiscoveryGroup === "function" ? usageDiscoveryGroup() : null;
+  if (search) usageBody.append(search);
 
   const models = (usageSummary.by_model || []).map((entry) => usageRow(
     `${usageProviderLabel(entry.provider)} · ${entry.model || "—"}`,
@@ -13530,6 +13572,8 @@ function renderUsage() {
   usageLede.textContent = isAdmin ? t("usage.lede") : `${t("usage.lede")} ${t("usage.ledeOwn")}`;
   renderUsageTiles();
   renderUsageSummary();
+  // The owner's day limits of the search (step DS-4.3).
+  if (typeof renderUsageDayLimits === "function") renderUsageDayLimits();
   renderUsageRates();
   renderUsageRateModels();
   renderUsageFreshness();
@@ -13640,6 +13684,7 @@ async function loadBudget() {
   if (!isModeratorAuthorized || ownerScopeIsAll()) {
     budgetState = null;
     renderBudget();
+    if (typeof loadUsageDayLimits === "function") void loadUsageDayLimits();
     return;
   }
   try {
@@ -13649,6 +13694,8 @@ async function loadBudget() {
     budgetState = null;
   }
   renderBudget();
+  // Beside the month's ceiling, the day limits of the search (step DS-4.3).
+  if (typeof loadUsageDayLimits === "function") void loadUsageDayLimits();
 }
 
 function budgetOwnerId() {
@@ -14419,6 +14466,377 @@ tabs.forEach((tab) => {
     activateTab(availableTabs[nextIndex]);
   });
 });
+
+// --- Transparency of the day (step DS-4.3) ------------------------------------------------------
+//
+// `docs/discovery/12-topic-intake-ux.md` U2 (д), Д1-Д3; `02-product.md` FB-05 and COST-04;
+// decision R-D48; change `discovery-feedback-v1`. What the search by the topic's description
+// did and what it costs, in words made here from the codes and numbers the service sends:
+// - the banner of a draft whose issue is short or thin (Д1) and the chip of its line in the
+//   queue: «нашлось N из K», the window searched, the extra search, «материалы других тем не
+//   добавлялись»; a day of the usual sources standing in for the search says why;
+// - «Сводка дня» (Д2): the line of the search in words in place of the English diagnostics,
+//   which stay in the line's title -- the markup of `#public-feed` is not touched;
+// - the stages of the day's run -- claim, search, cutoff, issue -- in the queue's block of a
+//   day without a draft and on «Контроль выпуска», where «Собрать всё равно» and «Искать
+//   заново» stand in place of the scheduler's English line (Д3);
+// - before «Собрать черновик дня» of a day of `live` without a pool: «до N ₽» of the quick
+//   search it runs first, and who pays (R-D48);
+// - «Расходы»: the lines of the search -- its requests, Wordstat, the vectors, the grades, the
+//   brief -- and the owner's day limits of it.
+// Never «v1» or «v2» in a word; a state, never red: red is an action that broke (guide §2.4).
+
+// The reasons of a run, a pool or a day with words of their own; another code is said
+// generically -- the service sends codes, never a sentence (I-D12).
+const RUN_REASON_TOPIC_CODES = new Set([
+  "brief_changed", "policy_changed", "topic_not_allowed", "not_allowed", "stale_brief_version", "held_for_review",
+]);
+const RUN_REASON_CODES = new Set([
+  "late_operations", "lost_operations", "pages_pending", "ranking_failed", "vectors_unavailable", "grades_unavailable",
+  "grades_partial", "run_cap", "platform_cap", "fx_missing", "search_limit", "registers_stale", "early_window",
+  "feeds_only", "shortfall_round_held", "no_results", "discovery_off", "thin_day", "issue_empty", "no_run",
+  "run_failed", "run_late", "pool_lost",
+]);
+// The search or the money it needs was out of reach for a while: one sentence for all of them.
+const RUN_REASON_UNAVAILABLE_CODES = new Set([
+  "store_missing", "breaker_open", "hourly_limit", "not_configured", "billing_refused", "ranking_billing_refused",
+  "vectors_not_configured", "vectors_refused", "grades_not_configured", "not_sent", "top_up_defect",
+]);
+// The day limits in the order «Расходы» lists them; the ones per topic follow, by topic.
+const USAGE_DAY_LIMIT_ORDER = [
+  "search", "search_sync", "wordstat", "preview", "preview_sync", "brief_parse", "brief_save", "search_again", "build_anyway",
+];
+// The category of the ledger a line of the search's spend is billed under: whose unpriced
+// reasons its badge explains.
+const USAGE_DISCOVERY_CATEGORY = Object.freeze({
+  search: "search", search_sync: "search", wordstat: "search", embedding: "embedding", grades: "text", topic: "text",
+});
+
+// The price of the top-up today's «Собрать черновик дня» would run first (`top_up` of today's day).
+let topUpOffer = null;
+let topUpTicket = 0;
+// The day of `live` the release card shows (`discovery_day` of the pipeline's status).
+let opsLiveDayData = null;
+// The owner's day limits of the search for «Расходы» (`limits` of today's day).
+let usageDayLimits = null;
+let usageDayLimitsTicket = 0;
+
+function runReasonText(code) {
+  const value = String(code || "");
+  if (!value) return "";
+  if (RUN_REASON_TOPIC_CODES.has(value)) return t("runReason.topic");
+  if (RUN_REASON_CODES.has(value)) return t(`runReason.${value}`);
+  if (RUN_REASON_UNAVAILABLE_CODES.has(value)) return t("runReason.unavailable");
+  return t("runReason.other");
+}
+
+function transparencyNumber(value) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+// --- the draft: the banner and the queue's chip (Д1) ---
+
+// The lines of a draft's banner, from what it says of its search (`discovery_issue`):
+// nothing for a full issue, or for a draft the search had no part in.
+function thinDayLines(issue) {
+  if (!issue) return [];
+  if (issue.source === "fallback") {
+    const reason = runReasonText(issue.fallback);
+    return [reason ? t("thinDay.fallbackWhy", { reason }) : t("thinDay.fallback")];
+  }
+  const found = transparencyNumber(issue.found);
+  const k = transparencyNumber(issue.k);
+  const lines = [];
+  if (issue.built_anyway) {
+    lines.push(t("thinDay.builtAnyway", { found: found === null ? 0 : found, need: transparencyNumber(issue.need) || 3 }));
+  } else if (found !== null && k !== null && found < k) {
+    lines.push(t("thinDay.short", { found, k }));
+  } else {
+    return [];
+  }
+  const hours = transparencyNumber(issue.window_hours);
+  if (hours) lines.push(t(issue.round === "sent" ? "thinDay.windowRound" : "thinDay.window", { hours }));
+  else if (issue.round === "sent") lines.push(t("thinDay.round"));
+  lines.push(t("thinDay.noOthers"));
+  return lines;
+}
+
+// The banner over the draft's sources: a notice, not red (FB-05); the tip under it.
+function renderThinDayNotice(draft) {
+  const box = document.getElementById("draftThinDayNotice");
+  if (!box) return;
+  const issue = draft ? draft.discovery_issue : null;
+  const lines = thinDayLines(issue);
+  box.replaceChildren();
+  box.classList.toggle("hidden", !lines.length);
+  if (!lines.length) return;
+  box.appendChild(discoveryNode("p", "thin-day-notice__line", lines.join(" ")));
+  if (issue.source !== "fallback") box.appendChild(discoveryNode("p", "thin-day-notice__tip", t("thinDay.tip")));
+}
+
+// The chip of a draft's line in the queue: «нашлось N из K», nothing for a full issue.
+function thinDayChipText(draft) {
+  const issue = draft && draft.discovery_issue;
+  if (!issue || issue.source !== "pool") return "";
+  const found = transparencyNumber(issue.found);
+  const k = transparencyNumber(issue.k);
+  if (found === null || k === null || found >= k) return "";
+  return t("thinDay.chip", { found, k });
+}
+
+// --- «Сводка дня» (Д2) ---
+
+// The line of «Сводка дня» for a draft of the search: the issue, the window and the round of the
+// ladder, a short or thin day, a pool cut short and why -- or why the usual sources wrote it.
+function daySummaryDiscoveryText(issue) {
+  if (!issue) return "";
+  if (issue.source === "fallback") {
+    const reason = runReasonText(issue.fallback);
+    return reason ? t("daySummary.fallbackWhy", { reason }) : t("daySummary.fallback");
+  }
+  const parts = [];
+  const found = transparencyNumber(issue.found);
+  const k = transparencyNumber(issue.k);
+  parts.push(found !== null && k !== null ? t("daySummary.issue", { found, k }) : t("daySummary.pool"));
+  const hours = transparencyNumber(issue.window_hours);
+  if (hours) parts.push(t(issue.window === "extended" ? "daySummary.windowExtended" : "daySummary.window", { hours }));
+  if (issue.round === "sent") parts.push(t("daySummary.round"));
+  if (issue.built_anyway) parts.push(t("daySummary.builtAnyway"));
+  else if (issue.outcome === "short" || issue.outcome === "thin") parts.push(t("daySummary.thin"));
+  if (issue.run_state === "partial") {
+    const reason = runReasonText(issue.reason);
+    parts.push(reason ? t("daySummary.partialWhy", { reason }) : t("daySummary.partial"));
+  }
+  return parts.join(" · ");
+}
+
+// --- the stages of the day's run ---
+
+// One stage of the day's run (`stages` of the day) in words, or "" for a stage there is nothing to say of.
+function runStageText(stage) {
+  if (!stage) return "";
+  const time = liveDayTime(stage.at_local) || "—";
+  const reason = runReasonText(stage.reason);
+  if (stage.code === "claim") {
+    if (stage.status === "top_up") return t("runStage.claim.top_up", { time });
+    if (stage.status === "search_again") return t("runStage.claim.search_again", { time, attempt: Number(stage.attempt || 2) });
+    return t("runStage.claim.schedule", { time });
+  }
+  if (stage.code === "search") {
+    if (stage.status === "top_up") return t("runStage.search.top_up", { count: Number(stage.count || 0) });
+    if (stage.status === "due") return t("runStage.search.due", { time });
+    if (stage.status === "sending") return t("runStage.search.sending");
+    if (stage.status === "sent") return t("runStage.search.sent");
+    if (stage.status === "skipped" || stage.status === "not_sent") {
+      return reason ? t("runStage.search.skippedWhy", { reason }) : t("runStage.search.skipped");
+    }
+    if (stage.status === "none") return reason ? t("runStage.search.noneWhy", { reason }) : t("runStage.search.none");
+    return "";
+  }
+  if (stage.code === "cutoff") {
+    if (stage.status === "due") return t("runStage.cutoff.due", { time });
+    if (stage.status === "ready") return t("runStage.cutoff.ready");
+    if (stage.status === "partial") return reason ? t("runStage.cutoff.partialWhy", { reason }) : t("runStage.cutoff.partial");
+    if (stage.status === "failed") return reason ? t("runStage.cutoff.failedWhy", { reason }) : t("runStage.cutoff.failed");
+    return "";
+  }
+  if (stage.code === "issue") {
+    const found = Number(stage.found || 0);
+    if (stage.status === "thin") return t("runStage.issue.thin", { found, need: Number(stage.need || 3) });
+    if (stage.status === "short") return t("runStage.issue.short", { found, k: Number(stage.k || 0) });
+    if (stage.status === "full") return t("runStage.issue.full", { found, k: Number(stage.k || 0) });
+  }
+  return "";
+}
+
+// The stages of the day's run as a list, or `null` when there is no run to tell of.
+function runStagesNode(day) {
+  const stages = day && Array.isArray(day.stages) ? day.stages : [];
+  const lines = stages.map(runStageText).filter(Boolean);
+  if (!lines.length) return null;
+  const box = discoveryNode("div", "run-stages");
+  box.appendChild(discoveryNode("p", "run-stages__title", t("runStage.title")));
+  const list = discoveryNode("ol", "run-stages__list");
+  lines.forEach((line) => list.appendChild(discoveryNode("li", "run-stages__item", line)));
+  box.appendChild(list);
+  return box;
+}
+
+// --- the price of «Собрать черновик дня» (R-D48) ---
+
+function topUpPayerText(offer) {
+  if (offer.payer === "platform") return t("topUp.payer.platform");
+  // The administrator on a moderator's desk does not pay for it.
+  return !isAdmin || ownerScope === OWNER_SCOPE_OWN ? t("topUp.payer.own") : t("topUp.payer.owner");
+}
+
+// What «Собрать черновик дня» runs first on a day of `live` without a pool, and its price: "" for any other day.
+function topUpHintText(day) {
+  const offer = day && day.top_up;
+  if (!offer) return "";
+  const queries = Number(offer.queries || 5);
+  if (offer.price_rub === null || offer.price_rub === undefined || offer.price_rub === "") {
+    return t("topUp.priceUnknown", { queries });
+  }
+  return t("topUp.price", { queries, price: catalogRub(offer.price_rub), payer: topUpPayerText(offer) });
+}
+
+function renderTopUpPrice() {
+  const hint = document.getElementById("generateTopUpPrice");
+  if (!hint) return;
+  const text = !ownerScopeIsAll() && topUpOffer ? topUpHintText({ top_up: topUpOffer }) : "";
+  hint.textContent = text;
+  // What the bound is made of, a hover away.
+  if (text) hint.setAttribute("title", t("topUp.parts"));
+  else hint.removeAttribute("title");
+  hint.classList.toggle("hidden", !text);
+}
+
+// Today's day of the owner, read for the button «Собрать черновик дня»: it writes today's draft.
+async function loadTopUpPrice() {
+  topUpTicket += 1;
+  const ticket = topUpTicket;
+  topUpOffer = null;
+  renderTopUpPrice();
+  if (!isModeratorAuthorized || ownerScopeIsAll() || !deskToday) return;
+  try {
+    const known = deskLiveDay && deskLiveDay.date === deskToday ? deskLiveDay : null;
+    const day = known || await apiFetch(liveDayPath(deskToday));
+    if (ticket !== topUpTicket) return;
+    topUpOffer = day && day.mode === "live" && day.top_up ? day.top_up : null;
+  } catch (_) {
+    // The search off on the service, a day that did not load: the button says what it always said.
+    if (ticket === topUpTicket) topUpOffer = null;
+  }
+  renderTopUpPrice();
+}
+
+// --- «Контроль выпуска» (Д3) ---
+
+// The scheduler's line of a day of `live` waiting for the moderator, in words: its English
+// diagnostics stay in the line's title.
+function pipelineStageWords(stage, data) {
+  if (!stage || stage.code !== "discovery_day") return "";
+  const day = data && data.discovery_day;
+  if (day && day.state === "thin") {
+    const found = Number(day.found || 0);
+    return found
+      ? t("liveDay.thin", { label: liveDayLabel(day), found, need: Number(day.need || 3) })
+      : t("liveDay.empty", { label: liveDayLabel(day) });
+  }
+  if (day && day.state === "no_pool") return t("liveDay.noPool");
+  return t("opsDay.waiting");
+}
+
+// The day of `live` without its draft on the release card: what the search did, the stages of its
+// run, «Собрать всё равно» and «Искать заново» -- the block of the queue's day, the same buttons.
+function renderOpsLiveDay(data) {
+  opsLiveDayData = data && data.discovery_day && data.discovery_day.mode === "live" ? data.discovery_day : null;
+  const box = document.getElementById("opsLiveDay");
+  if (!box) return;
+  box.replaceChildren();
+  const day = opsLiveDayData;
+  if (!day || ownerScopeIsAll()) {
+    box.classList.add("hidden");
+    return;
+  }
+  let block = liveDayNode(day);
+  if (!block) {
+    // A pool not yet written into a draft.
+    block = discoveryNode("div", "notice live-day");
+    block.setAttribute("role", "status");
+    block.appendChild(discoveryNode("p", "live-day__line", t("opsDay.pool")));
+    const stages = runStagesNode(day);
+    if (stages) block.appendChild(stages);
+  }
+  box.appendChild(block);
+  box.classList.remove("hidden");
+}
+
+// The language switched: the same day, its words again.
+function rerenderOpsLiveDay() {
+  renderOpsLiveDay(opsLiveDayData ? { discovery_day: opsLiveDayData } : null);
+}
+
+// --- «Расходы»: the lines of the search and its day limits (COST-04) ---
+
+// The spend of the period on the search by the topic's description, a line a step it paid for.
+function usageDiscoveryGroup() {
+  const lines = usageSummary && Array.isArray(usageSummary.by_discovery) ? usageSummary.by_discovery : [];
+  const rows = lines.map((entry) => usageRow(
+    t(`usage.discovery.line.${entry.line}`),
+    entry.totals,
+    usageTokenLine(entry),
+    usageBadgesFor(entry, (reason) => reason.category === USAGE_DISCOVERY_CATEGORY[entry.line]),
+  ));
+  return rows.length ? usageGroup("usage.group.discovery", rows) : null;
+}
+
+function usageDayLimitItem(label, entry) {
+  const used = Number(entry.used || 0);
+  const cap = Number(entry.cap || 0);
+  const item = discoveryNode("li", "usage-limits__item");
+  item.appendChild(discoveryNode("span", "usage-limits__name", label));
+  const value = discoveryNode("span", "usage-limits__value", t("usage.limits.value", { used, cap }));
+  // A limit spent is the accent, not red: nothing broke (guide §2.4).
+  if (used >= cap) {
+    value.classList.add("is-spent");
+    value.appendChild(discoveryNode("span", "usage-limits__spent", ` · ${t("usage.limits.spent")}`));
+  }
+  item.appendChild(value);
+  return item;
+}
+
+function renderUsageDayLimits() {
+  const card = document.getElementById("usageDayLimits");
+  const list = document.getElementById("usageDayLimitsList");
+  if (!card || !list) return;
+  const day = usageDayLimits;
+  list.replaceChildren();
+  card.classList.toggle("hidden", !day);
+  if (!day) return;
+  const lede = document.getElementById("usageDayLimitsLede");
+  if (lede) lede.textContent = t("usage.limits.lede", { date: formatDeskDay(day.limits_day || day.date) });
+  const limits = day.limits || {};
+  USAGE_DAY_LIMIT_ORDER.forEach((name) => {
+    if (limits[name]) list.appendChild(usageDayLimitItem(t(`usage.limits.${name}`), limits[name]));
+  });
+  (Array.isArray(day.topic_limits) ? day.topic_limits : []).forEach((entry) => {
+    const label = localizedField(entry, "topic_label", "topic_label_en") || String(entry.topic || "");
+    list.appendChild(usageDayLimitItem(t(`usage.limits.${entry.name}`, { label }), entry));
+  });
+  const note = document.getElementById("usageDayLimitsNote");
+  if (note) {
+    // In the shadow the platform pays for the search: its lines are not in the owner's spend.
+    const shadow = day.mode === "shadow";
+    note.textContent = shadow ? t("usage.limits.shadow") : "";
+    note.classList.toggle("hidden", !shadow);
+  }
+}
+
+// The owner's day of the search today: its limits -- spent in the shadow too -- for «Расходы».
+async function loadUsageDayLimits() {
+  usageDayLimitsTicket += 1;
+  const ticket = usageDayLimitsTicket;
+  usageDayLimits = null;
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
+    renderUsageDayLimits();
+    return;
+  }
+  // The limits are always today's, whatever day the route is asked about.
+  const date = deskToday || new Date().toISOString().slice(0, 10);
+  try {
+    const day = await apiFetch(liveDayPath(date));
+    if (ticket !== usageDayLimitsTicket) return;
+    usageDayLimits = day && day.mode && day.mode !== "off" && day.limits_day ? day : null;
+  } catch (_) {
+    // The search off on the service, or for this owner: there are no limits of it to show.
+    if (ticket === usageDayLimitsTicket) usageDayLimits = null;
+  }
+  renderUsageDayLimits();
+}
 
 // --- new passwords: the rule, the strength meter, the generator ---
 //
