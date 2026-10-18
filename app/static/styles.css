@@ -4532,6 +4532,74 @@ a.shadow-source__title { color: var(--md-sys-color-primary); }
 .usage-limits__value { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .usage-limits__value.is-spent { color: var(--accent-dark); font-weight: 600; }
 
+/* The sources of a draft of the search (step DS-4.2) -------------------------------------------------
+   Under each headline of «Источники»: the site, how old, the language, the story, «Почему» -- quiet
+   lines (guide §3, body-small) -- then text buttons (§7.1): «Не по теме…» opens a menu of six reasons
+   (§7.11) under its button, «Исключить сайт…» and «Другое…» a panel under the source. The marked
+   count and «Перегенерировать без них» -- tonal, the desk's one filled button stays «Одобрить» (§1)
+   -- close the list. A state, never red (§2.4): a mark, an excluded site, a site outside the
+   catalogue; a site, a headline and the owner's words wrap inside their line at 320 px (§8). */
+.feedback-note { margin: 0 0 8px; color: var(--ink-soft); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.feedback-sources { min-width: 0; }
+/* A list item still: its number stands before the headline, the lines below it. */
+.feedback-source { min-width: 0; }
+.feedback-source__title { overflow-wrap: anywhere; }
+span.feedback-source__title { color: var(--ink); font-weight: 650; }
+/* Heard, not seen: a link of the open web says it opens a new tab. */
+.feedback-new-tab {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.feedback-source__meta,
+.feedback-source__why { margin: 4px 0 0; color: var(--ink-soft); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.feedback-source__why { color: var(--md-sys-color-on-surface); }
+.feedback-source__actions { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; margin-top: 4px; min-width: 0; }
+.feedback-mark,
+.feedback-excluded,
+.feedback-off-catalog { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.feedback-mark { color: var(--md-sys-color-on-primary-container); font-weight: 650; }
+.feedback-excluded { color: var(--md-sys-color-on-primary-container); }
+.feedback-off-catalog { color: var(--ink-soft); }
+/* The menu of reasons opens from the left edge of its button: the list starts at the card's left.
+   Its rows are a menu's, not the sources' -- no padding, no divider of `.sources li`. */
+.feedback-menu .md-menu { left: 0; right: auto; }
+.feedback-menu .md-menu li { padding: 0; border-bottom: 0; }
+.feedback-panel {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: var(--md-sys-shape-medium);
+  background: var(--md-sys-color-surface-container-low);
+  min-width: 0;
+}
+.feedback-panel__title { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.feedback-panel__text,
+.feedback-panel__hint { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.feedback-panel__hint { color: var(--ink-soft); }
+.feedback-panel__label { font-weight: 650; }
+.feedback-panel__input { width: 100%; box-sizing: border-box; }
+.feedback-panel__scope { display: grid; gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.feedback-panel__choice { display: flex; gap: 8px; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
+.feedback-panel__actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.feedback-marked {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+.feedback-marked__text { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+
 /* Level P (step DS-4.4b): why «Одобрить» waits, and the doubtful matches of a
    name on a card and in the desk's queue. Attention, not failure: a match
    waiting for a decision is work, so the warning colour marks the words alone. */

@@ -90,6 +90,11 @@ from tests import _frontend as fe
         ("catalog is full: 40 sources at most", 409, "catalog_full"),
         ("catalog address must be a site's address: a domain name, with a path for a section", 422, "catalog_address_invalid"),
         ("source is excluded by the topic policy: its site cannot be a source", 409, "source_excluded"),
+        # The sources of a draft of the search (step DS-4.2, `app/discovery/feedback.py`).
+        ("discovery sources are only on a draft written from the search", 409, "discovery_not_pool_draft"),
+        ("no source of the draft is marked", 409, "discovery_nothing_marked"),
+        ("source mark is invalid: the owner's words go with the reason other alone", 422, "source_mark_invalid"),
+        ("mark not found", 404, "not_found"),
         ("site is excluded from this topic or its niche: restore it first", 409, "catalog_site_excluded"),
         ("catalog rebuild is unavailable: brief_unchanged", 409, "catalog_rebuild_unavailable"),
         ("catalog price changed: 0.55 RUB at most now", 409, "catalog_price_changed"),

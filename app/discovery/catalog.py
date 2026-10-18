@@ -196,7 +196,8 @@ logger = logging.getLogger(__name__)
 
 # --- the rows -------------------------------------------------------------------------------
 
-# What a row of `owner_sources` is (`kind`): `off_catalog` is step 4.2's.
+# What a row of `owner_sources` is (`kind`). A site outside the catalogue is no row: the desk
+# tells it by its host, and «Добавить в каталог» is `add_source` (step 4.2, `app/discovery/feedback.py`).
 KIND_CATALOG = "catalog"
 KIND_EXCLUDED = "excluded"
 

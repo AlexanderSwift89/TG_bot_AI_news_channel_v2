@@ -183,8 +183,10 @@ def test_every_route_of_v2_waits_for_discovery_enabled_and_the_policy_routes_do_
     # 26 with the shadow's comparison (step DS-3.8b): read, mark, rate, and the
     # administrator's summary of gate G-S3. 29 with the day of `live` on the desk
     # (step DS-3.7): read it, «Искать заново», «Собрать всё равно»; 30 with level P's
-    # queue of doubtful matches (the review of step DS-4.4b).
-    assert len(routes) == 30
+    # queue of doubtful matches (the review of step DS-4.4b). 35 with the sources of a
+    # draft of the search (step DS-4.2): a mark and its withdrawal, «Исключить сайт…»,
+    # «Добавить в каталог», «Перегенерировать без отмеченных».
+    assert len(routes) == 35
     assert POLICY_ROUTES <= set(routes)
     for key, route in sorted(routes.items()):
         assert _depends_on(route.dependant, discovery_available) is (key not in POLICY_ROUTES), key

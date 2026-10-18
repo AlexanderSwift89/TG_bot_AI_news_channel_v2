@@ -14,6 +14,10 @@ from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, m
 from app.auth_accounts import AccountError, normalize_email
 from app.discovery.brief import ANSWER_MAX_CHARS, MAX_ANSWERS, SOURCE_MAX_CHARS
 from app.discovery.disputes import COMMENT_MAX_CHARS as DISPUTE_COMMENT_MAX_CHARS
+from app.discovery.feedback import NOTE_MAX_CHARS as FEEDBACK_NOTE_MAX_CHARS
+from app.discovery.feedback import NOTE_WITHOUT_OTHER as FEEDBACK_NOTE_WITHOUT_OTHER
+from app.discovery.feedback import REASON_OTHER as FEEDBACK_REASON_OTHER
+from app.discovery.fetcher import MAX_URL_CHARS
 from app.leads import (
     CLOSED_REASONS,
     INTERESTS,
@@ -348,6 +352,41 @@ class ShadowRatingRequest(BaseModel):
     """The owner's choice between the two lists of the comparison, by the side they were shown on: «А», «Б» or the same."""
 
     choice: str = Field(pattern=r"^(A|B|same)$")
+
+
+# A source of a draft of a pool is named by its address as the draft links it:
+# an address the fetcher took, so no longer than it takes one.
+SOURCE_URL_MAX_CHARS = MAX_URL_CHARS
+
+
+class SourceMarkRequest(BaseModel):
+    """«Не по теме…» on a source of the owner's draft of a pool (step DS-4.2): one of FB-03's six reasons, and for
+    «Другое…» the owner's words, 200 characters at most -- never with another reason."""
+
+    url: str = Field(min_length=1, max_length=SOURCE_URL_MAX_CHARS)
+    reason: Literal["off_topic", "outdated", "advertising", "duplicate", "unreliable", "other"]
+    note: str | None = Field(default=None, max_length=FEEDBACK_NOTE_MAX_CHARS)
+
+    @model_validator(mode="after")
+    def _note_with_other_alone(self) -> SourceMarkRequest:
+        words = " ".join((self.note or "").split())
+        if words and self.reason != FEEDBACK_REASON_OTHER:
+            raise ValueError(FEEDBACK_NOTE_WITHOUT_OTHER)
+        self.note = words or None
+        return self
+
+
+class SourceExcludeRequest(BaseModel):
+    """«Исключить сайт…» of a source of the owner's draft of a pool: from the run's topic, or every topic of the niche."""
+
+    url: str = Field(min_length=1, max_length=SOURCE_URL_MAX_CHARS)
+    scope: Literal["topic", "niche"] = "topic"
+
+
+class SourceCatalogRequest(BaseModel):
+    """«Добавить в каталог»: the site of a source of the owner's draft of a pool, for the run's topic."""
+
+    url: str = Field(min_length=1, max_length=SOURCE_URL_MAX_CHARS)
 
 
 class MentionDecisionRequest(BaseModel):

@@ -89,7 +89,10 @@ DRAFT = {
     # labels the card with the first and draws its buttons from the second
     # (`owner-scoped-desk-v1`). `level_p` -- whether level P of the topic
     # policy lets «Одобрить» through, and which sources hold it back (DS-4.4b).
+    # `discovery` -- what each source of a draft the search wrote is, and the
+    # owner's marks on it; `None` for a draft of v1 (DS-4.2).
     "owner": "dict|null", "site_allowed": "bool", "level_p": "dict", "parent_draft_id": "str|null",
+    "discovery": "dict|null",
     "prompt_logs": "list", "publication_id": "int|null", "publication_post_date": "str|null",
     "publication_visibility": "str|null", "regenerate_attempts": "int", "scheduled_post_date": "str|null",
     "scheduled_publish_at": "str|null", "scheduled_publish_at_local": "str|null", "skip_reason": "str|null",

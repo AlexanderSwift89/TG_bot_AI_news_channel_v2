@@ -452,7 +452,11 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # DS-3.8b) -- a person's judgement, the acceptance metric of G-S3: never the token.
     # 41: «Искать заново» and «Собрать всё равно» of a day of `live` (step DS-3.7):
     # both spend the owner's money and a unit of their day -- a named person.
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 41
+    # 46: the five actions on the sources of a draft of the search (step DS-4.2) --
+    # a mark and its withdrawal are a person's judgement, the inputs of R-D24 and
+    # FB-08; «Исключить сайт…» and «Добавить в каталог» change what the service
+    # fetches; «Перегенерировать без отмеченных» spends the owner's money.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 46
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

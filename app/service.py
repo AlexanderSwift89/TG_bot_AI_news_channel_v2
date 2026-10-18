@@ -61,6 +61,7 @@ from app.discovery.desk import (
 )
 from app.discovery.embeddings import EmbeddingClient
 from app.discovery.extract import AUTHOR_LEAD_MAX
+from app.discovery.feedback import FeedbackDesk
 from app.discovery.job import DiscoveryJob
 from app.discovery.limits import KIND_BUILD_ANYWAY
 from app.discovery.planner import ClientWordstat, QueryPlanner
@@ -330,6 +331,10 @@ class AINewsService:
         # it -- the draft from the pool, a wait, the owner's fallback -- and the
         # texts a decision on such a draft keeps 72 hours more.
         self.discovery_desk = DiscoveryDesk(self)
+        # The sources of a draft of a pool on the desk (step DS-4.2): what each one
+        # is, the owner's marks on them, and the rules the marks make for the
+        # owner's next runs (R-D24) -- the trust of a site the ranking reads.
+        self.discovery_feedback = FeedbackDesk(self)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -1997,6 +2002,30 @@ class AINewsService:
         # A decision on a draft of a pool keeps its texts 72 hours more (R-D7, step DS-3.6b).
         self.discovery_desk.decided(draft_id, action)
         return result
+
+    def regenerate_without_marked(
+        self,
+        draft_id: str,
+        *,
+        owner_account_id: str,
+        request_id: str,
+        actor: str,
+        comment_text: str | None = None,
+    ) -> dict[str, str | None]:
+        """«Перегенерировать без отмеченных» (step DS-4.2, FB-09): a regeneration of the owner's draft of a pool.
+
+        The same regeneration as «Перегенерировать» -- a new version from the
+        same pool, no new search (COST-02) -- with the addresses the owner marked
+        «не по теме» on the issue, and those of a site excluded since, left out
+        (`FeedbackDesk.regeneration_without`). Refused before anything is spent:
+        another owner's draft (404), a draft of v1, an owner out of `live`, the
+        pool gone, nothing of the draft marked.
+        """
+
+        without = self.discovery_feedback.regeneration_without(owner_account_id, draft_id)
+        return self.drafts.moderate_with_result(
+            draft_id, request_id, "regenerate", actor, comment_text, pool_without=without
+        )
 
     def select_draft_cover(
         self,

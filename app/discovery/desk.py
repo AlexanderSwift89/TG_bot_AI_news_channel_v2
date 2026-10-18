@@ -50,7 +50,10 @@ of v2 is paid for):
 - a regeneration of a draft of a pool (`regenerate`) is written from the same
   pool, its run and its owner checked, with no new search (COST-02); a pool
   gone -- expired, a search file lost, another owner's run -- is the owner's
-  fallback (U-3): `v1` regenerates as v1 does, `thin_day` refuses;
+  fallback (U-3): `v1` regenerates as v1 does, `thin_day` refuses.
+  «Перегенерировать без отмеченных» (step DS-4.2, `app/discovery/feedback.py`)
+  is the same regeneration with the marked addresses left out of the issue
+  and their places refilled from the pool's reserve (`issue_without`);
 - «Собрать черновик дня» (`manual_decision`) takes the newest pool of the
   day; a day without one is topped up first, before the generation's lock
   (`top_up_before_generation`, R-D13): a run of at most five synchronous
@@ -80,7 +83,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
@@ -93,7 +96,7 @@ from app.discovery import limits, modes
 from app.discovery.catalog import rub_text
 from app.discovery.extract import author_lead, text_language
 from app.discovery.prices import top_up_price
-from app.discovery.ranking import FALLBACKS, THIN_FLOOR, load_profile
+from app.discovery.ranking import FALLBACKS, THIN_FLOOR, load_params, load_profile
 from app.discovery.runs import (
     ACTIVE_STATES,
     BATCH_DUE,
@@ -108,7 +111,8 @@ from app.discovery.runs import (
     text_ref_of,
 )
 from app.discovery.schedule import load_schedule
-from app.discovery.shadow import issue_of, selection_k
+from app.discovery.scoring import POOL_RESERVE
+from app.discovery.shadow import FEATURE_POOL, issue_of, selection_k
 from app.discovery.store import POOL_STATES, PoolEntry, TextRef, read_pool
 from app.ingestion import canonicalize_url, dedup_signature, quality_score
 from app.material import parse_metadata
@@ -176,6 +180,8 @@ META_FALLBACK = "discovery_fallback"
 META_BUILT_ANYWAY = "discovery_built_anyway"
 # The run's first reason of a pool that is `partial` (`counters_json.reasons`): a code, for «Сводка дня» (step DS-4.3).
 META_REASON = "discovery_run_reason"
+# «Перегенерировать без отмеченных» (step DS-4.2): how many sources of the issue the new version left out.
+META_WITHOUT = "discovery_without"
 # `round` -- whether the shortfall round went: the banner says «сделали дополнительный поиск» (step DS-4.3).
 _LADDER_KEYS = ("outcome", "found", "k", "need", "window", "window_hours", "round")
 
@@ -341,13 +347,58 @@ def chosen_items(raw_items: Sequence[RawNewsItem]) -> list[NormalizedNewsItem]:
     return chosen
 
 
-def _language(entry: PoolEntry) -> Language:
+def entry_language(entry: PoolEntry) -> Language:
+    """A source's language as a post and the desk name it: Russian, or the other one."""
+
     value = (entry.language or "").strip().lower()
     if value.startswith("ru"):
         return "ru"
     if value:
         return "en"
     return "ru" if text_language(entry.title) == "ru" else "en"
+
+
+def issue_without(entries: Sequence[PoolEntry], k: int, without: Collection[str], *, domain_cap: int) -> list[PoolEntry]:
+    """The issue of a pool less the addresses in `without`, each place it loses refilled from the pool's reserve.
+
+    «Перегенерировать без отмеченных» (step DS-4.2, FB-09). The reserve is the
+    stories the ranking placed under the issue, in the order MMR would have
+    gone on (`features.pool = "reserve"`, step DS-3.3): the first one there of
+    the lost place's language is taken -- the issue's quota as it stood --
+    else the first one at all; never a site past `domain_cap` sources, never an
+    address left out. Places the reserve cannot fill stay empty: a shorter
+    issue, never a source of another topic (`05` §3.5). A pool ranked without
+    places refills from its order alone.
+    """
+
+    issue = issue_of(entries, k)
+    kept = [entry for entry in issue if entry.url not in without]
+    lost = [entry for entry in issue if entry.url in without]
+    if not lost:
+        return kept
+    taken = {entry.url for entry in issue}
+    placed = any(isinstance(entry.features.get(FEATURE_POOL), str) for entry in entries)
+    reserve = [
+        entry
+        for entry in sorted(entries, key=lambda entry: entry.rank if entry.rank is not None else 10**9)
+        if entry.url not in taken
+        and entry.url not in without
+        and canonicalize_url(str(entry.url or ""))
+        and (not placed or entry.features.get(FEATURE_POOL) == POOL_RESERVE)
+    ]
+    sites: dict[str, int] = {}
+    for entry in kept:
+        sites[entry.host] = sites.get(entry.host, 0) + 1
+    for gone in lost:
+        language = entry_language(gone)
+        fits = [entry for entry in reserve if sites.get(entry.host, 0) < domain_cap]
+        found = next((entry for entry in fits if entry_language(entry) == language), None) or (fits[0] if fits else None)
+        if found is None:
+            break
+        reserve.remove(found)
+        kept.append(found)
+        sites[found.host] = sites.get(found.host, 0) + 1
+    return kept
 
 
 def _published(entry: PoolEntry, run: DayRun) -> datetime:
@@ -789,6 +840,7 @@ class DiscoveryDesk:
         fallback_image_url: str | None,
         fallback_body_en: str | None,
         topic_snapshot: TopicSnapshot | None,
+        without: Collection[str] = (),
     ) -> Draft | None:
         """A regeneration of a draft of a pool: the same pool, no new search (COST-02). `None` -- the regeneration of v1.
 
@@ -799,6 +851,11 @@ class DiscoveryDesk:
         v1, `thin_day` refuses. The search file's lock is never taken under
         `db.lock`: the legacy `moderate` holds it through a regeneration, and is
         told so plainly.
+
+        `without` -- «Перегенерировать без отмеченных» (step DS-4.2, FB-09):
+        the addresses the new version leaves out, their places refilled from
+        the pool's reserve (`issue_without`); an issue left with no source is
+        refused, never written.
         """
 
         account = owner_account_id or self.service.admin_account_id
@@ -812,6 +869,16 @@ class DiscoveryDesk:
             if self.fallback_of(account) == FALLBACK_V1:
                 return None
             raise ValueError(POOL_GONE_DETAIL)
+        metadata = {"regenerated_from": parent_draft_id}
+        entries = None
+        if without:
+            issue = self.issue(pooled)
+            entries = issue_without(
+                pooled.entries, selection_k(pooled.run.params), without, domain_cap=load_params(self.service.db).domain_cap
+            )
+            if not entries:
+                raise ValueError(ISSUE_EMPTY_DETAIL)
+            metadata[META_WITHOUT] = str(sum(1 for entry in issue if entry.url in without))
         return self.write_draft(
             pooled,
             scheduled_post_date=scheduled_post_date,
@@ -820,10 +887,11 @@ class DiscoveryDesk:
             moderation_deadline_floor=moderation_deadline_floor,
             parent_draft_id=parent_draft_id,
             regenerate_attempts=regenerate_attempts,
-            extra_metadata={"regenerated_from": parent_draft_id},
+            extra_metadata=metadata,
             fallback_image_url=fallback_image_url,
             fallback_body_en=fallback_body_en,
             topic_snapshot=topic_snapshot,
+            entries=entries,
         )
 
     def leads_of_draft(self, draft_id: str) -> dict[str, str] | None:
@@ -996,7 +1064,7 @@ class DiscoveryDesk:
                     source_name=SOURCE_NAME,
                     title=" ".join(str(entry.title or "").split()) or url,
                     url=url,
-                    language=_language(entry),
+                    language=entry_language(entry),
                     published_at=_published(entry, run),
                     summary=lead,
                 )
@@ -1033,16 +1101,18 @@ class DiscoveryDesk:
         fallback_image_url: str | None = None,
         fallback_body_en: str | None = None,
         topic_snapshot: TopicSnapshot | None = None,
+        entries: Sequence[PoolEntry] | None = None,
     ) -> Draft:
         """The day's draft from the pool's issue, through `ingest_and_prepare` -- `preselected`, nothing stored in `news_*`.
 
         Called under `generation_lock` -- the tick's, or the generation's of
         the desk -- with `db.lock` free: the texts are read from the search
-        file first, then the model writes.
+        file first, then the model writes. `entries` -- the sources chosen
+        already, in their order (`issue_without`); the pool's issue otherwise.
         """
 
         run = pooled.run
-        items, refs = self.sources(run, self.issue(pooled))
+        items, refs = self.sources(run, self.issue(pooled) if entries is None else entries)
         if not items:
             raise ValueError(ISSUE_EMPTY_DETAIL)
         metadata = {**self.metadata(pooled, items, refs), **dict(extra_metadata or {})}

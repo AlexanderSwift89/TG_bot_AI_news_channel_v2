@@ -950,9 +950,10 @@ class Database:
             -- searched with `site:`. `kind` -- what the row is: 'catalog' (a
             -- source of the topic), 'excluded' (a site the owner excluded,
             -- B13: nothing of it is fetched or kept for the topic; filed under
-            -- the niche's slug, it is excluded from every topic of the niche)
-            -- or 'off_catalog' (a site a run found outside the catalogue, which
-            -- the desk offers to add, step 4.2). `state` -- the catalogue's
+            -- the niche's slug, it is excluded from every topic of the niche).
+            -- A site a run found outside the catalogue is no row: the desk
+            -- tells it by its host and offers «Добавить в каталог», which
+            -- writes a 'catalog' row (step 4.2). `state` -- the catalogue's
             -- machine, its names step 2.8's; `checked_at`, `next_check_at`,
             -- `failures` and `error` (a code) are its schedule. `origin` --
             -- where the source came from: the brief's examples (B12), the

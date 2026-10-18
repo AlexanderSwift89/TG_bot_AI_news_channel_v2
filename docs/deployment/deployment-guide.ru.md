@@ -1184,8 +1184,8 @@ docker compose --env-file .release.env -f compose.production.yml exec -T api pyt
 новой базе»).
 
 **Схема S2 Discovery v2 (change `discovery-retrieval-v1`, шаг DS-2.1a, релиз волны 2 этапа 2)** —
-четыре таблицы каталога и прогонов: `owner_sources` (каталог источников темы, исключённые сайты,
-источники «вне каталога»), `discovery_runs` (прогоны дня: владелец, плательщик, версии брифа и
+четыре таблицы каталога и прогонов: `owner_sources` (каталог источников темы и исключённые
+сайты), `discovery_runs` (прогоны дня: владелец, плательщик, версии брифа и
 политики, состояние), `discovery_operations` (оплаченные отложенные операции поиска: строка пишется
 до отправки запроса) и `discovery_quota_days` (дневные счётчики лимитов владельца). Аддитивна, как
 S1: `CREATE TABLE IF NOT EXISTS` при старте, шага в `app/migrations.py` нет, `user_version` остаётся

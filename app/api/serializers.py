@@ -430,6 +430,11 @@ class Serializers:
             "manual_edit_count": metadata.get("manual_edit_count"),
             "manual_day_post": metadata.get("manual_day_post") == "true",
             "source_links": source_links,
+            # Discovery v2 (step DS-4.2): what each source of a draft the search
+            # wrote is, and the owner's marks on it -- `None` for a draft of v1
+            # and outside the owner's effective `live`. `source_links` above
+            # stays the shape every reader of a draft knows.
+            "discovery": self.service.discovery_feedback.draft_view(row, regenerate_allowed="regenerate" in actions),
             "allowed_actions": list(actions),
             "created_at": row["created_at"],
             "moderation_deadline_at": row["moderation_deadline_at"],

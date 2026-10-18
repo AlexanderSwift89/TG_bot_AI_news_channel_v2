@@ -155,6 +155,14 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d == "discovery pool of the draft is gone", status.HTTP_409_CONFLICT, "discovery_pool_gone"),
     (lambda d: d == "discovery is not live for this owner", status.HTTP_409_CONFLICT, "discovery_not_live"),
     (lambda d: d.startswith("search again is unavailable"), status.HTTP_409_CONFLICT, "search_again_unavailable"),
+    # The sources of a draft of the search (step DS-4.2, `app/discovery/
+    # feedback.py`): a draft of v1 has none to mark; «Перегенерировать без
+    # отмеченных» with nothing of the draft marked. Conflicts: the request is
+    # well formed, the draft is not what it asks of. A mark that is not one --
+    # its reason, the owner's words without «Другое…», a scope -- is malformed.
+    (lambda d: d == "discovery sources are only on a draft written from the search", status.HTTP_409_CONFLICT, "discovery_not_pool_draft"),
+    (lambda d: d == "no source of the draft is marked", status.HTTP_409_CONFLICT, "discovery_nothing_marked"),
+    (lambda d: d.startswith("source mark is invalid"), status.HTTP_422_UNPROCESSABLE_CONTENT, "source_mark_invalid"),
     # "Everybody" is a listing notion: a card, a save or an action belongs to one
     # owner, and `?owner=all` names none of them. Every such refusal ends the
     # same way, so one rule covers the settings, a budget and a surface.
@@ -200,6 +208,8 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
         "run not found",
         # An entry a material does not name doubtfully (level P, step DS-4.4b).
         "mention not found",
+        # A mark of another owner, or of another issue than the draft's (step DS-4.2).
+        "mark not found",
     }, status.HTTP_404_NOT_FOUND, "not_found"),
     # The slug in a channel showcase's address (`channel-showcase-v1`).
     (lambda d: d.startswith("showcase slug must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "showcase_slug_invalid"),

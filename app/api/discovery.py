@@ -28,6 +28,13 @@ Starlette matches in the order of registration.
   for the post date, codes and numbers; «Искать заново» and «Собрать всё
   равно» of one run on `SIGNED_SCOPE`, both paid by the owner and counted in
   their day (R-D21). Another owner's run -- its pool -- is `404 not_found`.
+- The sources of a draft of the search (step DS-4.2, `app/discovery/
+  feedback.py`): what each is comes with the draft (`discovery`, the desk's
+  serializer); «Не по теме…» and «Отменить», «Исключить сайт…», «Добавить в
+  каталог» and «Перегенерировать без отмеченных» on `SIGNED_SCOPE` -- a
+  person's judgement, the catalogue's rules, the owner's money. Another
+  owner's draft, a mark of another issue: `404 not_found`; the catalogue's
+  two actions leave the catalogue's events in the security journal.
 - The administrator -- `admin_auth`, which refuses the operations token that
   `moderator_auth` would count as an administrator: the queue of versions and
   disputes awaiting them, the decision on a version (with the catalogue's
@@ -79,6 +86,7 @@ its name, so the payloads say `category`, never `primary_code`.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from time import time_ns
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, status
@@ -100,9 +108,13 @@ from app.api.requests import (
     DisputeDecisionRequest,
     DisputeRequest,
     MentionDecisionRequest,
+    ModerationActionRequest,
     PublisherRefusalRequest,
     ShadowLabelRequest,
     ShadowRatingRequest,
+    SourceCatalogRequest,
+    SourceExcludeRequest,
+    SourceMarkRequest,
 )
 from app.api.serializers import (
     brief_card,
@@ -133,6 +145,7 @@ from app.discovery.brief import (
 )
 from app.discovery.catalog import rub_micros, rub_text
 from app.discovery.disputes import COMMENT_MAX_CHARS, DisputeDesk
+from app.discovery.feedback import DraftSources
 from app.discovery.limits import local_day
 from app.discovery.policy import decisions as journal
 from app.discovery.policy import mention_check
@@ -768,6 +781,148 @@ def discovery_build_anyway(
         **result,
         "previous_draft_id": result.get("previous_draft_id") or None,
         "message": f"daily draft for {result['post_date']} is built from the search's few stories and queued for moderation",
+    }
+
+
+# --- the owner: the sources of a draft of the search (step DS-4.2) -------------------------------------
+#
+# A draft the pool of a run wrote, in its owner's effective `live`
+# (`app/discovery/feedback.py`): «Не по теме…» with its reason and «Отменить»,
+# «Исключить сайт…», «Добавить в каталог», «Перегенерировать без отмеченных».
+# Each answers with the draft's field `discovery` as the desk then reads it.
+# Another owner's draft -- or a mark of another issue -- is `404 not_found`.
+
+
+def _draft_sources(service: AINewsService, sources: DraftSources) -> dict[str, object]:
+    return {"draft_id": sources.draft_id, "discovery": service.discovery_feedback.view_of(sources)}
+
+
+@router.post("/api/moderation/discovery/drafts/{draft_id}/marks")
+def discovery_mark_source(
+    payload: SourceMarkRequest,
+    draft_id: str = Path(min_length=1, max_length=64),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Не по теме…» on a source of the owner's draft, with its reason (FB-03); the first mark in force on it stands."""
+
+    owner = _one_owner(scope)
+    try:
+        sources = service.discovery_feedback.mark(
+            owner, draft_id, payload.url, payload.reason, note=payload.note, actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return _draft_sources(service, sources)
+
+
+@router.delete("/api/moderation/discovery/drafts/{draft_id}/marks/{mark_id}")
+def discovery_withdraw_mark(
+    draft_id: str = Path(min_length=1, max_length=64),
+    mark_id: int = Path(ge=1, le=ROW_ID_MAX),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Отменить»: the mark stops counting; its row stays with who withdrew it and when."""
+
+    owner = _one_owner(scope)
+    try:
+        sources = service.discovery_feedback.withdraw(owner, draft_id, mark_id, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return _draft_sources(service, sources)
+
+
+@router.post("/api/moderation/discovery/drafts/{draft_id}/excluded")
+def discovery_exclude_source_site(
+    payload: SourceExcludeRequest,
+    request: Request,
+    draft_id: str = Path(min_length=1, max_length=64),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Исключить сайт…» of a source: the catalogue's exclusion of its site from the run's topic or the niche (FB-04)."""
+
+    owner = _one_owner(scope)
+    try:
+        sources, excluded, left = service.discovery_feedback.exclude(
+            owner, draft_id, payload.url, payload.scope, actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_SITE_EXCLUDED,
+        target=owner,
+        payload={
+            "topic": sources.topic, "scope": payload.scope, "excluded": excluded.id, "site": excluded.host,
+            "sources_left": left, "draft": draft_id,
+        },
+    )
+    return {**_draft_sources(service, sources), "site": excluded.host, "sources_left": left}
+
+
+@router.post("/api/moderation/discovery/drafts/{draft_id}/catalog")
+def discovery_add_source_site(
+    payload: SourceCatalogRequest,
+    request: Request,
+    draft_id: str = Path(min_length=1, max_length=64),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Добавить в каталог»: the site of a source outside the catalogue, as «Добавить свой» takes it (R-D21's limits)."""
+
+    owner = _one_owner(scope)
+    try:
+        sources, source, added = service.discovery_feedback.add_to_catalog(
+            owner, draft_id, payload.url, actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    if added:
+        _journal(
+            service,
+            request,
+            scope.auth,
+            EVENT_CATALOG_SOURCE_ADDED,
+            target=owner,
+            payload={"topic": sources.topic, "source": source.id, "site": source.host, "address": source.url, "draft": draft_id},
+        )
+    return {**_draft_sources(service, sources), "site": source.host, "added": added}
+
+
+@router.post("/api/moderation/discovery/drafts/{draft_id}/regenerate")
+def discovery_regenerate_without_marked(
+    payload: ModerationActionRequest,
+    draft_id: str = Path(min_length=1, max_length=64),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Перегенерировать без отмеченных» (FB-09): a new version from the same pool, the marked sources left out, no search."""
+
+    owner = _one_owner(scope)
+    request_id = payload.request_id or f"web-regenerate-without-{time_ns()}"
+    try:
+        result = service.regenerate_without_marked(
+            draft_id, owner_account_id=owner, request_id=request_id, actor=scope.auth.audit_actor,
+            comment_text=payload.comment_text,
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return {
+        "draft_id": draft_id,
+        "request_id": request_id,
+        "action": "regenerate",
+        "state": result["state"],
+        "effective_draft_id": result["effective_draft_id"],
+        "message": "action 'regenerate' completed without the marked sources",
     }
 
 

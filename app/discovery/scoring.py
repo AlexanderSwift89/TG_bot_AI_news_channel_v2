@@ -1278,7 +1278,9 @@ class RunScoring:
         return cards
 
     def _authority(self, run: DayRun, basis: BriefVersion) -> Callable[[str], float]:
-        """A: the prior of a source's tier -- the brief's examples, then the catalogue; anything else is unknown."""
+        """A: the prior of a source's tier -- the brief's examples, then the catalogue; anything else is unknown --
+        lowered by the run's owner's marks on its site (R-D24, `app/discovery/feedback.py`): from the sixth address
+        marked «не по теме» or «ненадёжный источник». Another owner's marks are not read (I-D1)."""
 
         known: list[tuple[str, int | None]] = []
         for example in basis.brief.get("source_examples") or []:
@@ -1287,12 +1289,15 @@ class RunScoring:
                 if domain:
                     known.append((domain, TIERS.get(str(example.get("source_type") or ""))))
         known += [(source.host, source.tier) for source in self.runs.catalog.members(run.account_id, run.topic_slug)]
+        trust = self.service.discovery_feedback.trust_of(run.account_id)
 
         def prior(host: str) -> float:
+            found = rk.PRIOR_UNKNOWN
             for domain, tier in known:
                 if host_matches(host, (domain,)):
-                    return rk.PRIOR_FIRST_HAND if tier in (1, 2) else rk.PRIOR_GENERAL
-            return rk.PRIOR_UNKNOWN
+                    found = rk.PRIOR_FIRST_HAND if tier in (1, 2) else rk.PRIOR_GENERAL
+                    break
+            return trust(host, found)
 
         return prior
 

@@ -46,8 +46,10 @@ reaches the issue -- the failure of v1 this stage exists to end.
   later than now + 3 h, a date the extraction found in conflict, or the
   model's `freshness_doubt` -- 0.3, and never the lead;
 - A -- the prior of the source's tier: the brief's examples and the
-  catalogue (first-hand and trade 0.85, general 0.6), anything else 0.5. The
-  posterior from the owner's marks is wave 4's (`05` §6.3);
+  catalogue (first-hand and trade 0.85, general 0.6), anything else 0.5;
+  from the sixth address of a site its owner marked «не по теме» or
+  «ненадёжный источник», the posterior of those marks (decision R-D24, `05`
+  §6.3, `app/discovery/feedback.py`);
 - T -- 1 when the page's text was kept (500 characters and more), else 0;
 - N -- the novelty to what the owner published in the last 14 days: the same
   address, or a cosine of t_dup or more, is out; from t_story to t_dup it

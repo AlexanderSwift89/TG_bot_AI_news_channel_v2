@@ -1431,7 +1431,13 @@ function refreshExpansionStates() {
     return [covers ? t("panel.covers", { count: covers }) : "", ""];
   }
   const sources = count("#draftSources a");
-  setExpansionState("deskSourcesState", sources ? t("panel.sources", { count: sources }) : "");
+  // The sources of a draft of the search say how many are marked (step DS-4.2).
+  const draftSourcesNode = document.getElementById("draftSources");
+  const marked = draftSourcesNode ? Number(draftSourcesNode.getAttribute("data-marked") || 0) : 0;
+  setExpansionState(
+    "deskSourcesState",
+    sources ? t(marked ? "panel.sourcesMarked" : "panel.sources", { count: sources, marked }) : "",
+  );
   const digestSources = count("#digestSources a");
   setExpansionState("digestSourcesState", digestSources ? t("panel.sources", { count: digestSources }) : "");
   setExpansionState("deskHistoryState", historyState("historyBox"));
@@ -4665,6 +4671,7 @@ function renderDraftDetails(draft) {
       [],
       t("desk.selectDraftSources"),
     );
+    if (typeof renderDraftSources === "function") renderDraftSources(null);
     historyBox.textContent = t("common.historyEmpty");
     renderPromptLogs(
       promptLogsBox,
@@ -4722,6 +4729,8 @@ function renderDraftDetails(draft) {
     draft.source_links,
     t("common.sourcesMissing"),
   );
+  // A draft of the search draws what each source is, with the owner's marks (step DS-4.2).
+  if (typeof renderDraftSources === "function") renderDraftSources(draft);
   renderPromptLogs(
     promptLogsBox,
     draft.prompt_logs,
@@ -12527,6 +12536,503 @@ async function runShadowAction(context, request, doneKey, focusKey) {
       const node = focusKey ? context.focusNodes.get(focusKey) : null;
       if (node) node.focus();
     }
+  }
+}
+
+// --- The sources of a draft of the search (step DS-4.2) ---------------------
+//
+// `docs/discovery/12-topic-intake-ux.md` U2 (г), `docs/design/material-guide.ru.md`;
+// decision R-D24; FB-01 ... FB-09 of `docs/discovery/02-product.md`; change
+// `discovery-feedback-v1`. A draft the search by the topic's description wrote
+// carries `discovery` (`app/discovery/feedback.py`): for each source, the
+// site, how old the news is, its language, how many more the search found on
+// the same story, «Почему» from the ranking's codes and the brief's own words,
+// the catalogue's word on the site and the owner's mark. «Источники» of such a
+// draft draws them under each headline and offers «Не по теме…» (six reasons;
+// «Другое…» takes the owner's words), «Исключить сайт…» (the topic or the
+// whole niche, confirmed first), «Добавить в каталог» for a site outside the
+// topic's catalogue, and «Перегенерировать без них» once something is marked.
+// A headline, a site and the owner's words stay text; a link is an
+// `http`/`https` address alone, in a new tab. A draft without `discovery`
+// keeps the plain list. Under the overview of every owner nothing is offered.
+// Red is an action that broke (guide §2.4).
+
+// The reasons of «Не по теме…» as the service takes them, in the menu's order (FB-03).
+const SOURCE_REASONS = ["off_topic", "outdated", "advertising", "duplicate", "unreliable", "other"];
+const SOURCE_REASON_OTHER = "other";
+// «Другое…»: the owner's words, as many as the service keeps.
+const SOURCE_NOTE_MAX = 200;
+// The signals of «Почему» and the grades the console has words for.
+const SOURCE_SIGNALS = ["first_hand", "fresh", "top_up", "language_filled"];
+const SOURCE_GRADES = ["main", "on_topic", "model_unavailable"];
+// R-D24: from this many marks on its site, the site is lower in the owner's selection.
+const SOURCE_TRUST_MARKS = 6;
+// Refusals that say the draft moved on meanwhile: the desk is read again.
+const SOURCE_STALE_CODES = new Set([
+  "not_found", "discovery_not_live", "discovery_not_pool_draft", "discovery_nothing_marked", "discovery_pool_gone",
+]);
+
+// The section of the draft on screen: the draft, its sources, what is open, whether an action is going.
+let draftSourcesContext = null;
+let draftSourcesFormSeq = 0;
+
+function draftSourcesPath(draftId, suffix) {
+  return `/api/moderation/discovery/drafts/${encodeURIComponent(draftId)}/${suffix}`;
+}
+
+// Called with every draft the desk shows, after its plain list is drawn: a draft of the search gets its own.
+function renderDraftSources(draft) {
+  const container = document.getElementById("draftSources");
+  if (!container) return;
+  const discovery = draft && draft.discovery && Array.isArray(draft.discovery.sources) ? draft.discovery : null;
+  if (!discovery) {
+    draftSourcesContext = null;
+    container.removeAttribute("data-marked");
+    return;
+  }
+  const kept = draftSourcesContext && draftSourcesContext.draftId === draft.draft_id ? draftSourcesContext : null;
+  draftSourcesContext = {
+    draftId: draft.draft_id,
+    draft,
+    discovery,
+    busy: kept ? kept.busy : false,
+    focusNodes: new Map(),
+    menu: null,
+  };
+  drawDraftSources();
+}
+
+function draftSourcesActionsOff(context) {
+  return Boolean(context.busy || actionInFlight || ownerScopeIsAll());
+}
+
+function drawDraftSources() {
+  const context = draftSourcesContext;
+  const container = document.getElementById("draftSources");
+  if (!context || !container) return;
+  const { draft, discovery } = context;
+  context.focusNodes = new Map();
+  context.menu = null;
+  container.classList.add("sources-block");
+  container.replaceChildren();
+  if (!discovery.pool) container.appendChild(discoveryNode("p", "feedback-note", t("deskSources.poolGone")));
+  const byUrl = new Map(discovery.sources.map((source) => [String(source.url || ""), source]));
+  const links = uniqueSourceLinks(Array.isArray(draft.source_links) ? draft.source_links : []);
+  const items = links.map((link) => feedbackSourceItem(context, link, byUrl.get(String((link && link.url) || "").trim()) || null));
+  const list = discoveryNode("ol", "sources feedback-sources");
+  items.slice(0, VISIBLE_SOURCE_LIMIT).forEach((item) => list.appendChild(item));
+  container.appendChild(list);
+  const hidden = items.slice(VISIBLE_SOURCE_LIMIT);
+  if (hidden.length) {
+    const details = discoveryNode("details", "sources-more");
+    details.appendChild(discoveryNode("summary", "", formatMoreSourcesLabel(hidden.length)));
+    const rest = discoveryNode("ol", "sources feedback-sources");
+    rest.start = VISIBLE_SOURCE_LIMIT + 1;
+    hidden.forEach((item) => rest.appendChild(item));
+    details.appendChild(rest);
+    container.appendChild(details);
+  }
+  const marked = Number(discovery.marked || 0);
+  container.setAttribute("data-marked", String(marked));
+  if (marked > 0) {
+    const notice = discoveryNode("div", "feedback-marked");
+    notice.appendChild(discoveryNode("p", "feedback-marked__text", t("deskSources.markedNotice", { count: marked })));
+    if (discovery.can_regenerate_without) {
+      const button = discoveryButton(t("deskSources.regenerateWithout"), "btn tonal", () => regenerateWithoutMarked(context));
+      button.disabled = draftSourcesActionsOff(context);
+      context.focusNodes.set("regenerate", button);
+      notice.appendChild(button);
+    }
+    container.appendChild(notice);
+  }
+}
+
+// A headline of the open web: a link in a new tab only when its address is `http`/`https`.
+function feedbackSourceLink(url, text) {
+  const href = safeExternalHref(url);
+  if (!href) return discoveryNode("span", "feedback-source__title", text);
+  const link = discoveryNode("a", "feedback-source__title", text);
+  link.setAttribute("href", href);
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  link.appendChild(discoveryNode("span", "feedback-new-tab", ` ${t("deskSources.newTab")}`));
+  return link;
+}
+
+function feedbackAgeText(hours) {
+  const value = Number(hours);
+  if (hours === null || hours === undefined || hours === "" || !Number.isFinite(value)) return t("deskSources.ageUnknown");
+  const whole = Math.max(0, Math.floor(value));
+  if (whole < 1) return t("deskSources.ageNow");
+  if (whole < 48) return t("deskSources.ageHours", { count: whole });
+  return t("deskSources.ageDays", { count: Math.floor(whole / 24) });
+}
+
+// «домен · давность · язык», and «старше N ч» for a source past the owner's window.
+function feedbackMetaText(source, discovery) {
+  const parts = [];
+  if (source.host) parts.push(String(source.host));
+  if (discovery.pool) parts.push(feedbackAgeText(source.age_hours));
+  if (source.language) parts.push(String(source.language).toUpperCase());
+  if (source.why && source.why.window_extended) parts.push(t("deskSources.older", { hours: Number(discovery.window_hours || 48) }));
+  return parts.join(" · ");
+}
+
+function feedbackPlural(prefix, count) {
+  let category = "many";
+  try {
+    category = new Intl.PluralRules(dateLocale()).select(count);
+  } catch (error) { /* no Intl.PluralRules: keep the generic plural */ }
+  return t(`${prefix}.${category === "one" ? "one" : category === "few" ? "few" : "many"}`, { count });
+}
+
+// «Почему»: the brief's aspect (or the grade in words), then a signal or two -- never a number of the formula.
+function feedbackWhyText(why) {
+  if (!why) return "";
+  const parts = [];
+  const aspect = why.aspect ? localizedField(why.aspect, "ru", "en") : "";
+  if (aspect) parts.push(aspect);
+  else if (SOURCE_GRADES.includes(why.grade)) parts.push(t(`deskSources.grade.${why.grade}`));
+  (Array.isArray(why.signals) ? why.signals : [])
+    .filter((signal) => SOURCE_SIGNALS.includes(signal))
+    .slice(0, 2)
+    .forEach((signal) => parts.push(t(`deskSources.signal.${signal}`)));
+  return parts.length ? t("deskSources.why", { reasons: parts.join(" · ") }) : "";
+}
+
+function feedbackMarkText(mark) {
+  const reason = SOURCE_REASONS.includes(mark.reason) ? t(`deskSources.reasonShort.${mark.reason}`) : String(mark.reason || "");
+  return mark.note ? t("deskSources.markedNote", { reason, note: String(mark.note) }) : t("deskSources.marked", { reason });
+}
+
+// A text button of a source, named with its item for a screen reader; its key brings the focus back after a redraw.
+function feedbackButton(context, key, label, name, onClick) {
+  const button = discoveryButton(label, "auth-link", onClick);
+  button.setAttribute("aria-label", name);
+  button.disabled = draftSourcesActionsOff(context);
+  context.focusNodes.set(key, button);
+  return button;
+}
+
+function feedbackSourceItem(context, link, source) {
+  const item = discoveryNode("li", "feedback-source");
+  const { href, title, note } = localizedSourceLink(link);
+  const name = title || href;
+  item.appendChild(feedbackSourceLink(href, name));
+  if (note) {
+    const badge = discoveryNode("span", "source-note", t(note));
+    badge.title = t("sources.russianOriginalHint");
+    item.appendChild(badge);
+  }
+  if (!source) return item;
+  const meta = feedbackMetaText(source, context.discovery);
+  if (meta) item.appendChild(discoveryNode("p", "feedback-source__meta", meta));
+  const story = Number(source.story_more || 0);
+  if (story > 0) item.appendChild(discoveryNode("p", "feedback-source__meta", feedbackPlural("deskSources.story", story)));
+  const why = feedbackWhyText(source.why);
+  if (why) item.appendChild(discoveryNode("p", "feedback-source__why", why));
+  const lowered = Number(source.site_marks || 0);
+  if (lowered >= SOURCE_TRUST_MARKS) {
+    item.appendChild(discoveryNode("p", "feedback-source__meta", t("deskSources.siteLowered", { count: lowered })));
+  }
+  item.appendChild(feedbackActions(context, item, source, name));
+  return item;
+}
+
+function feedbackActions(context, item, source, name) {
+  const actions = discoveryNode("div", "feedback-source__actions");
+  const url = String(source.url || "");
+  const host = String(source.host || "");
+  if (source.mark) {
+    actions.appendChild(discoveryNode("span", "feedback-mark", feedbackMarkText(source.mark)));
+    actions.appendChild(feedbackButton(
+      context, `unmark:${url}`, t("deskSources.unmark"), t("deskSources.unmarkFor", { title: name }),
+      () => withdrawSourceMark(context, source),
+    ));
+  } else {
+    actions.appendChild(feedbackReasonMenu(context, item, source, name));
+  }
+  if (source.site_excluded) {
+    actions.appendChild(discoveryNode("span", "feedback-excluded", t("deskSources.excluded")));
+  } else {
+    actions.appendChild(feedbackButton(
+      context, `exclude:${url}`, t("deskSources.exclude"), t("deskSources.excludeFor", { host }),
+      () => openExcludePanel(context, item, source),
+    ));
+    if (source.catalog === "out") {
+      actions.appendChild(discoveryNode("span", "feedback-off-catalog", t("deskSources.offCatalog")));
+      actions.appendChild(feedbackButton(
+        context, `catalog:${url}`, t("deskSources.addCatalog"), t("deskSources.addCatalogFor", { host }),
+        () => addSourceToCatalog(context, source),
+      ));
+    }
+  }
+  return actions;
+}
+
+// «Не по теме…»: a menu of the six reasons under its button -- arrows, `Esc`, closed by a choice or by leaving it.
+function feedbackReasonMenu(context, item, source, name) {
+  const anchor = discoveryNode("div", "md-menu-anchor feedback-menu");
+  const url = String(source.url || "");
+  const menu = discoveryNode("ul", "md-menu");
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", t("deskSources.reasons"));
+  menu.hidden = true;
+  const button = feedbackButton(context, `menu:${url}`, t("deskSources.offTopic"), t("deskSources.offTopicFor", { title: name }), () => {
+    if (menu.hidden) openReasonMenu(context, button, menu);
+    else closeReasonMenu(context, true);
+  });
+  button.setAttribute("aria-haspopup", "menu");
+  button.setAttribute("aria-expanded", "false");
+  SOURCE_REASONS.forEach((reason) => {
+    const row = discoveryNode("li", "");
+    row.setAttribute("role", "none");
+    const choice = discoveryButton(t(`deskSources.reason.${reason}`), "md-menu__item", () => {
+      closeReasonMenu(context, false);
+      if (reason === SOURCE_REASON_OTHER) openOtherPanel(context, item, source);
+      else void markSource(context, source, reason, null);
+    });
+    choice.setAttribute("role", "menuitem");
+    row.appendChild(choice);
+    menu.appendChild(row);
+  });
+  menu.addEventListener("keydown", (event) => reasonMenuKey(context, event, button, menu));
+  anchor.addEventListener("focusout", (event) => {
+    const next = event.relatedTarget;
+    if (context.menu && context.menu.menu === menu && !(next && typeof anchor.contains === "function" && anchor.contains(next))) {
+      closeReasonMenu(context, false);
+    }
+  });
+  anchor.append(button, menu);
+  return anchor;
+}
+
+function reasonMenuItems(menu) {
+  return Array.from(menu.querySelectorAll('[role="menuitem"]'));
+}
+
+function openReasonMenu(context, button, menu) {
+  closeReasonMenu(context, false);
+  menu.hidden = false;
+  button.setAttribute("aria-expanded", "true");
+  context.menu = { button, menu };
+  // Low on the screen -- a phone, the last sources -- the menu opens upwards when that side
+  // has more room, as `setupMenu`'s menus do (guide §7.11).
+  menu.classList.remove("is-above");
+  if (typeof button.getBoundingClientRect === "function") {
+    const anchor = button.getBoundingClientRect();
+    const roomBelow = window.innerHeight - anchor.bottom - FLOATING_GAP;
+    const roomAbove = anchor.top - FLOATING_GAP;
+    menu.classList.toggle("is-above", menu.offsetHeight > roomBelow && roomAbove > roomBelow);
+  }
+  const first = reasonMenuItems(menu)[0];
+  if (first) first.focus();
+}
+
+function closeReasonMenu(context, focusButton) {
+  const open = context && context.menu;
+  if (!open) return;
+  context.menu = null;
+  open.menu.hidden = true;
+  open.button.setAttribute("aria-expanded", "false");
+  if (focusButton) open.button.focus();
+}
+
+function reasonMenuKey(context, event, button, menu) {
+  const list = reasonMenuItems(menu);
+  const index = list.indexOf(document.activeElement);
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeReasonMenu(context, true);
+  } else if (event.key === "ArrowDown") {
+    event.preventDefault();
+    (list[index + 1] || list[0])?.focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    (list[index - 1] || list[list.length - 1])?.focus();
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    list[0]?.focus();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    list[list.length - 1]?.focus();
+  }
+}
+
+// One panel at a time under a source: «Другое…» and its words, or the confirmation of «Исключить сайт…».
+function closeSourcePanels(item) {
+  Array.from(item.querySelectorAll(".feedback-panel")).forEach((panel) => panel.remove());
+}
+
+function feedbackPanelActions(cancelLabel, confirmLabel, onCancel, onConfirm) {
+  const row = discoveryNode("div", "feedback-panel__actions");
+  row.append(discoveryButton(cancelLabel, "auth-link", onCancel), discoveryButton(confirmLabel, "btn", onConfirm));
+  return row;
+}
+
+function openOtherPanel(context, item, source) {
+  closeSourcePanels(item);
+  draftSourcesFormSeq += 1;
+  const id = `feedbackOther${draftSourcesFormSeq}`;
+  const panel = discoveryNode("div", "feedback-panel");
+  const label = discoveryNode("label", "feedback-panel__label", t("deskSources.otherField"));
+  label.setAttribute("for", id);
+  const input = discoveryNode("input", "auth-input feedback-panel__input");
+  input.id = id;
+  input.type = "text";
+  input.maxLength = SOURCE_NOTE_MAX;
+  input.setAttribute("maxlength", String(SOURCE_NOTE_MAX));
+  input.setAttribute("aria-describedby", `${id}Hint`);
+  const hint = discoveryNode("p", "feedback-panel__hint", t("deskSources.otherHint", { max: SOURCE_NOTE_MAX }));
+  hint.id = `${id}Hint`;
+  const close = () => {
+    panel.remove();
+    const back = context.focusNodes.get(`menu:${String(source.url || "")}`);
+    if (back) back.focus();
+  };
+  panel.append(label, input, hint, feedbackPanelActions(t("deskSources.cancel"), t("deskSources.otherSave"), close, () => {
+    void markSource(context, source, SOURCE_REASON_OTHER, String(input.value || "").trim().slice(0, SOURCE_NOTE_MAX) || null);
+  }));
+  item.appendChild(panel);
+  input.focus();
+}
+
+function openExcludePanel(context, item, source) {
+  closeSourcePanels(item);
+  draftSourcesFormSeq += 1;
+  const name = `feedbackScope${draftSourcesFormSeq}`;
+  const host = String(source.host || "");
+  const panel = discoveryNode("div", "feedback-panel");
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-label", t("deskSources.excludeTitle", { host }));
+  const heading = discoveryNode("p", "feedback-panel__title", t("deskSources.excludeTitle", { host }));
+  heading.setAttribute("tabindex", "-1");
+  panel.appendChild(heading);
+  panel.appendChild(discoveryNode("p", "feedback-panel__text", t("deskSources.excludeText")));
+  const scope = discoveryNode("fieldset", "feedback-panel__scope");
+  scope.appendChild(discoveryNode("legend", "feedback-panel__label", t("deskSources.excludeScope")));
+  const label = localizedField(context.draft, "topic_label", "topic_label_en") || String(context.discovery.topic || "");
+  const choices = [["topic", t("deskSources.excludeTopic", { label })], ["niche", t("deskSources.excludeNiche")]].map(([value, text]) => {
+    const row = discoveryNode("label", "feedback-panel__choice");
+    const radio = discoveryNode("input", "");
+    radio.type = "radio";
+    radio.name = name;
+    radio.value = value;
+    radio.checked = value === "topic";
+    row.append(radio, discoveryNode("span", "", text));
+    scope.appendChild(row);
+    return radio;
+  });
+  panel.appendChild(scope);
+  const close = () => {
+    panel.remove();
+    const back = context.focusNodes.get(`exclude:${String(source.url || "")}`);
+    if (back) back.focus();
+  };
+  panel.appendChild(feedbackPanelActions(t("deskSources.cancel"), t("deskSources.excludeConfirm"), close, () => {
+    const chosen = choices.find((radio) => radio.checked);
+    void excludeSourceSite(context, source, chosen ? chosen.value : "topic");
+  }));
+  item.appendChild(panel);
+  heading.focus();
+}
+
+function applyDraftSources(context, discovery) {
+  context.discovery = discovery;
+  context.draft.discovery = discovery;
+  const listed = pendingDrafts.find((item) => item.draft_id === context.draftId);
+  if (listed && listed !== context.draft) listed.discovery = discovery;
+}
+
+// An action on a source: the answer is the draft's sources as the desk reads them now.
+async function runSourceAction(context, request, focusKey, done) {
+  if (!context || context.busy) return;
+  if (refusedByOverview()) return;
+  context.busy = true;
+  drawDraftSources();
+  try {
+    const data = await request();
+    if (draftSourcesContext !== context) return;
+    if (data && data.discovery) applyDraftSources(context, data.discovery);
+    const text = done ? done(data || {}) : "";
+    if (text) showToast(text, "success");
+  } catch (error) {
+    if (draftSourcesContext !== context) return;
+    showToast(t("deskSources.failed", { detail: error.message }), "error");
+    if (error && SOURCE_STALE_CODES.has(error.code) && typeof loadPendingDrafts === "function") void loadPendingDrafts();
+  } finally {
+    if (draftSourcesContext === context) {
+      context.busy = false;
+      drawDraftSources();
+      const node = focusKey ? context.focusNodes.get(focusKey) : null;
+      if (node) node.focus();
+    }
+  }
+}
+
+function markSource(context, source, reason, note) {
+  const url = String(source.url || "");
+  return runSourceAction(
+    context,
+    () => apiFetch(draftSourcesPath(context.draftId, "marks"), { method: "POST", body: JSON.stringify({ url, reason, note }) }),
+    `unmark:${url}`,
+    () => t("deskSources.saved"),
+  );
+}
+
+function withdrawSourceMark(context, source) {
+  const url = String(source.url || "");
+  if (!source.mark) return Promise.resolve();
+  return runSourceAction(
+    context,
+    () => apiFetch(draftSourcesPath(context.draftId, `marks/${encodeURIComponent(source.mark.id)}`), { method: "DELETE" }),
+    `menu:${url}`,
+    () => t("deskSources.unmarked"),
+  );
+}
+
+function excludeSourceSite(context, source, scope) {
+  const url = String(source.url || "");
+  return runSourceAction(
+    context,
+    () => apiFetch(draftSourcesPath(context.draftId, "excluded"), { method: "POST", body: JSON.stringify({ url, scope }) }),
+    `menu:${url}`,
+    (data) => t("deskSources.excludedDone", { host: String(data.site || source.host || "") }),
+  );
+}
+
+function addSourceToCatalog(context, source) {
+  const url = String(source.url || "");
+  return runSourceAction(
+    context,
+    () => apiFetch(draftSourcesPath(context.draftId, "catalog"), { method: "POST", body: JSON.stringify({ url }) }),
+    `menu:${url}`,
+    (data) => t(data.added ? "deskSources.addedDone" : "deskSources.alreadyInCatalog", { host: String(data.site || source.host || "") }),
+  );
+}
+
+// «Перегенерировать без них»: a new version from the same day's search, followed like «Перегенерировать».
+async function regenerateWithoutMarked(context) {
+  if (!context || context.busy || actionInFlight) return;
+  if (refusedByOverview()) return;
+  if (!window.confirm(t("deskSources.regenerateConfirm"))) return;
+  setActionBusy(true);
+  try {
+    const send = () => apiFetch(draftSourcesPath(context.draftId, "regenerate"), {
+      method: "POST",
+      body: JSON.stringify({ request_id: `web-regenerate-without-${Date.now()}` }),
+    });
+    const data = await trackJob(deskJobs, "regenerate", context.draftId, send, async (job) => {
+      if (job.result && job.result.draft_id) selectedDraftId = job.result.draft_id;
+    });
+    if (data && data.effective_draft_id) selectedDraftId = data.effective_draft_id;
+    await loadDeskDates();
+    await loadPendingDrafts();
+    showToast(t("deskSources.regenerated"), "success");
+  } catch (error) {
+    showToast(t("deskSources.failed", { detail: error.message }), "error");
+  } finally {
+    setActionBusy(false);
   }
 }
 

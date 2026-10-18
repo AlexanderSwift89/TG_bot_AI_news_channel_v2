@@ -27,7 +27,7 @@ from app.config import Settings
 from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DRAFT, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
-from app.discovery.desk import META_RUN, clip_source_runs
+from app.discovery.desk import META_RUN, POOL_GONE_DETAIL, clip_source_runs
 from app.discovery.extract import AUTHOR_LEAD_MAX
 from app.discovery.policy import mention_check
 from app.discovery.policy.post_level import PostLevel
@@ -844,6 +844,8 @@ class DraftDesk:
         action: str,
         actor: str,
         comment_text: str | None = None,
+        *,
+        pool_without: frozenset[str] = frozenset(),
     ) -> dict[str, str | None]:
         """Apply a moderator's decision; `regenerate` writes a new version of the day.
 
@@ -851,6 +853,8 @@ class DraftDesk:
         whole day's generation -- source fetch, 5-13 model calls, a cover -- so
         it runs between two locked parts: the checks, then the record. The
         parent draft is superseded only once the replacement exists.
+        `pool_without` -- «Перегенерировать без отмеченных» of a draft of a pool
+        (step DS-4.2): the addresses the new version leaves out.
         """
         if action != "regenerate":
             return self._moderate_locked(draft_id, request_id, action, actor, comment_text)
@@ -862,7 +866,7 @@ class DraftDesk:
             provider=self.generator.resolve_content_provider(),
             rounds=self.settings.editorial_review_max_rounds,
         ):
-            return self._moderate_regenerate(draft_id, request_id, action, actor, comment_text, checked)
+            return self._moderate_regenerate(draft_id, request_id, action, actor, comment_text, checked, pool_without)
 
     def _moderate_regenerate(
         self,
@@ -872,6 +876,7 @@ class DraftDesk:
         actor: str,
         comment_text: str | None,
         checked: dict[str, Any],
+        pool_without: frozenset[str] = frozenset(),
     ) -> dict[str, str | None]:
         new_draft = None
         run_id = str(checked.get("discovery_run_id") or "")
@@ -891,7 +896,13 @@ class DraftDesk:
                 fallback_image_url=self.draft_store.cover_url(draft_id),
                 fallback_body_en=self.draft_store.translation(draft_id),
                 topic_snapshot=checked.get("topic_snapshot"),
+                without=pool_without,
             )
+        if new_draft is None and pool_without:
+            # «Без отмеченных» is a version of the pool or nothing: a pool gone
+            # meanwhile, or the owner out of `live`, writes no version of v1 that
+            # would bring the marked sources' corpus back.
+            raise ValueError(POOL_GONE_DETAIL)
         if new_draft is None:
             new_draft = self._regenerate_from_sources(
                 scheduled_post_date=str(checked["target_date"]),
