@@ -65,4 +65,5 @@ DS-1.10, DS-1.11 (`docs/discovery/stage2/plan.md` §3.7).
 - **Схема.** Таблица `topic_briefs` — схема S1 (change `topic-policy-v1`, DS-1.1).
 - **Сборка.** После правки статики — `python scripts/build_frontend.py --api-base-url
   https://api.example.test`.
-- **`CLAUDE.md`.** Карта кода говорит «одиннадцать роутеров» до шага DS-5.2.
+- **`CLAUDE.md`.** Карта кода называла «одиннадцать роутеров» до шага DS-5.2; с него — двенадцать, с
+  `discovery` до `surfaces` и `drafts`.

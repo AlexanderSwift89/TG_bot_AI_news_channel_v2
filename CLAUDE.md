@@ -28,8 +28,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
 
 ## Карта кода (после рефакторинга Stage 1.1)
 
-- `app/moderation_api.py` — только `build_app()`: middleware, `app.state`, одиннадцать роутеров из `app/api/*`
-  (`web`, `public`, `feeds`, `usage`, `settings`, `surfaces`, `drafts`, `digests`, `accounts`, `leads`, `ops`);
+- `app/moderation_api.py` — только `build_app()`: middleware, `app.state`, двенадцать роутеров из `app/api/*`
+  (`web`, `public`, `feeds`, `usage`, `settings`, `discovery`, `surfaces`, `drafts`, `digests`, `accounts`, `leads`,
+  `ops`; `discovery` — до `surfaces` и `drafts`, порядок монтирования — порядок сопоставления);
   формы ответов — `app/api/serializers.py`, модели запросов — `app/api/requests.py`, гейты — `app/api/auth.py`.
 - `app/service.py` — фасад `AINewsService`: конструктор, генерация дня, тик планировщика, леджер, делегаты.
   Домены — коллабораторы: `editorial_settings.py` (настройки модератора), `covers.py` (обложки),
@@ -64,12 +65,27 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   кабинету и в API.
   Прогресс длительных задач — `job_progress.py` (реестр в памяти, отчёт стадий из `_log_prompt`,
   `GET /api/moderation/jobs/*`); визуальные правила кабинета — `docs/design/material-guide.ru.md`.
+  Промпты — каталог `app/prompts/` (`PromptSpec`, снимок `tests/snapshots/prompts/`), голос владельца —
+  `app/edition.py`; свои ленты владельца (v1.5) — `app/source_feeds.py`; тексты пометок — `app/policy_marks.py`.
+- Поиск по описанию темы — Discovery v2 (`docs/discovery/stage2/plan.md`, ADR `docs/discovery/adr/`, термины —
+  глоссарий; маршруты — `app/api/discovery.py`), пакет `app/discovery/`. Политика тем `policy/`: данные под
+  версией (`catalogue.py`, `content/`), уровни T (`verdict.py`, `topic_level.py`), Q (`gates.py`, GNews v1 —
+  `gnews.py`), S (`source_level.py`), M (`material_level.py`), P (`post_level.py`, `mentions.py`,
+  `mention_check.py`), реестры (`registers.py`, `index.py`, `freshness.py`, отказ издателя в дне v1 —
+  `manual_sites.py`). Тема: бриф — `brief.py`, спор — `disputes.py`, пауза — `refusal_pause.py`, эффективный
+  режим и плательщик — `modes.py`. Деньги: `paid.py` (вход в платный вызов, пулы потоков), `limits.py`,
+  `prices.py`. Сеть: `fetcher.py` — единственный путь в открытый веб, `robots.py`, `feeds.py`, `registries.py`;
+  платные клиенты — `search_client.py`, `llm_client.py`, `embeddings.py`. Файл поиска — `store.py`,
+  `extract.py`, `retention.py`; слова журнала запросов — `journal.py`. Конвейер: `planner.py` (план L2),
+  `catalog.py` (каталог темы), `runs.py` (прогон дня), `scoring.py`, `ranking.py`, `stories.py` (выпуск),
+  `desk.py` (день `live`: шов тика, кнопки стола), `shadow.py` (тень), `feedback.py` (отметки источников),
+  `publishers.py` (отказ издателя), `schedule.py` (моменты дня), `job.py` (задание `discovery`).
 - Замки: `db.lock` — только основная база, у файла поиска свой замок `DiscoveryStore`;
   `generation_lock` — каждый разговор общего генератора
   `ContentGenerator` (`@generating`, порядок «генератор → база», старт генерации под `db.lock` —
   `RuntimeError`); платные клиенты `app/discovery/*` его не берут (ADR-D02); фоновые задания —
-  четыре потока `PeriodicJob` (`runtime_scheduler.py`; четвёртый — `discovery`, `app/discovery/job.py`,
-  вне обоих замков), метки — в `/readyz`.
+  четыре потока `PeriodicJob` (`runtime_scheduler.py`): `surface_dispatch`, `price_check`, `editorial_tick` и
+  `discovery` (`app/discovery/job.py`, вне обоих замков), метки — в `/readyz`.
 - Фронтенд: `app/static/index.html` — разметка; `styles.css`, `i18n.js`, `app.js` — рядом, со штампом
   `?v=<hash>` в сборке. Тесты читают документ через `tests/_frontend.document()` (склеивает скрипты обратно).
 
@@ -106,6 +122,24 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
   отдавал строку чужой учётной записи (`tests/test_session_concurrency.py`). Пул поиска отдаётся
   только после сверки `run_id` и владельца с `discovery_runs` основной базы; файл поиска не входит
   в бэкап (`deployment-guide.ru.md` §11.4).
+- Шов тика v2 — только в эффективном `live` (`app/discovery/desk.py`, `tick_decision`): в `off` и `shadow`
+  день, перегенерация и кнопки стола — v1 как были, ничего v2 не оплачивается; прогон тени не пишет
+  черновиков и не трогает поверхности (I-D5). Хранимый `live` модератора при `DISCOVERY_LIVE_ENABLED=false`
+  действует как тень, а `live` администратора — нет: его пост продового канала MAX пишется из пула.
+  Проверки тика (`no_topics`, приостановленная рубрика, одна генерация прохода) — до шва.
+- Тонкий день — в выпуске меньше трёх подходящих (`THIN_FLOOR`, `app/discovery/ranking.py`): черновика нет,
+  день ждёт модератора («Собрать всё равно», «Искать заново»); у владельца с запасным путём `v1` — по
+  умолчанию у администратора — день пишется по v1 с причиной (У-21). Выпуск v2 не добирается чужими темами.
+- Уровень P (`app/discovery/policy/post_level.py`) — общий для постов и дайджестов v1 и v2: пометка
+  ставится при каждой выдаче публичной копии по реестрам в силе, снять её правкой нельзя; «Одобрить» —
+  `409 material_source_excluded` и `409 mentions_pending`; перед каналом — `SurfaceService._ensure_level_p`.
+  Спорное совпадение имени (человек, название из одного слова) не помечается, пока не решит администратор
+  (очередь `GET /api/admin/discovery/mentions`; решение — в `metadata_json` материала,
+  `policy_mentions_json`). Новая публичная копия материала проходит уровень P, иначе она выйдет без пометки.
+- Отказ издателя (`app/discovery/publishers.py`, порядок — `deployment-guide.ru.md` §10.3) — сайт в ручном
+  реестре `policy_denylist`: v2 его не открывает (уровень S — до DNS и на каждом редиректе, поэтому
+  открытый веб — только через `Fetcher`), файл поиска его забывает (`DiscoveryStore.drop_site`), день v1
+  его не читает (`policy/manual_sites.py`). Выдержки до 300 знаков в основной базе отказ не стирает.
 - Всплывающий слой кабинета (подсказка, меню) закрыт — значит `display: none`/`hidden`, а не
   прозрачность: прозрачный блок перехватывает наведение и клики элементов под ним. Подсказки
   живут в `<body>` и ставятся `chooseFloatingPlacement` (`tests/test_floating_ui.py`).
@@ -155,8 +189,9 @@ Web-сервис `ainewsdesk.ru`: сбор AI-новостей → ежедне�
 
 ## Как проверять
 
-- `pytest -q` из корня (`pyproject.toml` задаёт `pythonpath`): ~1400 тестов, ~3 минуты. Точечно —
-  `pytest tests/test_x.py -q`. Полный прогон — перед коммитом, не после каждой правки.
+- `pytest -q` из корня (`pyproject.toml` задаёт `pythonpath`): ≈ 5 500 тестов, 10–13 минут — в фоне, с
+  выводом в файл и своим кодом выхода (конвейер `| tail` его маскирует). Точечно — `pytest tests/test_x.py -q`.
+  Полный прогон — перед коммитом, не после каждой правки. Сети в тестах нет: сокет-страж в `tests/conftest.py`.
 - После правки `index.html`, `styles.css`, `i18n.js`, `app.js`: `python scripts/build_frontend.py --api-base-url https://api.example.test`
   (артефакт в `dist/frontend/`, туда же смотрит деплой на REG.RU).
 - `python -m ruff check app tests scripts` — гейт CI (шаг `Lint` в job `test`), падает там же, где

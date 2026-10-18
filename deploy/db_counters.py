@@ -274,7 +274,8 @@ CHANGING: tuple[tuple[str, str], ...] = (
     # Schema S3 (step DS-4.1): the owner's marks on the sources of a draft
     # arrive with what writes them, so `None -> N` in PRESERVED would be a
     # loss. No mark is ever deleted -- «Отменить» writes `withdrawn_at` -- so
-    # the schema commit after it preserves the count (plan §4, step 5.2).
+    # the count moves to PRESERVED in a release after the one that brings the
+    # table (plan §4, step 5.2): not with wave 5 while it may ship with wave 4.
     ("discovery_feedback", "SELECT COUNT(*) FROM discovery_feedback"),
 )
 
