@@ -1767,7 +1767,7 @@ docker compose --env-file .release.env -f compose.production.yml up -d --force-r
 
 | Волна | Схема, акт | Что включить после акта | Проверить |
 |---|---|---|---|
-| 1 | S1, §11.2 | `POLICY_SYNC_ENABLED=true`; неделя Q-гейтов GNews в `log`, затем `python -m app.discovery.policy.gnews set enforce` (`CHANGELOG.md`, волна 1) | `/readyz`: `registers.sync` — `on`, обязательные реестры — `ok`; раздел `registers` ежедневной проверки — числа первой синхронизации |
+| 1 | S1, §11.2 | `POLICY_SYNC_ENABLED=true`; неделя Q-гейтов GNews в `log`, затем `python -m app.discovery.policy.gnews set enforce` (`CHANGELOG.md`, блок этапа 2 Discovery v2, `topic-policy-v1`) | `/readyz`: `registers.sync` — `on`, обязательные реестры — `ok`; раздел `registers` ежедневной проверки — числа первой синхронизации |
 | 2 | S2, §11.2 | ничего: `DISCOVERY_ENABLED` остаётся `false` | в акте таблицы S2 — `None -> 0` |
 | 3 | S3a, §11.2 | поиск — по порядку ниже (шаг 3.11) | неделя `ops_check --logs`, сверка на следующий день (ниже) |
 | 4 | S3 (шаг 4.1) | `live` администратора — после выхода из тени (ниже); `DISCOVERY_LIVE_ENABLED=true` — только после ответов юриста (Р-Д27, шаг 4.6) | панель «Проверка упоминаний» на столе администратора: спорное совпадение имени держит «Одобрить» и отправку материала любого владельца, пока администратор не решит (уровень P, `07-surfaces.ru.md` §8); правило остановки `live` — ниже |
