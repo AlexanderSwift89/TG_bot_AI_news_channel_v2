@@ -23,3 +23,22 @@ def voice_for(edition: Edition) -> str:
     """The voice sentence of an edition's author; empty for every edition but AI."""
 
     return TECH_BLOGGER_VOICE_RU if edition == AI_EDITION else ""
+
+
+# What a meaning block does instead of retelling one source
+# (`post-thesis-analysis-v1`): the tech blog's three questions for the AI
+# edition, a neutral «why it matters» for every other one.
+ANALYSIS_FRAME_AI_RU = (
+    "- блоки не пересказывают новости по одной: каждый объясняет, как это устроено, где пределы и "
+    "риски и что из этого следует для тех, кто внедряет;"
+)
+ANALYSIS_FRAME_RU = (
+    "- блоки не пересказывают новости по одной: каждый объясняет, почему это важно и что из этого "
+    "следует для читателя;"
+)
+
+
+def analysis_frame_for(edition: Edition) -> str:
+    """The author's line of what a block explains, in the edition's voice."""
+
+    return ANALYSIS_FRAME_AI_RU if edition == AI_EDITION else ANALYSIS_FRAME_RU

@@ -44,11 +44,22 @@ def render_structure_template(
     # has to reproduce the skeleton, and by the editor, who has to check a body
     # against it.
     subject = "дайджеста" if digest else "поста"
-    lead = "сквозной тезис недели" if digest else "главный факт или вопрос дня"
+    # A post is one thesis argued by its blocks (`post-thesis-analysis-v1`):
+    # a block per event read as a retelling of the sources one by one.
+    lead_rule = (
+        "- вводный абзац — 2–3 предложения, первое из них даёт сквозной тезис недели;"
+        if digest
+        else "- вводный абзац — 2–3 предложения: главный факт дня и тезис, который докажут блоки;"
+    )
     block_topic = (
         "повторяющийся сюжет недели"
         if digest
-        else "конкретная практика, решение или событие"
+        else "аргумент главного тезиса: событие из источников и то, что из него следует"
+    )
+    conclusion_rule = (
+        []
+        if digest
+        else ["- вывод — что из этого следует и что делать тем, кого касается тема, а не повтор вводного абзаца;"]
     )
     headline = (
         "Недельный дайджест: <название, выведенное из текстов постов недели>"
@@ -96,7 +107,7 @@ def render_structure_template(
         "",
         "Правила разметки:",
         f"- {headline_rule}",
-        f"- вводный абзац — 2–3 предложения, первое из них даёт {lead};",
+        lead_rule,
         f"- смысловых блоков {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS}, в каждом — "
         f"{block_topic};",
         *paragraph_rule,
@@ -104,6 +115,7 @@ def render_structure_template(
         "заканчивается двоеточием; текст блока начинается со следующего абзаца, "
         "а не в одной строке с подзаголовком;",
         f"- последний блок открывается строкой «{edition.conclusion_ru}» слово в слово;",
+        *conclusion_rule,
         "- между всеми блоками — пустая строка; сплошное полотно текста недопустимо;",
         f"- абзац — 2–4 предложения, не длиннее {PARAGRAPH_MAX_CHARS} символов;",
         "- никаких маркированных и нумерованных списков, никаких Markdown-маркеров "
