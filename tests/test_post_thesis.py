@@ -88,6 +88,73 @@ def test_the_editor_scores_analysis_and_a_retelling_is_a_blocker() -> None:
     assert verdict.issues[0].criterion == "analysis" and not is_ready(verdict, min_score=4)
 
 
+# --- the knowledge sheet keeps its thesis -------------------------------------
+
+
+def _sources():
+    from app.models import NormalizedNewsItem
+    from tests._prompt_trail import PUBLISHED_AT
+
+    def item(title: str, summary: str) -> NormalizedNewsItem:
+        return NormalizedNewsItem(
+            source_name="rss", title=title, canonical_url=f"https://example.ru/{len(title)}",
+            dedup_signature=title, language="ru", quality_score=0.8, published_at=PUBLISHED_AT, summary=summary,
+        )
+
+    return [
+        item("Сбер перевёл поддержку на агентов GigaChat", "Агенты закрывают 50 000 обращений в месяц."),
+        item("OpenAI raised $1.5 billion for agents", "The company plans 70B models."),
+    ]
+
+
+def _sheet(**payload):
+    import json
+
+    from app.knowledge import parse_knowledge
+
+    base = {"facts": [{"source": 1, "fact": "Сбер перевёл поддержку на агентов"}], "context": ["агент сам выбирает шаг"]}
+    return parse_knowledge(json.dumps({**base, **payload}, ensure_ascii=False), _sources())
+
+
+def test_a_thesis_naming_what_the_sources_name_survives() -> None:
+    sheet = _sheet(angle="Сбер и OpenAI переводят агентов из пилотов в работу")
+
+    assert sheet is not None and sheet.angle == "Сбер и OpenAI переводят агентов из пилотов в работу"
+
+
+def test_a_thesis_naming_what_no_source_names_is_dropped() -> None:
+    for angle in ("Агенты Яндекса уже приносят деньги", "Microsoft вложила в агентов 3 млрд долларов"):
+        sheet = _sheet(angle=angle)
+        assert sheet is not None and sheet.angle == "", angle
+        assert sheet.dropped.get("angle") == 1
+
+
+def test_numbers_are_compared_by_value() -> None:
+    facts = [
+        {"source": 1, "fact": "Агенты закрывают 50 тыс. обращений в месяц"},
+        {"source": 2, "fact": "OpenAI привлекла 1,5 млрд долларов"},
+        {"source": 2, "fact": "OpenAI готовит модели на 70 млрд параметров"},
+    ]
+    sheet = _sheet(facts=facts)
+
+    assert sheet is not None and len(sheet.facts) == 3
+
+
+def test_explanations_still_carry_no_names_or_figures() -> None:
+    sheet = _sheet(context=["Первым поддержку на агентов перевёл Сбер", "агент сам выбирает шаг"])
+
+    assert sheet is not None and sheet.context == ["агент сам выбирает шаг"]
+
+
+def test_the_researcher_may_name_sources_in_the_thesis() -> None:
+    from app.prompts.knowledge import build_knowledge_prompt, knowledge_system
+
+    prompt = build_knowledge_prompt(items=_sources(), topic_label="LLM и агенты", min_chars=2500, max_chars=3500)
+
+    assert "компании и цифры — только из источников" in prompt
+    assert "Главный тезис может назвать компании и цифры" in knowledge_system()
+
+
 def test_the_ai_edition_explains_like_a_tech_blog_and_others_stay_neutral() -> None:
     assert "как это устроено" in analysis_frame_for(AI_EDITION)
     assert "как это устроено" not in analysis_frame_for(MORTGAGE)
