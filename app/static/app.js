@@ -1785,8 +1785,10 @@ function renderEditorialReview(container, review, extras) {
   const badge = document.createElement("span");
   badge.className = "review-badge";
   if (review.error && !review.rounds) {
-    badge.classList.add("is-skipped");
-    badge.textContent = t("review.skipped");
+    // The loop was started and could not read a single verdict: a failure the
+    // moderator has to see, not a review that never ran (`structured-answers-v1`).
+    badge.classList.add("is-attention");
+    badge.textContent = t("review.failed");
   } else if (review.ready) {
     badge.classList.add("is-ready");
     badge.textContent = t("review.ready");
@@ -1866,7 +1868,7 @@ function renderEditorialReview(container, review, extras) {
     panel.append(label, list);
   }
 
-  renderReviewChain(panel, review);
+  renderReviewChain(panel, review, extras);
 
   if (review.unreviewed_revision_dropped) {
     const dropped = document.createElement("div");
@@ -1932,7 +1934,63 @@ function reviewChainRoundText(entry) {
   return parts.join(" → ");
 }
 
-function renderReviewChain(panel, review) {
+// The knowledge sheet the author wrote with, or why there was none
+// (`structured-answers-v1`): the thesis, the facts with their source numbers,
+// what the check dropped. Model text goes in through textContent only.
+function renderKnowledgeSheet(panel, record) {
+  if (!record || typeof record !== "object") return false;
+  const details = document.createElement("details");
+  details.className = "review-claims";
+  const summary = document.createElement("summary");
+  details.appendChild(summary);
+  const sheet = record.sheet && typeof record.sheet === "object" ? record.sheet : null;
+  if (!sheet) {
+    const reasonKey = `review.sheet.reason.${record.reason || "no_answer"}`;
+    const reason = t(reasonKey);
+    summary.textContent = `${t("review.sheet.title")}: ${reason === reasonKey ? record.reason : reason}`;
+    if (record.error) {
+      const line = document.createElement("div");
+      line.className = "review-meta";
+      line.textContent = record.error;
+      details.appendChild(line);
+    }
+    panel.appendChild(details);
+    return true;
+  }
+  summary.textContent = `${t("review.sheet.title")}: ${
+    sheet.angle ? t("review.sheet.angle", { angle: sheet.angle }) : t("review.sheet.noAngle")
+  }`;
+  const facts = Array.isArray(sheet.facts) ? sheet.facts : [];
+  if (facts.length) {
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t("review.sheet.facts");
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    facts.forEach((fact) => {
+      const item = document.createElement("li");
+      item.textContent = t("review.sheet.factLine", { source: fact.source, fact: fact.fact || "" });
+      list.appendChild(item);
+    });
+    details.append(label, list);
+  }
+  const dropped = sheet.dropped && typeof sheet.dropped === "object" ? Object.entries(sheet.dropped) : [];
+  if (dropped.length) {
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    const parts = dropped.map(([kind, count]) => {
+      const key = `review.sheet.kind.${kind}`;
+      const name = t(key);
+      return `${name === key ? kind : name} ${count}`;
+    });
+    line.textContent = t("review.sheet.dropped", { details: parts.join(", ") });
+    details.appendChild(line);
+  }
+  panel.appendChild(details);
+  return true;
+}
+
+function renderReviewChain(panel, review, extras) {
   const chain = Array.isArray(review.chain) ? review.chain : [];
   if (!chain.length) return;
 
@@ -1973,7 +2031,8 @@ function renderReviewChain(panel, review) {
 
   // The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`).
   const knowledge = review.knowledge && typeof review.knowledge === "object" ? review.knowledge : null;
-  if (knowledge) {
+  const sheetShown = renderKnowledgeSheet(panel, extras && extras.knowledge);
+  if (knowledge && !sheetShown) {
     const line = document.createElement("div");
     line.className = "review-meta";
     const numbers = {
@@ -4884,6 +4943,7 @@ function renderDraftDetails(draft) {
   renderEditorialReview(editorialReviewBox, draft.editorial_review, {
     content_generation_error: draft.content_generation_error,
     content_provider: draft.content_provider,
+    knowledge: draft.knowledge,
   });
   renderDraftEditor(draft);
   updateActionButtons(draft);

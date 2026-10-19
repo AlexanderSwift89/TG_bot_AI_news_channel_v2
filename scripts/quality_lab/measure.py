@@ -76,6 +76,8 @@ class PostMeasure:
     trim_method: str = ""
     knowledge_state: str = ""
     knowledge_error: str = ""
+    # `unparseable`, `veto`, `no_answer`: why the sheet is missing (`structured-answers-v1`).
+    knowledge_reason: str = ""
     thesis_kept: bool | None = None
     knowledge_dropped: dict[str, int] = field(default_factory=dict)
     single_source_blocks: int = 0
@@ -280,6 +282,7 @@ def _knowledge_numbers(measure: PostMeasure, record: Mapping[str, Any] | None) -
             measure.knowledge_dropped = {str(key): int(value) for key, value in dropped.items()}
     else:
         measure.knowledge_state = "failed"
+        measure.knowledge_reason = str(record.get("reason") or "")
         measure.thesis_kept = False
 
 
@@ -349,6 +352,11 @@ def summarize(measures: Sequence[PostMeasure]) -> dict[str, Any]:
     for m in measures:
         for kind, count in m.knowledge_dropped.items():
             dropped[kind] = dropped.get(kind, 0) + count
+    reasons: dict[str, int] = {}
+    for m in measures:
+        if m.knowledge_state == "failed":
+            key = m.knowledge_reason or "unknown"
+            reasons[key] = reasons.get(key, 0) + 1
     covered = sum(m.blocks_with_sources for m in measures)
     costs = [m.cost_rub for m in measures if m.cost_rub is not None]
     return {
@@ -362,6 +370,7 @@ def summarize(measures: Sequence[PostMeasure]) -> dict[str, Any]:
         "sheet_with_thesis": _share(sum(1 for m in sheets if m.thesis_kept), len(sheets)),
         "sheet_failed": _share(sum(1 for m in sheets if m.knowledge_state == "failed"), len(sheets)),
         "sheet_dropped": dropped,
+        "sheet_reasons": reasons,
         "unreadable_answers": _share(unreadable, answers),
         "unreadable_by_kind": by_kind,
         "unknown_severities": sum(m.unknown_severities for m in measures),
@@ -424,7 +433,8 @@ def render_markdown(summary: Mapping[str, Any], measures: Sequence[PostMeasure],
         f"{summary['cost_rub_median'] or '—'} | ≤ 25 |",
         "",
         f"Готовых версий: {_percent(summary['ready'])}. Лист знаний не получен: "
-        f"{_percent(summary['sheet_failed'])}. Отброшено вето по видам: "
+        f"{_percent(summary['sheet_failed'])} "
+        f"(причины: {json.dumps(summary['sheet_reasons'], ensure_ascii=False)}). Отброшено вето по видам: "
         f"{json.dumps(summary['sheet_dropped'], ensure_ascii=False) or '{}'}.",
         f"Нечитаемо по видам вызова (ответов, нечитаемых): "
         f"{json.dumps(summary['unreadable_by_kind'], ensure_ascii=False)}. Важность вне словаря: "

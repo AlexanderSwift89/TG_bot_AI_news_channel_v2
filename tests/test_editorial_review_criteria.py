@@ -58,7 +58,8 @@ def test_unknown_criteria_and_severities_are_normalised_instead_of_crashing() ->
     assert parsed is not None
     assert parsed.scores == {"format": 5}
     assert parsed.issues[0].criterion == "general"
-    assert parsed.issues[0].severity == "minor"
+    # A level nobody can read blocks rather than passing as advice (`structured-answers-v1`).
+    assert parsed.issues[0].severity == "major"
 
 
 def test_an_issue_without_a_problem_statement_is_dropped() -> None:

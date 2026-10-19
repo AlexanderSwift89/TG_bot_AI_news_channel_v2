@@ -50,6 +50,7 @@ from app.editorial_review import (
     normalize_messenger_layout,
     normalize_moderator_notes,
     normalize_structure,
+    parse_json_object,
     parse_review,
     trim_messenger_to_limit,
 )
@@ -73,7 +74,14 @@ from app.http_client import (
     short_error,
 )
 from app.job_progress import report_prompt
-from app.knowledge import KnowledgeSheet, parse_knowledge
+from app.knowledge import (
+    REASON_DISABLED,
+    REASON_NO_ANSWER,
+    REASON_UNPARSEABLE,
+    REASON_VETO,
+    KnowledgeSheet,
+    parse_knowledge,
+)
 from app.models import NormalizedNewsItem, SourceLink
 from app.prompts import (
     DZEN_ADAPT,
@@ -2720,7 +2728,7 @@ class ContentGenerator:
                 self._last_request_error or f"{provider} returned no source titles"
             )
             return {}
-        payload = self._parse_json_object(answer)
+        payload = parse_json_object(answer)
         raw = payload.get("titles") if isinstance(payload, dict) else None
         if not isinstance(raw, dict):
             self.last_source_titles_error = "source title response is not a JSON object"
@@ -2742,21 +2750,6 @@ class ContentGenerator:
 
     def _build_source_titles_prompt(self, titles: list[str]) -> str:
         return SOURCE_TITLES.build_user(titles=titles)
-
-    @staticmethod
-    def _parse_json_object(answer: str) -> dict[str, object]:
-        """Best-effort JSON object out of a model answer, bare or fenced in prose."""
-        try:
-            parsed = json.loads(answer)
-        except json.JSONDecodeError:
-            match = re.search(r"\{[\s\S]*\}", answer)
-            if not match:
-                return {}
-            try:
-                parsed = json.loads(match.group(0))
-            except json.JSONDecodeError:
-                return {}
-        return parsed if isinstance(parsed, dict) else {}
 
     def generate_image(
         self,
@@ -3082,7 +3075,7 @@ class ContentGenerator:
         the sources alone, exactly as before, and never fails the post.
         """
         if not self.settings.editorial_knowledge_enabled:
-            self.last_knowledge = {"enabled": False}
+            self.last_knowledge = {"enabled": False, "reason": REASON_DISABLED}
             return None
         edition = self._topic_edition(topic)
         answer = self._complete_text(
@@ -3098,15 +3091,21 @@ class ContentGenerator:
             ),
         )
         sheet = parse_knowledge(answer or "", items) if answer else None
-        error = ""
+        error = reason = ""
         if answer is None:
+            reason = REASON_NO_ANSWER
             error = self._last_completion_error or f"{provider} returned no knowledge sheet"
+        elif sheet is None and not parse_json_object(answer):
+            reason = REASON_UNPARSEABLE
+            error = "the knowledge sheet answer carried no readable JSON object"
         elif sheet is None:
+            reason = REASON_VETO
             error = "the knowledge sheet had nothing usable left after the veto"
         self.last_knowledge = {
             "enabled": True,
             "sheet": sheet.as_dict() if sheet is not None else None,
             "error": error,
+            "reason": reason,
         }
         return sheet
 

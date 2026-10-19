@@ -978,8 +978,8 @@ Notes:
 
 - The loop never fails a generation. An unreachable provider, an unreadable
   verdict and an empty revision all end it and keep the text that entered it; the
-  reason lands in `metadata_json.editorial_review_error` and the panel reports
-  that no review ran.
+  reason lands in `metadata_json.editorial_review_error` and the panel shows
+  «Сбой проверки» with it (`structured-answers-v1`).
 - An empty **decision history** on a new draft is not a failed review: the auto
   cycle writes its protocol to `metadata_json` and the prompt log, not to
   `moderation_events`. If the text network returned no body, the offline

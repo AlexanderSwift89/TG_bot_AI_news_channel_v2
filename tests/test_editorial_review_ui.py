@@ -17,7 +17,7 @@ PROMPT_KEYS = (
 REVIEW_KEYS = (
     "review.title",
     "review.empty",
-    "review.skipped",
+    "review.failed",
     "review.ready",
     "review.needsAttention",
     "review.rounds",
@@ -102,7 +102,7 @@ def test_the_quality_panel_renders_the_verdict_scores_and_unresolved_issues() ->
 
     assert "review.ready" in body
     assert "review.needsAttention" in body
-    assert "review.skipped" in body
+    assert "review.failed" in body
     assert "unresolved_issues" in body
     assert "review.scores" in body
     assert "advisory_notes" in body
@@ -178,7 +178,7 @@ def test_the_quality_panel_shows_the_chain_round_by_round() -> None:
     # Claims are the model's quotes: text nodes only, never markup.
     assert "innerHTML" not in body
     panel = html[html.index("function renderEditorialReview") : start]
-    assert "renderReviewChain(panel, review);" in panel
+    assert "renderReviewChain(panel, review, extras);" in panel
     assert "content_generation_error: digest.content_generation_error" in html
     # Clearing the selection must clear the panel too.
     assert html.count("renderEditorialReview(editorialReviewBox, null)") == 1
@@ -188,8 +188,9 @@ def test_the_quality_panel_shows_the_chain_round_by_round() -> None:
 def test_the_panel_styles_cover_every_verdict_state() -> None:
     html = fe.styles()
 
+    # A loop that read no verdict is a failure and uses `is-attention` (`structured-answers-v1`).
     for selector in (".review-panel", ".review-badge.is-ready", ".review-badge.is-attention",
-                     ".review-badge.is-skipped", ".review-score.is-low", ".review-list"):
+                     ".review-score.is-low", ".review-list"):
         assert selector in html, f"{selector} has no styling"
 
 

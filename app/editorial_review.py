@@ -418,19 +418,186 @@ def length_gap(chars: int, min_chars: int, max_chars: int) -> int:
     return 0
 
 
-def parse_json_object(answer: str) -> dict[str, object]:
-    """Best-effort JSON object out of a model answer, bare or fenced in prose."""
-    try:
-        parsed = json.loads(answer)
-    except json.JSONDecodeError:
-        match = re.search(r"\{[\s\S]*\}", answer)
-        if not match:
-            return {}
+# --------------------------------------------------------------------------
+# Reading a model's JSON (`structured-answers-v1`)
+# --------------------------------------------------------------------------
+# The prompts ask for JSON in English keys, and the answers still arrive fenced
+# in Markdown, with a trailing comma, after a sentence with braces in it, or in
+# Russian keys and words. Each used to read as «no verdict», «no ledger» or a
+# `minor` issue that blocked nothing; what the model meant is read instead.
+
+_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_TRAILING_COMMA = re.compile(r",\s*([}\]])")
+
+
+def _json_spans(text: str) -> list[str]:
+    """Top-level balanced `{…}` spans, with strings and escapes inside them respected.
+
+    A quote outside any object is prose, not a string, so «нужна {правка}» in a
+    sentence never swallows the object after it.
+    """
+
+    spans: list[str] = []
+    depth, start, in_string, escaped = 0, -1, False, False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"' and depth > 0:
+            in_string = True
+        elif char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                spans.append(text[start : index + 1])
+    return spans
+
+
+def _loads_object(text: str) -> dict[str, object] | None:
+    for candidate in (text, _TRAILING_COMMA.sub(r"\1", text)):
         try:
-            parsed = json.loads(match.group(0))
+            parsed = json.loads(candidate)
         except json.JSONDecodeError:
-            return {}
-    return parsed if isinstance(parsed, dict) else {}
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _canonical_keys(value: object, aliases: dict[str, str]) -> object:
+    """The same JSON with the Russian keys of `aliases` renamed to the schema's own."""
+
+    if isinstance(value, list):
+        return [_canonical_keys(item, aliases) for item in value]
+    if not isinstance(value, dict):
+        return value
+    renamed: dict[str, object] = {}
+    for key, item in value.items():
+        name = " ".join(str(key).split()).casefold()
+        canonical = aliases.get(name, aliases.get(name.replace(" ", "_"), str(key)))
+        renamed.setdefault(canonical, _canonical_keys(item, aliases))
+    return renamed
+
+
+def parse_json_object(answer: str, *, aliases: dict[str, str] | None = None) -> dict[str, object]:
+    """The JSON object a model answered with; `{}` when there is none.
+
+    Read in this order: the whole answer; else every balanced object inside
+    a Markdown fence or in the prose, a trailing comma forgiven, the last
+    readable one winning -- a model that quotes an example first answers
+    after it. `aliases` renames the Russian keys a model writes instead of
+    the schema's (`REVIEW_KEYS`, `FACT_CHECK_KEYS`, `KNOWLEDGE_KEYS`).
+    """
+
+    text = (answer or "").strip()
+    if not text:
+        return {}
+    parsed = _loads_object(text)
+    if parsed is None:
+        candidates = [span for block in _FENCE.findall(text) for span in _json_spans(block)]
+        candidates += _json_spans(text)
+        readable = [obj for obj in (_loads_object(span) for span in candidates) if obj is not None]
+        parsed = readable[-1] if readable else None
+    if parsed is None:
+        return {}
+    return _canonical_keys(parsed, aliases) if aliases else parsed  # type: ignore[return-value]
+
+
+def _aliases(table: dict[str, tuple[str, ...]]) -> dict[str, str]:
+    return {alias.casefold(): key for key, names in table.items() for alias in names}
+
+
+# The Russian keys each structured answer has been seen to use.
+REVIEW_KEYS = _aliases(
+    {
+        "verdict": ("вердикт", "решение"),
+        "scores": ("оценки", "баллы"),
+        "issues": ("замечания", "проблемы"),
+        "summary": ("итог", "резюме"),
+        "advisory_notes": ("заметки",),
+        "resolved_issues": ("исправленные замечания", "исправленные_замечания"),
+        "criterion": ("критерий",),
+        "severity": ("важность", "уровень", "серьёзность", "серьезность", "критичность"),
+        "problem": ("проблема", "описание"),
+        "fix": ("исправление", "как исправить", "рекомендация"),
+        "id": ("ид", "номер"),
+        "resolved": ("исправлено",),
+    }
+)
+FACT_CHECK_KEYS = _aliases(
+    {
+        "claims": ("утверждения",),
+        "claim": ("утверждение",),
+        "status": ("статус",),
+        "source": ("источник", "номер источника"),
+        "note": ("пояснение", "примечание", "комментарий"),
+        "advisory_notes": ("заметки",),
+    }
+)
+KNOWLEDGE_KEYS = _aliases(
+    {
+        "facts": ("факты",),
+        "fact": ("факт",),
+        "source": ("источник", "номер источника"),
+        "context": ("контекст",),
+        "terms": ("термины",),
+        "term": ("термин",),
+        "explain": ("объяснение", "пояснение"),
+        "implications": ("следствия",),
+        "angle": ("тезис", "главный тезис"),
+        "questions": ("вопросы", "вопросы читателя"),
+    }
+)
+
+_VERDICT_WORDS = {
+    "approve": "approve",
+    "approved": "approve",
+    "revise": "revise",
+}
+# Stems, in the order they are tried: «не одобр…» is a refusal before «одобр…».
+_VERDICT_STEMS = (
+    ("не одобр", "revise"),
+    ("одобр", "approve"),
+    ("принят", "approve"),
+    ("готов", "approve"),
+    ("дораб", "revise"),
+    ("исправ", "revise"),
+    ("верну", "revise"),
+)
+# «незначительное» carries «значит», so the minor stems go first.
+_SEVERITY_STEMS = (
+    ("незнач", "minor"),
+    ("мелк", "minor"),
+    ("мелоч", "minor"),
+    ("низк", "minor"),
+    ("совет", "minor"),
+    ("блок", "blocker"),
+    ("крит", "blocker"),
+    ("серь", "major"),
+    ("существ", "major"),
+    ("значит", "major"),
+    ("важн", "major"),
+    ("высок", "major"),
+)
+
+
+def _match_stem(word: str, stems: tuple[tuple[str, str], ...]) -> str | None:
+    return next((value for stem, value in stems if word.startswith(stem)), None)
+
+
+def normalize_verdict(value: object) -> str:
+    """`approve` or `revise`; anything unreadable is `revise`."""
+
+    word = " ".join(str(value or "").split()).casefold()
+    return _VERDICT_WORDS.get(word) or _match_stem(word, _VERDICT_STEMS) or ""
 
 
 def _clamp_score(value: object) -> int | None:
@@ -442,12 +609,26 @@ def _clamp_score(value: object) -> int | None:
 
 
 def _normalize_severity(value: object) -> str:
-    severity = str(value or "").strip().lower()
-    return severity if severity in SEVERITIES else "minor"
+    """The issue's level; a level nobody can read blocks as `major` instead of passing as `minor`."""
+
+    severity = " ".join(str(value or "").split()).casefold()
+    if severity in SEVERITIES:
+        return severity
+    return _match_stem(severity, _SEVERITY_STEMS) or "major"
 
 
-def _normalize_criterion(value: object, known: frozenset[str]) -> str:
-    criterion = str(value or "").strip().lower()
+def _criterion_names(criteria: tuple[QualityCriterion, ...]) -> dict[str, str]:
+    names = {criterion.key: criterion.key for criterion in criteria}
+    names.update({criterion.title.casefold(): criterion.key for criterion in criteria})
+    return names
+
+
+def _normalize_criterion(value: object, known: dict[str, str] | frozenset[str]) -> str:
+    """A criterion's key, from the key itself or its title («Опора на источники» → grounding)."""
+
+    criterion = " ".join(str(value or "").split()).casefold()
+    if isinstance(known, dict):
+        return known.get(criterion, "general")
     return criterion if criterion in known else "general"
 
 
@@ -463,20 +644,20 @@ def parse_review(
     keep the body it already has: a review nobody can read must not silently
     count as approval.
     """
-    payload = parse_json_object(answer or "")
+    payload = parse_json_object(answer or "", aliases=REVIEW_KEYS)
     if not payload:
         return None
 
-    known = frozenset(criterion.key for criterion in criteria)
-    raw_verdict = str(payload.get("verdict", "")).strip().lower()
+    known = _criterion_names(criteria)
+    raw_verdict = normalize_verdict(payload.get("verdict", ""))
 
     scores: dict[str, int] = {}
     raw_scores = payload.get("scores")
     if isinstance(raw_scores, dict):
         for key, value in raw_scores.items():
-            criterion = str(key).strip().lower()
+            criterion = _normalize_criterion(key, known)
             score = _clamp_score(value)
-            if criterion in known and score is not None:
+            if criterion != "general" and score is not None:
                 scores[criterion] = score
 
     issues: list[ReviewIssue] = []

@@ -35,10 +35,17 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from app.editorial_review import parse_json_object
+from app.editorial_review import KNOWLEDGE_KEYS, parse_json_object
 from app.models import NormalizedNewsItem
 
-# `metadata_json` key of a post's sheet: `{"enabled", "sheet", "error"}`.
+# `metadata_json` key of a post's sheet: `{"enabled", "sheet", "error", "reason"}`.
+# `reason` says why a sheet is missing (`structured-answers-v1`): the switch is
+# off, the model gave no answer, its answer was not JSON, or nothing survived
+# the veto.
+REASON_DISABLED = "disabled"
+REASON_NO_ANSWER = "no_answer"
+REASON_UNPARSEABLE = "unparseable"
+REASON_VETO = "veto"
 KNOWLEDGE_METADATA_KEY = "knowledge_json"
 
 MAX_FACTS = 12
@@ -205,6 +212,27 @@ class KnowledgeSheet:
         return sheet if sheet.facts or sheet.context else None
 
 
+def knowledge_record(metadata: Mapping[str, object] | None) -> dict[str, object] | None:
+    """The stored sheet record for the console: the sheet, or why there is none; `None` for older material."""
+
+    raw = (metadata or {}).get(KNOWLEDGE_METADATA_KEY)
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    sheet = payload.get("sheet")
+    return {
+        "enabled": bool(payload.get("enabled")),
+        "sheet": sheet if isinstance(sheet, dict) else None,
+        "error": str(payload.get("error") or ""),
+        "reason": str(payload.get("reason") or ("" if payload.get("enabled") else REASON_DISABLED)),
+    }
+
+
 def knowledge_from_metadata(metadata: Mapping[str, object] | None) -> KnowledgeSheet | None:
     """The sheet a stored post was written with; `None` for a post without one."""
 
@@ -240,7 +268,7 @@ def _strings(raw: object) -> list[str]:
 def parse_knowledge(answer: str, items: Sequence[NormalizedNewsItem]) -> KnowledgeSheet | None:
     """Read the knowledge call's answer through the veto; `None` when nothing usable is left."""
 
-    payload = parse_json_object(answer or "")
+    payload = parse_json_object(answer or "", aliases=KNOWLEDGE_KEYS)
     if not payload:
         return None
     dropped: dict[str, int] = {}

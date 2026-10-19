@@ -83,6 +83,8 @@ DRAFT = {
     "image_fallback": "str|null", "image_generation_error": "str|null", "image_guidance": "str|null",
     "image_inherited_from": "str|null", "image_prompt": "str|null", "image_prompt_override": "str|null",
     "image_prompt_source": "str|null", "image_provider": "str|null", "image_url": "str|null",
+    # The knowledge sheet the author wrote with, or why there was none (`structured-answers-v1`).
+    "knowledge": "dict|null",
     "manual_day_post": "bool", "manual_edit_at": "str|null", "manual_edit_by": "str|null",
     "manual_edit_count": "int|null", "moderation_deadline_at": "str|null",
     # Whose material it is, and whether the site is open to it: the console
