@@ -456,8 +456,10 @@ lets them say how many cycles to spend.
   written from -- this is another pass over the same material, not a new selection. The
   cover is left alone for the same reason: the review revises text.
 - **The fact-checker reads every version here too**, on the same rule as during
-  generation. On a stored post the evidence is the source headlines, so a claim a
-  headline cannot confirm comes back as a grounding issue rather than a silent pass.
+  generation, and against the same evidence: a draft keeps the source lines it was
+  written and checked against (`metadata_json.source_digest_json`). A draft generated
+  before they were kept has its headlines only; there a claim the headlines do not
+  carry is shown as unverifiable instead of being cut, and only a contradiction blocks.
 - **Russian is the source of truth.** When the text changes, the English edition is
   rebuilt after it. If that rebuild fails, the reviewed Russian text still stands and
   the response says the English edition is behind, rather than discarding the work.

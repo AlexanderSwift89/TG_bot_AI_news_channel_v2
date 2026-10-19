@@ -835,6 +835,8 @@ class DigestDesk:
                 max_rounds=rounds,
                 moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
                 entry_author="stored_text",
+                # The author read every post whole; so does its fact-checker.
+                evidence=[str(item["body_ru"]) for item in source_rows],
             )
         review = self.generator.last_editorial_review
         merge_prompt_logs(metadata, self.generator.drain_prompt_logs())

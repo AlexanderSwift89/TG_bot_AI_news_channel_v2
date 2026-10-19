@@ -317,6 +317,60 @@ def test_every_digest_version_is_fact_checked(settings: Settings) -> None:
     assert generator.last_editorial_review["chain"][0]["author"] == "weekly_digest"
 
 
+# --- The evidence the fact-checker reads ------------------------------------------
+# Every version is fact-checked now, so what it is checked against decides what
+# survives: a fact-check against less than the author had would cut correct facts.
+
+
+def test_on_headlines_absent_is_unverifiable_and_a_contradiction_still_blocks(settings: Settings) -> None:
+    answer = json.dumps(
+        {
+            "claims": [
+                {"claim": "контекст 1 млн токенов", "status": "unsupported", "source": ""},
+                {"claim": "модель вышла в 2024 году", "status": "contradicted", "source": "1"},
+            ],
+            "advisory_notes": [],
+        },
+        ensure_ascii=False,
+    )
+    generator, _calls = _reviewing_generator(
+        settings,
+        {"editorial_review": _approval(grounding=5, format=5), "editorial_fact_check": answer},
+        editorial_review_max_rounds=1,
+    )
+
+    generator.run_editorial_review(
+        _long_body("Текст"), topic="llm_and_agents", sources=["[en] OpenAI ships GPT-5.5."], headlines_only=True
+    )
+
+    review = generator.last_editorial_review
+    assert review["evidence"] == "headlines"
+    statuses = {claim["claim"]: claim["status"] for claim in review["claims"]}
+    assert statuses == {"контекст 1 млн токенов": "unverifiable", "модель вышла в 2024 году": "contradicted"}
+    assert any("1 млн токенов" in note for note in review["advisory_notes"])
+    assert review["ready"] is False  # the contradiction blocks
+
+
+def test_the_digest_fact_checker_reads_every_post_whole(settings: Settings) -> None:
+    tail = "В конце поста: сеть «Полка» вдвое сократила время ответа."
+    post = _long_body("Пост недели") + "\n\n" + tail
+    generator, calls = _reviewing_generator(
+        settings,
+        {
+            "weekly_digest": _long_body("Недельный дайджест: Неделя"),
+            "editorial_review": _approval(grounding=5, specificity=5),
+            "editorial_fact_check": CLEAN,
+        },
+    )
+
+    generator.generate_weekly_digest([post], week_key="2026-10-18")
+
+    editor = next(call for call in calls if call["kind"] == "editorial_review")
+    check = next(call for call in calls if call["kind"] == "editorial_fact_check")
+    assert tail not in str(editor["user_prompt"])  # the editor reads the head of each post
+    assert tail in str(check["user_prompt"])  # the fact-checker reads it whole
+
+
 def test_the_ledger_reads_source_numbers_and_refuses_an_unreadable_answer() -> None:
     result = parse_fact_check_result(INVENTED, evidence_count=2, round_no=1, text_sha256="x")
     assert result.ok

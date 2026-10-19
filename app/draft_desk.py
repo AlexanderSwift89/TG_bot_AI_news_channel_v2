@@ -56,6 +56,7 @@ from app.material import (
     merge_prompt_logs,
     record_moderation_event,
     resolve_source_links_json,
+    stored_source_digest,
 )
 from app.models import Draft, RawNewsItem
 from app.state_machine import actions_for_state, normalize_state, transition_state
@@ -331,6 +332,7 @@ class DraftDesk:
 
         self.generator.drain_prompt_logs()
         frozen_length = from_metadata(metadata)
+        stored_evidence = stored_source_digest(metadata)
         # The editor reads the text under the rubric it was written under, not
         # under whatever the plan calls that slug now: a renamed topic is a new
         # topic (`ContentGenerator.pinned_topic`). The length range is the one
@@ -341,7 +343,11 @@ class DraftDesk:
             reviewed = self.generator.run_editorial_review(
                 body,
                 topic=topic,
-                sources=self.generator.source_digest_from_links(source_links),
+                # The lines the draft was written and checked against; a draft
+                # generated before they were kept has its headlines only, and its
+                # fact-check then reads absence as unverifiable, not as false.
+                sources=stored_evidence or self.generator.source_digest_from_links(source_links),
+                headlines_only=stored_evidence is None,
                 max_rounds=rounds,
                 moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
                 entry_author="stored_text",

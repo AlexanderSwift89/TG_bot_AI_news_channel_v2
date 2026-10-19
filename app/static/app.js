@@ -1952,6 +1952,13 @@ function renderReviewChain(panel, review) {
   }
   panel.appendChild(outcome);
 
+  if (review.evidence === "headlines") {
+    const limited = document.createElement("div");
+    limited.className = "review-meta is-attention";
+    limited.textContent = t("review.chain.headlinesOnly");
+    panel.appendChild(limited);
+  }
+
   // The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`).
   const knowledge = review.knowledge && typeof review.knowledge === "object" ? review.knowledge : null;
   if (knowledge) {

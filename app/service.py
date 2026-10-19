@@ -81,6 +81,7 @@ from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normali
     MAX_MANUAL_BODY_CHARS,
     MAX_MANUAL_REVIEW_ROUNDS,
     MAX_MODERATOR_NOTE_CHARS,
+    SOURCE_DIGEST_METADATA_KEY,
     TEXT_GUIDANCE_METADATA_KEY,
     TOPIC_KEYWORDS_METADATA_KEY,
     apply_note_metadata,
@@ -1150,6 +1151,8 @@ class AINewsService:
             "selected_count": str(len(source_links)),
             "source_warnings": " | ".join(source_warnings or [])[:1000],
             "prompt_logs_json": json.dumps(prompt_logs, ensure_ascii=False),
+            # The evidence a later review checks this draft against (`editorial-chain-handoff-v1`).
+            SOURCE_DIGEST_METADATA_KEY: json.dumps(self.generator.last_source_digest, ensure_ascii=False),
             "content_provider": self.generator.last_content_provider
             or self.generator.resolve_content_provider(),
             "image_provider": self.generator.last_image_provider

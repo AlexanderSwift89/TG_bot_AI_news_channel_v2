@@ -1110,6 +1110,10 @@ class ContentGenerator:
         # Protocol of the last author/editor review, persisted into draft
         # metadata and rendered as the quality panel in the Editorial desk.
         self.last_editorial_review: dict[str, object] = {}
+        # The source lines the last post was written and checked against,
+        # persisted as `metadata_json.source_digest_json` so a later review
+        # checks the draft against the same evidence (`editorial-chain-handoff-v1`).
+        self.last_source_digest: list[str] = []
         # The knowledge sheet of the last post (`app/knowledge.py`): whether it
         # ran, what survived the veto, why it failed. Persisted as
         # `metadata_json.knowledge_json` and read back by a review of the draft.
@@ -1467,6 +1471,7 @@ class ContentGenerator:
         self.last_content_error = None
         self.last_editorial_review = {}
         self.last_knowledge = {}
+        self.last_source_digest = []
         if not items:
             body = (
                 f"{self.topic_label(topic)}: Что происходит в теме?\n\n"
@@ -1483,6 +1488,7 @@ class ContentGenerator:
             return self.enforce_body_length(body), []
         provider = self.resolve_content_provider()
         sources = self._source_digest(items)
+        self.last_source_digest = list(sources)
         if provider in LLM_TEXT_PROVIDERS:
             knowledge = self._generate_knowledge(items=items, topic=topic, provider=provider)
             text = self._generate_via_llm(items=items, topic=topic, provider=provider, knowledge=knowledge)
@@ -1520,6 +1526,8 @@ class ContentGenerator:
         moderator_notes: str | None = None,
         entry_author: str | None = None,
         knowledge: KnowledgeSheet | None = None,
+        evidence: list[str] | None = None,
+        headlines_only: bool = False,
     ) -> str:
         """Author → editor → fact-checker round trips over a body.
 
@@ -1550,6 +1558,13 @@ class ContentGenerator:
         round 1, and only when the editor mentioned the sourcing -- a revision
         written after it could put an invented figure in front of an editor who
         approved it.
+
+        `evidence` is what the fact-checker checks against when it differs from
+        what the editor reads -- the digest's editor reads the head of each
+        post, its fact-checker the whole post. `headlines_only` says the
+        evidence is less than the author had (a stored draft generated before
+        its source lines were kept): an unsupported claim is then shown as
+        unverifiable instead of blocking (`FactCheckResult.on_headlines`).
 
         Deliberately runs *before* `enforce_body_length()`: the editor has to see
         the real length, so a short piece is expanded with content the author
@@ -1597,6 +1612,7 @@ class ContentGenerator:
             "claims": [],
             "body_length": self.body_length.as_dict(),
             "knowledge": knowledge.summary() if knowledge is not None else None,
+            "evidence": "headlines" if headlines_only else "sources",
         }
         self.last_editorial_review = record
 
@@ -1635,6 +1651,7 @@ class ContentGenerator:
         # The sheet's context reaches the reviser and the fact-checker as the
         # edition's explanation; its facts never do (`app/knowledge.py`).
         knowledge_context = list(knowledge.context) if knowledge is not None else []
+        fact_sources = evidence if evidence is not None else sources
 
         if notes:
             improved = self._complete_text(
@@ -1722,7 +1739,7 @@ class ContentGenerator:
             if fact_checking:
                 check = self._run_fact_check(
                     body=current,
-                    sources=sources,
+                    sources=fact_sources,
                     provider=provider,
                     round_no=round_no,
                     edition=edition,
@@ -1734,6 +1751,8 @@ class ContentGenerator:
                 record["fact_check_ran"] = True
                 if not check.reused:
                     record["fact_check_rounds"] = int(record["fact_check_rounds"]) + 1
+                if check.ok and headlines_only and not check.reused:
+                    check = check.on_headlines()
                 if check.ok:
                     found = check.issues()
                     assign_issue_ids(found, round_no)
@@ -1976,6 +1995,8 @@ class ContentGenerator:
                     topic=WEEKLY_DIGEST_TOPIC,
                     sources=[body[:600] for body in bodies],
                     digest=True,
+                    # The author read every post whole; so does its fact-checker.
+                    evidence=bodies,
                 )
                 return self.finalize_reviewed_body(
                     reviewed,

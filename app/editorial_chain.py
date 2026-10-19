@@ -62,6 +62,7 @@ CLAIM_MAX_CHARS = 200
 NOTE_MAX_CHARS = 200
 
 FACT_CHECK_FIX = "убери утверждение или замени формулировкой, которая прямо следует из источников"
+HEADLINES_ONLY_NOTE = "проверялось только по заголовкам источников"
 
 _ORIGIN_LETTERS = {"editor": "e", "fact_check": "f", "python": "p"}
 
@@ -160,6 +161,25 @@ class FactCheckResult:
             *(f"не проверяется по источникам: «{claim.text}»" for claim in self.unverifiable),
             *self.advisory_notes,
         ]
+
+    def on_headlines(self) -> FactCheckResult:
+        """The ledger read against headlines alone: absent is not the same as false.
+
+        On a stored draft generated before its evidence lines were kept, the
+        fact-checker sees the source headlines only -- less than the author
+        wrote from. A claim the headlines do not carry is then a claim nobody
+        can confirm here, not one the sources deny: it is shown to the
+        moderator as unverifiable instead of sending the reviser to cut it.
+        A contradiction stays a blocker.
+        """
+
+        claims = [
+            Claim(claim.text, "unverifiable", claim.source, HEADLINES_ONLY_NOTE)
+            if claim.status == "unsupported"
+            else claim
+            for claim in self.claims
+        ]
+        return replace(self, claims=claims)
 
     def again(self, round_no: int) -> FactCheckResult:
         """The same ledger for an unchanged text in a later round: no second call."""

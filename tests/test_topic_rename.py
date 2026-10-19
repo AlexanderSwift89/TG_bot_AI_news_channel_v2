@@ -300,9 +300,9 @@ def test_extra_review_rounds_run_under_the_drafts_rubric(
     service.update_topic_plan(renamed_plan(), actor="moderator")
     seen: dict[str, object] = {}
 
-    def spy(
-        body, *, topic, sources, digest=False, max_rounds=None, moderator_notes=None, entry_author=None, knowledge=None
-    ):
+    # The loop's other inputs (its evidence, the knowledge sheet, the entering
+    # author) are not what this test is about.
+    def spy(body, *, topic, sources, digest=False, max_rounds=None, moderator_notes=None, **_inputs):
         seen["label"] = service.generator.topic_label(topic)
         seen["keywords"] = service.generator.topic_keywords(topic)
         service.generator.last_editorial_review = {

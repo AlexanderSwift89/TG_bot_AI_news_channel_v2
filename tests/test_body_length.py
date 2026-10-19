@@ -247,6 +247,13 @@ def test_a_review_again_works_to_the_range_the_draft_was_written_to(
     editor = next(prompt for kind, prompt in seen if kind == "editorial_review")
     assert "Требуемый объём: 2000–2600 символов." in editor
     assert 2000 <= len(_body(service, draft_id)) <= 2600
+    # The extra cycle checks the draft against the source lines it was written
+    # from, kept in its metadata -- not against the headlines alone.
+    stored = json.loads(_metadata(service, draft_id)["source_digest_json"])
+    check = next(prompt for kind, prompt in seen if kind == "editorial_fact_check")
+    assert stored and all(line in check for line in stored)
+    review = json.loads(_metadata(service, draft_id)["editorial_review_json"])
+    assert review["evidence"] == "sources"
 
 
 # --- HTTP ---------------------------------------------------------------------------------
