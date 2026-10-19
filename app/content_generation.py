@@ -30,7 +30,6 @@ from app.editorial_review import (
     HEADLINE_MAX_CHARS,
     ReviewCandidate,
     ReviewIssue,
-    ReviewVerdict,
     criteria_for,
     deterministic_checks,
     is_ready,
@@ -40,9 +39,7 @@ from app.editorial_review import (
     normalize_messenger_layout,
     normalize_moderator_notes,
     normalize_structure,
-    parse_fact_check,
     parse_review,
-    pick_best,
     trim_messenger_to_limit,
 )
 from app.generation_profile import (
@@ -1816,35 +1813,6 @@ class ContentGenerator:
             review["published_text_sha256"] = text_sha(text)
         return text
 
-    def _apply_fact_check(
-        self,
-        verdict: ReviewVerdict,
-        *,
-        body: str,
-        sources: list[str],
-        provider: str,
-        round_no: int,
-        kind: str = "editorial_fact_check",
-        edition: Edition = AI_EDITION,
-    ) -> None:
-        """Focused grounding pass, run only when the editor doubts the sourcing.
-
-        Claims the sources do not carry become grounding blockers. Doubts the
-        model raises from its own knowledge stay advisory: this service cannot
-        verify the outside world, so such a doubt informs the moderator rather
-        than rewriting the post.
-        """
-        answer = self._complete_text(
-            provider=provider,
-            kind=kind,
-            round=round_no,
-            system_prompt=FACT_CHECK.system(edition),
-            user_prompt=FACT_CHECK.build_user(body, sources=sources),
-        )
-        issues, notes = parse_fact_check(answer or "")
-        verdict.issues.extend(issues)
-        verdict.advisory_notes.extend(notes)
-
     @staticmethod
     def _source_digest(items: list[NormalizedNewsItem]) -> list[str]:
         """Source lines the editor and the fact-checker verify the body against."""
@@ -2031,7 +1999,17 @@ class ContentGenerator:
                 topic_label=topic_label,
                 limit_chars=limit_chars,
             )
-            return self.fit_messenger_limit(cleaned, limit_chars)
+            fitted = self.fit_messenger_limit(cleaned, limit_chars)
+            review = self.last_editorial_review
+            if review.get("enabled"):
+                # Dropping whole theses changes the checked text without a
+                # model; the protocol says so next to the version it read.
+                steps: list[dict[str, object]] = []
+                if fitted != cleaned:
+                    steps.append({"step": "thesis_trim", "before": len(cleaned), "after": len(fitted)})
+                review["post_loop"] = steps
+                review["published_text_sha256"] = text_sha(fitted)
+            return fitted
         return self._trim_to_limit(cleaned, limit_chars)
 
     @staticmethod
@@ -2049,13 +2027,18 @@ class ContentGenerator:
         limit_chars: int,
         max_rounds: int | None = None,
     ) -> str:
-        """Author/editor round trips over a messenger adaptation.
+        """Author → editor → fact-checker round trips over a messenger adaptation.
 
-        Same readiness and pick_best rules as the site loop, a different rubric:
-        emoji theses, 700 characters, grounding against the canonical site body.
-        A refused provider, an unreadable verdict or an empty revision all end
-        the loop and return the text that entered. The protocol lands in
-        `last_editorial_review`.
+        Same chain as the site loop (`run_editorial_review`,
+        `app/editorial_chain.py`), a different rubric: emoji theses, 700
+        characters, grounding against the canonical site body -- the one
+        source the short version may use. Every version the channel editor
+        reads is fact-checked against the canon; Python's measured blockers
+        travel with the issues. This is the text that goes to MAX, where a
+        sent message cannot be taken back, so a revision nobody fact-checked
+        is never published. A refused provider, an unreadable verdict or an
+        empty revision all end the loop and return the text that entered.
+        The protocol lands in `last_editorial_review`.
         """
 
         max_rounds = (
@@ -2063,6 +2046,7 @@ class ContentGenerator:
             if max_rounds is None
             else max_rounds
         )
+        fact_checking = bool(self.settings.editorial_fact_check_enabled)
         record: dict[str, object] = {
             "enabled": False,
             "provider": "",
@@ -2080,6 +2064,15 @@ class ContentGenerator:
             "moderator_notes": "",
             "moderator_notes_applied": False,
             "error": "",
+            "protocol_version": CHAIN_PROTOCOL_VERSION,
+            "fact_check_mode": "every_version" if fact_checking else "disabled",
+            "fact_check_rounds": 0,
+            "fact_check_complete": not fact_checking,
+            "fact_check_error": "",
+            "final_text_sha256": "",
+            "published_round": 0,
+            "chain": [],
+            "claims": [],
         }
         self.last_editorial_review = record
 
@@ -2097,13 +2090,20 @@ class ContentGenerator:
         min_score = self.settings.editorial_review_min_score
         label = topic_label or ""
         canon = (canonical or "").strip()
+        evidence = [canon] if canon else []
         edition = self.edition_for(label)
         criteria = messenger_criteria(edition)
         candidates: list[ReviewCandidate] = []
+        chain: list[dict[str, object]] = []
+        record["chain"] = chain
         pending_revision = False
+        author = "surface_adapt"
+        open_issues: list[ReviewIssue] = []
+        last_check: FactCheckResult | None = None
 
         for round_no in range(1, max_rounds + 1):
             checks = messenger_deterministic_checks(current, limit_chars=limit_chars)
+            previous_blockers = [claim.text for claim in last_check.blockers] if last_check else []
             answer = self._complete_text(
                 provider=provider,
                 kind="messenger_editorial_review",
@@ -2117,6 +2117,8 @@ class ContentGenerator:
                     limit_chars=limit_chars,
                     min_score=min_score,
                     criteria=criteria,
+                    previous_issues=open_issues,
+                    previous_fact_check=previous_blockers,
                 ),
             )
             verdict = parse_review(answer or "", criteria=criteria)
@@ -2132,28 +2134,64 @@ class ContentGenerator:
             verdict.issues.extend(messenger_blockers(current, limit_chars=limit_chars))
 
             record["rounds"] = round_no
-            if (
-                round_no == 1
-                and self.settings.editorial_fact_check_enabled
-                and verdict.touches("grounding")
-            ):
-                self._apply_fact_check(
-                    verdict,
+            assign_issue_ids(verdict.issues, round_no)
+            resolution = parse_issue_resolution(answer or "", [issue.id for issue in open_issues])
+            editor_ready = is_ready(verdict, min_score=min_score)
+
+            check: FactCheckResult | None = None
+            if fact_checking:
+                check = self._run_fact_check(
                     body=current,
-                    sources=[canon] if canon else [],
+                    sources=evidence,
                     provider=provider,
                     round_no=round_no,
                     kind="messenger_editorial_fact_check",
                     edition=edition,
+                    editor_issues=[issue for issue in verdict.issues if issue.criterion == "grounding"],
+                    previous_blockers=previous_blockers,
+                    previous=last_check,
                 )
                 record["fact_check_ran"] = True
+                if not check.reused:
+                    record["fact_check_rounds"] = int(record["fact_check_rounds"]) + 1
+                if check.ok:
+                    found = check.issues()
+                    assign_issue_ids(found, round_no)
+                    verdict.issues.extend(found)
+                    verdict.advisory_notes.extend(check.notes())
+                    last_check = check
+                else:
+                    record["fact_check_error"] = check.error
 
-            ready = is_ready(verdict, min_score=min_score)
+            fact_check_complete = check.ok if check is not None else not fact_checking
+            ready = is_ready(verdict, min_score=min_score) and fact_check_complete
             candidates.append(
-                ReviewCandidate(round=round_no, body=current, verdict=verdict, ready=ready)
+                ReviewCandidate(
+                    round=round_no,
+                    body=current,
+                    verdict=verdict,
+                    ready=ready,
+                    fact_check=check,
+                    fact_check_complete=fact_check_complete,
+                    text_sha256=text_sha(current),
+                )
+            )
+            chain.append(
+                round_record(
+                    round_no=round_no,
+                    author=author,
+                    body=current,
+                    verdict=verdict,
+                    fact_check=check,
+                    fact_check_mode=str(record["fact_check_mode"]),
+                    resolution=resolution,
+                    ready=ready,
+                )
             )
             pending_revision = False
             if ready or round_no == max_rounds:
+                break
+            if editor_ready and not fact_check_complete:
                 break
 
             revised = self._complete_text(
@@ -2168,6 +2206,9 @@ class ContentGenerator:
                     issues=verdict.issues,
                     limit_chars=limit_chars,
                     criteria=criteria,
+                    verified_claims=(
+                        [claim.text for claim in check.supported] if check and check.ok else []
+                    ),
                 ),
             )
             revised_text = self.clean_messenger_text(revised or "")
@@ -2176,17 +2217,26 @@ class ContentGenerator:
                     self._last_request_error or "author returned no revision"
                 )
                 break
+            chain[-1]["revised"] = True
+            open_issues = [
+                issue for issue in verdict.issues if not issue.advisory and issue.origin != "fact_check"
+            ]
             current = revised_text
+            author = "messenger_revision"
             pending_revision = True
             record["revisions_applied"] = int(record["revisions_applied"]) + 1
 
         if not candidates:
             return current
 
-        best = pick_best(candidates)
+        best = pick_best_checked(candidates)
         verdict = best.verdict
         record["ready"] = best.ready
         record["unreviewed_revision_dropped"] = pending_revision
+        record["fact_check_complete"] = best.fact_check_complete
+        record["final_text_sha256"] = best.text_sha256
+        record["published_round"] = best.round
+        record["claims"] = protocol_claims(best.fact_check)
         if verdict is not None:
             record["verdict"] = verdict.verdict
             record["summary"] = verdict.summary

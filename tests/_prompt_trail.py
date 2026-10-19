@@ -402,6 +402,17 @@ MESSENGER_FACT_CHECK = json.dumps(
 )
 
 
+MESSENGER_FACT_CHECK_CLEAN = json.dumps(
+    {
+        "claims": [
+            {"claim": "40% типовых обращений", "status": "supported", "source": "1", "note": ""},
+        ],
+        "advisory_notes": [],
+    },
+    ensure_ascii=False,
+)
+
+
 def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
     """The model's answers per scenario, per kind, in the order they are asked for."""
 
@@ -433,7 +444,7 @@ def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
         "channels": {
             "surface_adapt_max": [fixture.messenger_long, fixture.messenger],
             "messenger_editorial_review": [REVISE_GROUNDING, APPROVE],
-            "messenger_editorial_fact_check": [MESSENGER_FACT_CHECK],
+            "messenger_editorial_fact_check": [MESSENGER_FACT_CHECK, MESSENGER_FACT_CHECK_CLEAN],
             "messenger_editorial_revision": [fixture.messenger_revised],
             "surface_adapt_dzen": [fixture.dzen],
         },

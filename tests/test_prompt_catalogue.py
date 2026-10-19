@@ -195,6 +195,19 @@ def _examples() -> dict[str, list[Example]]:
                 {},
                 {"body": fixture.messenger, "topic_label": "", "canonical": "", "checks": [], "limit_chars": 700, "min_score": 4},
             ),
+            (
+                {},
+                {
+                    "body": fixture.messenger,
+                    "topic_label": fixture.label_ru,
+                    "canonical": fixture.post,
+                    "checks": CHECKS,
+                    "limit_chars": 700,
+                    "min_score": 4,
+                    "previous_issues": CHAIN_ISSUES[:1],
+                    "previous_fact_check": ["рынок вырос втрое"],
+                },
+            ),
         ],
         "messenger_editorial_revision": [
             (
@@ -202,6 +215,17 @@ def _examples() -> dict[str, list[Example]]:
                 {"body": fixture.messenger, "topic_label": fixture.label_ru, "canonical": fixture.post, "issues": ISSUES, "limit_chars": 700},
             ),
             ({}, {"body": fixture.messenger, "topic_label": "", "canonical": "", "issues": [], "limit_chars": 700}),
+            (
+                {},
+                {
+                    "body": fixture.messenger,
+                    "topic_label": fixture.label_ru,
+                    "canonical": fixture.post,
+                    "issues": CHAIN_ISSUES,
+                    "limit_chars": 700,
+                    "verified_claims": ["40% обращений без оператора"],
+                },
+            ),
         ],
         "image_prompt": [
             ({}, {"topic_label": fixture.label_ru, "post_text": fixture.post, "guidance": COVER_GUIDANCE}),
