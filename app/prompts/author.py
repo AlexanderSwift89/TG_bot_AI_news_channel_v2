@@ -15,7 +15,7 @@ from app.editorial_review import (
 )
 from app.models import NormalizedNewsItem
 from app.prompts.knowledge import render_knowledge_block
-from app.prompts.layout import render_structure_template
+from app.prompts.layout import render_block_budget, render_structure_template
 from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
 from app.prompts.spec import PromptSpec
 from app.prompts.voice import voice_for
@@ -91,6 +91,7 @@ def build_post_summary_prompt(
         "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
         "- конкретно и по делу, без воды;",
         f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
+        render_block_budget(min_chars, max_chars),
         f"- опирайся на все {len(items)} перечисленных ниже источников: только их "
         "заголовки и краткие описания, не выдумывай факты.",
         # Generated Knowledge Prompting, step two: the sheet written from these
@@ -113,7 +114,7 @@ def build_post_summary_prompt(
 
 POST_SUMMARY = PromptSpec(
     name="post_summary",
-    version=4,
+    version=5,
     system=post_summary_system,
     build_user=build_post_summary_prompt,
 )
@@ -184,6 +185,7 @@ def build_weekly_digest_prompt(
         "из текстов постов ниже; не копируй слово «Заголовок»;",
         "- конкретно и по делу, без воды;",
         f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
+        render_block_budget(min_chars, max_chars),
         "- опирайся только на приведённые публикации, не выдумывай факты.",
         "",
         "Опубликованные посты недели:",
@@ -194,7 +196,7 @@ def build_weekly_digest_prompt(
 
 WEEKLY_DIGEST = PromptSpec(
     name="weekly_digest",
-    version=4,
+    version=5,
     system=digest_system,
     build_user=build_weekly_digest_prompt,
 )

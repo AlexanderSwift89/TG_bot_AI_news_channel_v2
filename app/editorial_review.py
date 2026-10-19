@@ -161,14 +161,16 @@ _NO_META = QualityCriterion(
     blocker="в тексте описан процесс подготовки материала",
 )
 
+# Length is not the editor's to judge (`post-length-fit-v1`): Python measures
+# it and hands the author the shortfall or the overrun (`length_blockers`).
+# When the rule said «длина в заданном диапазоне», an overrun was counted
+# twice -- the editor's `format` blocker and Python's `major` -- and the two
+# outweighed how far a version actually was from the range.
 _FORMAT = QualityCriterion(
     key="format",
     title="Формат",
-    rule=(
-        "обычный текст без Markdown-маркеров (**, __, #, обратные кавычки), без URL, "
-        "длина в заданном диапазоне"
-    ),
-    blocker="расхождение с автоматическими проверками ниже",
+    rule="обычный текст без Markdown-маркеров (**, __, #, обратные кавычки) и без URL",
+    blocker="в тексте есть Markdown-маркеры или URL",
 )
 
 _LANGUAGE = QualityCriterion(
@@ -338,6 +340,10 @@ class ReviewIssue:
     # report on this very issue.
     origin: str = "editor"
     id: str = ""
+    # A remark about the length: Python's measured one (`length_blockers`) or
+    # an editor's, which `mark_length_remarks` turns advisory. The version
+    # choice weighs length by the distance to the range, not by these counts.
+    about_length: bool = False
 
     @property
     def blocking(self) -> bool:
@@ -398,6 +404,18 @@ class ReviewCandidate:
     fact_check: FactCheckResult | None = None
     fact_check_complete: bool = True
     text_sha256: str = ""
+    # Characters outside the range in force (`length_gap`).
+    length_gap: int = 0
+
+
+def length_gap(chars: int, min_chars: int, max_chars: int) -> int:
+    """How far a length is from the range: 0 inside it, the shortfall or the overrun outside."""
+
+    if chars < min_chars:
+        return min_chars - chars
+    if chars > max_chars:
+        return chars - max_chars
+    return 0
 
 
 def parse_json_object(answer: str) -> dict[str, object]:
@@ -898,6 +916,7 @@ def length_blockers(body: str, *, min_chars: int, max_chars: int) -> list[Review
                     "пример, контекст, следствие для практики — без воды и повторов"
                 ),
                 origin="python",
+                about_length=True,
             )
         ]
     if length > max_chars:
@@ -911,9 +930,134 @@ def length_blockers(body: str, *, min_chars: int, max_chars: int) -> list[Review
                     "убрать повторы и второстепенные детали"
                 ),
                 origin="python",
+                about_length=True,
             )
         ]
     return []
+
+
+# What an editor's remark about the length says: the words of a length, a cut
+# or a shortfall, or a count of characters.
+_LENGTH_REMARK = re.compile(
+    r"длин|объ[её]м|сократ|превыш|недобор|короче|длиннее|\d{3,}\s*(?:знак|символ)",
+    re.IGNORECASE,
+)
+
+
+def mark_length_remarks(issues: list[ReviewIssue]) -> None:
+    """An editor's `format` remark about the length becomes advisory (`post-length-fit-v1`).
+
+    Python measures the length and states the overrun or the shortfall once
+    (`length_blockers`); the editor is told not to judge it, but a model
+    still writes «длина 1765 знаков превышает лимит» now and then. Kept for
+    the moderator to read, it no longer blocks or counts a second time.
+    """
+
+    for issue in issues:
+        if issue.origin != "editor" or issue.criterion != "format":
+            continue
+        if _LENGTH_REMARK.search(f"{issue.problem} {issue.fix}"):
+            issue.advisory = True
+            issue.about_length = True
+
+
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
+
+
+def _sentences(paragraph: str) -> list[str]:
+    return [part for part in _SENTENCE_BREAK.split(paragraph.strip()) if part]
+
+
+def cut_at_sentence(text: str, max_chars: int, min_chars: int = 0) -> str:
+    """The text cut at the last full stop before `max_chars`; an ellipsis when that is too early."""
+
+    trimmed = text[:max_chars].rstrip()
+    cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
+    if cut + 1 >= min(min_chars, max_chars):
+        return trimmed[: cut + 1]
+    return f"{trimmed[: max_chars - 1].rstrip(',:; ')}…"
+
+
+def fit_to_max(text: str, max_chars: int, *, min_chars: int = 0) -> tuple[str, str]:
+    """Bring a long body under `max_chars` without losing its headline or its conclusion.
+
+    The safety net after the loop used to cut the text at the last full stop
+    before the limit. The closing block stands last, so an overrun of a few
+    hundred characters took it whole -- the 2026-10-19 draft lost its
+    conclusion going from 1793 to 1228 characters (`post-length-fit-v1`).
+    This cuts by structure instead, in the order that costs the reader least:
+
+    1. the last sentences of the longest paragraphs of the lead and the meaning
+       blocks, down to two sentences each;
+    2. the last meaning block, while more than `MIN_SEMANTIC_BLOCKS` remain;
+    3. the same paragraphs down to one sentence;
+    4. the conclusion down to its first sentence;
+    5. only then the old cut at a sentence boundary (`cut_at_sentence`).
+
+    The headline and the closing heading are never removed. Returns the text
+    and the last step it took: `none`, `sentences`, `block`, `conclusion` or
+    `cut`. Nothing is rewritten or added: every sentence left is the author's.
+    """
+
+    if len(text) <= max_chars:
+        return text, "none"
+    blocks = split_blocks(text)
+    first = 1 if analyze_structure(text).has_headline else 0
+    method = "none"
+
+    def joined() -> str:
+        return "\n\n".join(blocks)
+
+    def closing() -> int:
+        return next((index for index, block in enumerate(blocks) if _is_conclusion(block)), len(blocks))
+
+    def shorten(keep: int) -> None:
+        nonlocal method
+        while len(joined()) > max_chars:
+            candidates = [
+                index
+                for index in range(first, closing())
+                if not is_subheading(blocks[index]) and len(_sentences(blocks[index])) > keep
+            ]
+            if not candidates:
+                return
+            longest = max(candidates, key=lambda index: len(blocks[index]))
+            blocks[longest] = " ".join(_sentences(blocks[longest])[:-1])
+            method = "sentences"
+
+    def drop_blocks() -> None:
+        nonlocal method
+        while len(joined()) > max_chars:
+            end = closing()
+            # A meaning block is a subheading with text under it; a heading
+            # straight over another one only groups them.
+            filled = [
+                index
+                for index in range(first, end)
+                if is_subheading(blocks[index]) and index + 1 < end and not is_subheading(blocks[index + 1])
+            ]
+            if len(filled) <= MIN_SEMANTIC_BLOCKS:
+                return
+            del blocks[filled[-1] : end]
+            # A grouping heading left with nothing under it goes with its block.
+            end = closing()
+            while end > first and is_subheading(blocks[end - 1]):
+                del blocks[end - 1]
+                end -= 1
+            method = "block"
+
+    shorten(2)
+    drop_blocks()
+    shorten(1)
+    end = closing()
+    if len(joined()) > max_chars and end < len(blocks) - 1:
+        lead_sentence = _sentences(blocks[end + 1])[:1]
+        blocks[end + 1 :] = lead_sentence
+        method = "conclusion"
+    result = joined()
+    if len(result) > max_chars:
+        return cut_at_sentence(result, max_chars, min_chars), "cut"
+    return result, method
 
 
 def normalize_moderator_notes(notes: str | None) -> str:

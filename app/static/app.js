@@ -1994,6 +1994,10 @@ function renderReviewChain(panel, review) {
     if (step.step === "headline_prefix" && step.changed) text = t("review.chain.postPrefix");
     if (step.step === "length" && step.action === "trimmed") {
       text = t("review.chain.postTrimmed", { before: step.before, after: step.after });
+      // How it was cut (`post-length-fit-v1`); a protocol written before has no method.
+      if (["sentences", "block", "conclusion", "cut"].includes(step.method)) {
+        text = `${text} ${t(`review.chain.trim.${step.method}`)}`;
+      }
     }
     if (step.step === "length" && step.action === "padded") {
       text = t("review.chain.postPadded", { before: step.before, after: step.after });

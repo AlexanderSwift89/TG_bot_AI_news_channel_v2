@@ -8,6 +8,7 @@ The closing heading is the edition's (`app/edition.py`).
 
 from __future__ import annotations
 
+from app.body_length import BodyLength, block_budget
 from app.edition import AI_EDITION, Edition
 from app.editorial_review import (
     HEADLINE_MAX_CHARS,
@@ -108,6 +109,21 @@ def render_structure_template(
         "- никаких маркированных и нумерованных списков, никаких Markdown-маркеров "
         "(**, __, #, обратные кавычки) и никаких URL.",
     ]
+
+
+def render_block_budget(min_chars: int, max_chars: int) -> str:
+    """The range split into the parts of the skeleton, as a line of requirements.
+
+    Read by whoever writes the text -- the author, the reviser, the digest's
+    author -- never by the editor, who does not judge the length
+    (`post-length-fit-v1`, `app/body_length.py` `block_budget`).
+    """
+    budget = block_budget(BodyLength(min_chars, max_chars))
+    return (
+        f"- ориентир по частям: вводный абзац ≈ {budget.lead} знаков, каждый смысловой блок ≈ "
+        f"{budget.block}, вывод ≈ {budget.conclusion} — при {budget.blocks} блоках; так текст "
+        "попадает в диапазон и вывод не приходится резать;"
+    )
 
 
 def render_messenger_structure_template() -> list[str]:

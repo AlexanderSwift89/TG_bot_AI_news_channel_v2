@@ -343,9 +343,15 @@ def protocol_claims(result: FactCheckResult | None) -> list[dict[str, object]]:
 
 
 def _count(candidate: ReviewCandidate, severity: str) -> int:
+    """Blocking issues of a severity, the length aside: `length_gap` weighs it by distance."""
+
     if candidate.verdict is None:
         return 0
-    return sum(1 for issue in candidate.verdict.issues if issue.severity == severity and not issue.advisory)
+    return sum(
+        1
+        for issue in candidate.verdict.issues
+        if issue.severity == severity and not issue.advisory and not issue.about_length
+    )
 
 
 def _average(candidate: ReviewCandidate) -> float:
@@ -359,9 +365,12 @@ def pick_best_checked(candidates: list[ReviewCandidate]) -> ReviewCandidate:
 
     A ready version wins. Otherwise a version whose fact-check came back
     readable beats one whose did not, and fewer claims the sources do not
-    carry beat a better editor score -- a false fact outranks style. Then the
-    rule of `pick_best`: fewer blockers, fewer majors, higher average, later
-    round.
+    carry beat a better editor score -- a false fact outranks style. Then
+    fewer blockers and fewer majors other than the length, then the version
+    nearer the range (`length_gap`, `post-length-fit-v1`), then a higher
+    average and the later round. The length used to count as two issues of
+    every version outside the range, so a revision 365 characters over lost
+    to the round before it 93 over whenever the editor scored it lower.
     """
 
     if not candidates:
@@ -379,6 +388,7 @@ def pick_best_checked(candidates: list[ReviewCandidate]) -> ReviewCandidate:
             fact_check_blockers(candidate),
             _count(candidate, "blocker"),
             _count(candidate, "major"),
+            candidate.length_gap,
             -_average(candidate),
             -candidate.round,
         ),

@@ -152,6 +152,40 @@ def en_body_length(length: BodyLength) -> BodyLength:
     return BodyLength(max(1, round(length.min_chars * EN_MIN_RATIO)), length.max_chars, length.origin)
 
 
+@dataclass(frozen=True, slots=True)
+class BlockBudget:
+    """Characters per part of the skeleton: the lead, each meaning block, the conclusion."""
+
+    lead: int
+    block: int
+    blocks: int
+    conclusion: int
+
+
+# What the skeleton spends outside its paragraphs: the headline, the
+# subheadings, the closing heading and the blank lines between them.
+SKELETON_CHARS = 200
+BUDGET_BLOCKS = 3
+# The lead and the conclusion each get this share of the paragraphs.
+BUDGET_EDGE_SHARE = 0.15
+
+
+def block_budget(length: BodyLength) -> BlockBudget:
+    """Where the characters of a range go, aimed at its middle (`post-length-fit-v1`).
+
+    A range alone told the author how long the whole was, not how long each
+    part: a weaker model spent it on the first blocks, ran over, and the
+    trim after the loop cut the conclusion that stood last. With a part each,
+    the author lands nearer the middle and keeps room for the conclusion.
+    """
+
+    middle = (length.min_chars + length.max_chars) // 2
+    paragraphs = max(middle - SKELETON_CHARS, 300)
+    edge = round(paragraphs * BUDGET_EDGE_SHARE, -1)
+    block = round((paragraphs - 2 * edge) / BUDGET_BLOCKS, -1)
+    return BlockBudget(lead=int(edge), block=int(block), blocks=BUDGET_BLOCKS, conclusion=int(edge))
+
+
 def block_paragraphs(length: BodyLength) -> int:
     """Paragraphs per meaning block the skeleton shows for this range.
 

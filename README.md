@@ -405,6 +405,11 @@ editor agent in that gap.
 - **Order matters.** The review runs *before* `enforce_body_length()`, so the
   editor sees the real length and a short body is expanded with content the
   author writes rather than with `_LENGTH_FILLER`.
+- **Length is Python's.** The program measures the length and states an overrun
+  or a shortfall once; the editor does not judge it, the version nearest the
+  range is published when none is ready, and an overrun left after the loop is
+  cut by structure, never the headline or the conclusion
+  (`openspec/changes/post-length-fit-v1`).
 - **Fact check of every version.** With `EDITORIAL_FACT_CHECK_ENABLED` on, the
   fact-checker reads every version the editor reads, in every round; a version is
   ready only when the editor approves it and its own fact-check came back readable

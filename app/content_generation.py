@@ -38,9 +38,12 @@ from app.editorial_review import (
     ReviewIssue,
     criteria_for,
     deterministic_checks,
+    fit_to_max,
     is_ready,
     length_blockers,
+    length_gap,
     looks_like_headline,
+    mark_length_remarks,
     messenger_blockers,
     messenger_criteria,
     messenger_deterministic_checks,
@@ -1550,7 +1553,14 @@ class ContentGenerator:
             text = self._generate_via_llm(items=items, topic=topic, provider=provider, knowledge=knowledge)
             if text:
                 self.last_content_provider = provider
-                reviewed = self.run_editorial_review(text, topic=topic, sources=sources, knowledge=knowledge)
+                reviewed = self.run_editorial_review(
+                    text,
+                    topic=topic,
+                    sources=sources,
+                    knowledge=knowledge,
+                    headline_prefix=self.topic_label(topic),
+                    fallback_title=self.fallback_post_title(topic),
+                )
                 body = self.finalize_reviewed_body(
                     reviewed,
                     prefix=self.topic_label(topic),
@@ -1584,6 +1594,8 @@ class ContentGenerator:
         knowledge: KnowledgeSheet | None = None,
         evidence: list[str] | None = None,
         headlines_only: bool = False,
+        headline_prefix: str | None = None,
+        fallback_title: str = "",
     ) -> str:
         """Author → editor → fact-checker round trips over a body.
 
@@ -1631,6 +1643,11 @@ class ContentGenerator:
         revision is dropped -- the published body then always matches the
         verdict and the ledger shown to the moderator.
 
+        `headline_prefix` puts the rubric in the headline of every version before
+        the editor reads it (`post-length-fit-v1`): the editor and Python then
+        measure the length the reader will get, not one the prefix adds to after
+        the loop. A stored text a moderator edited is reviewed without it.
+
         The loop never fails a generation: a refused provider, an unreadable
         verdict or an empty revision all end it and return the text that entered.
         The protocol, including the reason it stopped and the chain round by
@@ -1672,7 +1689,12 @@ class ContentGenerator:
         }
         self.last_editorial_review = record
 
-        current = self.clean_editorial_text(body)
+        def prefixed(text: str) -> str:
+            if headline_prefix is None or not text:
+                return text
+            return ensure_prefixed_headline(text, headline_prefix, fallback_title=fallback_title)
+
+        current = prefixed(self.clean_editorial_text(body))
         if not current or not self.settings.editorial_review_enabled or max_rounds <= 0:
             return current
 
@@ -1729,7 +1751,7 @@ class ContentGenerator:
                     knowledge_context=knowledge_context,
                 ),
             )
-            improved_text = self.clean_editorial_text(improved or "")
+            improved_text = prefixed(self.clean_editorial_text(improved or ""))
             if improved_text:
                 current = improved_text
                 author = "moderator_revision"
@@ -1786,6 +1808,9 @@ class ContentGenerator:
             # outside it is not ready whatever the editor answered, and the
             # author gets the shortfall as an issue to fill with content
             # instead of the canned paragraph `enforce_body_length` would add.
+            # Python states it once; an editor's own remark about the length
+            # is kept for the moderator and no longer counts (`post-length-fit-v1`).
+            mark_length_remarks(verdict.issues)
             verdict.issues.extend(length_blockers(current, min_chars=min_chars, max_chars=max_chars))
             assign_issue_ids(verdict.issues, round_no)
             resolution = parse_issue_resolution(answer or "", [issue.id for issue in open_issues])
@@ -1829,6 +1854,7 @@ class ContentGenerator:
                     fact_check=check,
                     fact_check_complete=fact_check_complete,
                     text_sha256=text_sha(current),
+                    length_gap=length_gap(len(current), min_chars, max_chars),
                 )
             )
             chain.append(
@@ -1876,7 +1902,7 @@ class ContentGenerator:
                     knowledge_context=knowledge_context,
                 ),
             )
-            revised_text = self.clean_editorial_text(revised or "")
+            revised_text = prefixed(self.clean_editorial_text(revised or ""))
             if not revised_text:
                 record["error"] = str(record["error"]) or (
                     self._last_request_error or "author returned no revision"
@@ -1977,14 +2003,16 @@ class ContentGenerator:
             steps.append({"step": "headline_prefix", "changed": prefixed != text})
             text = prefixed
         before = len(self.clean_editorial_text(text))
-        text = self.enforce_body_length(text)
+        text, method = self.fit_body_length(text)
         after = len(text)
         action = "none" if after == before else ("trimmed" if after < before else "padded")
         if after < self.body_length.min_chars:
             # Still short after the one paragraph `enforce_body_length` adds: the
             # moderator reads it here rather than in a repeated paragraph.
             action = "short"
-        steps.append({"step": "length", "action": action, "before": before, "after": after})
+        steps.append(
+            {"step": "length", "action": action, "method": method, "before": before, "after": after}
+        )
         review = self.last_editorial_review
         if review.get("enabled"):
             review["post_loop"] = steps
@@ -2057,6 +2085,8 @@ class ContentGenerator:
                     digest=True,
                     # The author read every post whole; so does its fact-checker.
                     evidence=bodies,
+                    headline_prefix=WEEKLY_DIGEST_HEADER,
+                    fallback_title=fallback_title,
                 )
                 return self.finalize_reviewed_body(
                     reviewed,
@@ -2898,16 +2928,23 @@ class ContentGenerator:
     }
 
     def enforce_body_length(self, body: str, *, language: str = "ru") -> str:
-        """Bring a body into the length range in force -- the safety net after the loop.
+        """Bring a body into the length range in force -- the safety net after the loop."""
+        return self.fit_body_length(body, language=language)[0]
+
+    def fit_body_length(self, body: str, *, language: str = "ru") -> tuple[str, str]:
+        """The body in the length range in force, and how it got there.
 
         The loop asks the author for the range and refuses a text outside it
         (`length_blockers`), so a reviewed post rarely gets here out of range.
-        What still does: whole sentences are cut from the end of a long text;
-        a short one gets the edition's fixed paragraph once, whole, never cut
-        mid-sentence. A text still short after that stays short -- the
-        protocol records it (`finalize_reviewed_body`) -- because repeating the
-        paragraph to fill a long range would publish the same lines a dozen
-        times. The English edition uses the English range (`app/body_length.py`).
+        What still does: a long text is cut by its structure -- sentences of
+        the longest paragraphs, then a whole meaning block, never the headline
+        or the closing block (`fit_to_max`, `post-length-fit-v1`); the method
+        names the last step it took. A short one gets the edition's fixed
+        paragraph once, whole, never cut mid-sentence (`padded`). A text still
+        short after that stays short -- the protocol records it
+        (`finalize_reviewed_body`) -- because repeating the paragraph to fill a
+        long range would publish the same lines a dozen times. The English
+        edition uses the English range (`app/body_length.py`).
         """
         text = self.clean_editorial_text(body)
         length = self.body_length
@@ -2915,25 +2952,22 @@ class ContentGenerator:
             length = en_body_length(length)
         min_chars, max_chars = length.min_chars, length.max_chars
         filler = self._LENGTH_FILLER.get(language, self._LENGTH_FILLER["ru"])
+        method = "none"
         # Once per text: a stored body that already carries the paragraph (a
         # review cycle runs this again) does not get a second copy. Its last
         # sentence is the mark -- `normalize_structure` may have moved the
         # paragraph's lead-in onto a line of its own, never inside a sentence.
         if len(text) < min_chars and filler.strip()[-60:] not in text:
             text = f"{text}{filler}"
+            method = "padded"
         if len(text) > max_chars:
-            trimmed = text[:max_chars].rstrip()
-            cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
-            if cut + 1 >= min(min_chars, max_chars):
-                text = trimmed[: cut + 1]
-            else:
-                text = f"{trimmed[: max_chars - 1].rstrip(',:; ')}…"
+            text, method = fit_to_max(text, max_chars, min_chars=min_chars)
         if len(text) > max_chars:
             raise ValueError(
                 f"generated post length {len(text)} is outside "
                 f"{min_chars}-{max_chars} characters"
             )
-        return text
+        return text, method
 
     @staticmethod
     def clean_editorial_text(body: str) -> str:
