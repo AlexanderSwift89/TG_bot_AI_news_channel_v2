@@ -149,6 +149,20 @@ def _specificity(vague_claim: str) -> QualityCriterion:
 _STRUCTURE = _structure(CONCLUSION_HEADING)
 _SPECIFICITY = _specificity(AI_EDITION.vague_claim_ru)
 
+# The rubric had no word for analysis, so a retelling of the sources one per
+# block scored 4-5 on every axis (`post-thesis-analysis-v1`). The daily post's
+# alone: a digest is judged by the coherence of the week, a channel version is
+# a handful of theses of an article already argued.
+_ANALYSIS = QualityCriterion(
+    key="analysis",
+    title="Анализ",
+    rule=(
+        "вводный абзац ставит один тезис, смысловые блоки его доказывают и объясняют, почему так "
+        "и что из этого следует, вывод говорит, что делать"
+    ),
+    blocker="текст пересказывает новости по одной на блок без общего тезиса и без объяснения, что из них следует",
+)
+
 _NO_META = QualityCriterion(
     key="no_meta",
     title="Без мета-описаний",
@@ -184,6 +198,7 @@ QUALITY_CRITERIA: tuple[QualityCriterion, ...] = (
     _GROUNDING,
     _TOPIC_RELEVANCE,
     _STRUCTURE,
+    _ANALYSIS,
     _SPECIFICITY,
     _NO_META,
     _FORMAT,
@@ -306,6 +321,7 @@ def criteria_for(*, digest: bool, edition: Edition = AI_EDITION) -> tuple[Qualit
         _GROUNDING,
         _WEEK_COHERENCE if digest else _TOPIC_RELEVANCE,
         _structure(edition.conclusion_ru),
+        *(() if digest else (_ANALYSIS,)),
         _specificity(edition.vague_claim_ru),
         _NO_META,
         _FORMAT,

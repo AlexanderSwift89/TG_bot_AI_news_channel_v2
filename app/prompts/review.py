@@ -471,7 +471,7 @@ FACT_CHECK_SCHEMA: dict[str, Any] = {
 
 EDITORIAL_REVIEW = PromptSpec(
     name="editorial_review",
-    version=6,
+    version=7,
     system=editor_system,
     build_user=build_editor_prompt,
     schema=EDITOR_VERDICT_SCHEMA,
@@ -489,14 +489,14 @@ FACT_CHECK = PromptSpec(
 
 EDITORIAL_REVISION = PromptSpec(
     name="editorial_revision",
-    version=7,
+    version=8,
     system=revision_system,
     build_user=build_revision_prompt,
 )
 
 MODERATOR_REVISION = PromptSpec(
     name="moderator_revision",
-    version=6,
+    version=7,
     system=moderator_revision_system,
     build_user=build_moderator_revision_prompt,
 )

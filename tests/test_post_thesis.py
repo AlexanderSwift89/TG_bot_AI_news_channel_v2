@@ -48,6 +48,46 @@ def test_the_skeleton_makes_every_block_an_argument_of_the_thesis() -> None:
     assert "аргумент главного тезиса" not in digest
 
 
+def test_the_daily_rubric_judges_analysis_and_the_digest_and_channel_ones_do_not() -> None:
+    from app.editorial_review import (
+        DIGEST_QUALITY_CRITERIA,
+        MESSENGER_QUALITY_CRITERIA,
+        QUALITY_CRITERIA,
+        criteria_for,
+    )
+
+    keys = lambda criteria: [criterion.key for criterion in criteria]  # noqa: E731
+
+    assert "analysis" in keys(QUALITY_CRITERIA)
+    assert "analysis" in keys(criteria_for(digest=False, edition=MORTGAGE))
+    assert "analysis" not in keys(DIGEST_QUALITY_CRITERIA)
+    assert "analysis" not in keys(MESSENGER_QUALITY_CRITERIA)
+    analysis = next(criterion for criterion in QUALITY_CRITERIA if criterion.key == "analysis")
+    assert "пересказ" in analysis.blocker
+
+
+def test_the_editor_scores_analysis_and_a_retelling_is_a_blocker() -> None:
+    import json
+
+    from app.editorial_review import QUALITY_CRITERIA, is_ready, parse_review
+    from app.prompts.review import build_editor_prompt
+
+    prompt = build_editor_prompt(
+        "текст", topic_label="LLM и агенты", sources=[], checks=[], criteria=QUALITY_CRITERIA,
+        min_chars=2500, max_chars=3500, min_score=4,
+    )
+    answer = json.dumps(
+        {"verdict": "revise", "scores": {"Анализ": 2, "grounding": 5},
+         "issues": [{"criterion": "analysis", "severity": "blocker", "problem": "пересказ по одной новости"}]},
+        ensure_ascii=False,
+    )
+    verdict = parse_review(answer)
+
+    assert '"analysis": 1-5' in prompt and "analysis (Анализ)" in prompt
+    assert verdict is not None and verdict.scores["analysis"] == 2
+    assert verdict.issues[0].criterion == "analysis" and not is_ready(verdict, min_score=4)
+
+
 def test_the_ai_edition_explains_like_a_tech_blog_and_others_stay_neutral() -> None:
     assert "как это устроено" in analysis_frame_for(AI_EDITION)
     assert "как это устроено" not in analysis_frame_for(MORTGAGE)

@@ -61,12 +61,12 @@
 
 `service-v1`:
 - ADDED «Задание автору вокруг одного тезиса»;
-- MODIFIED «Разметка тела публикации» (`post-structure-contract-v1`);
-- далее в этом change — критерий «анализ» и тезис листа знаний (см. `tasks.md`).
+- MODIFIED «Разметка тела публикации» и «Критерии готовности материала» (`post-structure-contract-v1`);
+- далее в этом change — тезис листа знаний (см. `tasks.md`).
 
 ## Влияние
 
-- **Код:** `app/prompts/{author,layout,voice}.py`.
+- **Код:** `app/prompts/{author,layout,voice,review}.py`, `app/editorial_review.py` (`_ANALYSIS`).
 - **Тесты:** новый `tests/test_post_thesis.py` (тесты-ожидания написаны до правки и падали на
   старом коде); `tests/test_llm_topic_selection.py`; трассы и манифест каталога перезаписаны.
 - **Стоимость:** без новых вызовов; правок может стать больше, когда редактор начнёт требовать

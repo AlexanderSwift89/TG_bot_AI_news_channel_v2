@@ -181,7 +181,10 @@ def test_the_digest_rubric_swaps_topic_relevance_for_week_coherence() -> None:
     post_criteria = criteria_for(digest=False)
     digest_criteria = criteria_for(digest=True)
 
-    assert [c.key for c in post_criteria] == [c.key for c in digest_criteria]
+    # The post's rubric adds `analysis`; the digest is judged by the week's
+    # coherence instead (`post-thesis-analysis-v1`).
+    assert [c.key for c in post_criteria if c.key != "analysis"] == [c.key for c in digest_criteria]
+    assert "analysis" in [c.key for c in post_criteria]
     assert post_criteria is QUALITY_CRITERIA
     post_titles = {c.key: c.title for c in post_criteria}
     digest_titles = {c.key: c.title for c in digest_criteria}
