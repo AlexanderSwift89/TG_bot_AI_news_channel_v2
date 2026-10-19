@@ -9266,6 +9266,10 @@ async function generateDraftNow(allowSkippedDay = false) {
     if (lengthChoice.remember) {
       generateRememberLength.checked = false;
       await loadBodyLength();
+    } else if (lengthChoice.bodyLength) {
+      // A one-off range was for that run: the fields go back to the owner's
+      // range, or the next press would quietly repeat it.
+      renderGenerateLength();
     }
     // The new draft is filed under today, so the desk follows it there rather
     // than leaving the moderator staring at the day they were browsing.
