@@ -787,7 +787,8 @@ stored value and returns to `RU_RATIO`/`EN_RATIO` from `.env`.
 The 1-99 band mirrors the `.env` bounds, where both ratios are strictly between 0 and 1:
 a post here is bilingual by definition and neither language can be switched off.
 
-Selection takes the best `round(ITEMS_PER_POST * share)` Russian items by `quality_score`
+Selection takes the first `round(ITEMS_PER_POST * share)` Russian items in the order of
+relevance -- the model's ranking, then the topic keywords (`source-relevance-order-v1`) --
 and fills the rest with English ones. When one language runs short the post is still
 completed to `ITEMS_PER_POST` from the other, and the reason -- requested versus
 available per language -- lands in `metadata_json.quota_fallback_reason` and in the daily

@@ -458,18 +458,9 @@ def parse_selected_indices(
     """Zero-based unique indices from a topic-selection JSON answer."""
     if not answer or item_count <= 0 or limit <= 0:
         return []
-    try:
-        payload: object = json.loads(answer)
-    except json.JSONDecodeError:
-        match = re.search(r"\{[\s\S]*\}", answer)
-        if not match:
-            return []
-        try:
-            payload = json.loads(match.group(0))
-        except json.JSONDecodeError:
-            return []
-    if not isinstance(payload, dict):
-        return []
+    # Read like every structured answer (`structured-answers-v1`); the order of
+    # the indices is the ranking the quota keeps (`source-relevance-order-v1`).
+    payload = parse_json_object(answer)
     selected_indices = payload.get("selected_indices", [])
     if not isinstance(selected_indices, list):
         return []

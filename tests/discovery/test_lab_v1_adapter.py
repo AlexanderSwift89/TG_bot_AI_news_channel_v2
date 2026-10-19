@@ -25,15 +25,17 @@ TOPICS = {topic.topic_id: topic for topic in load_topics(FIXTURE_TOPICS_FILE)}
 
 # What today's code selects for the control topic from the fixture with no model
 # answer: the keyword path, ten slots, a 70 % Russian quota that the day cannot fill.
+# In the order of relevance the product's quota now keeps (`source-relevance-order-v1`):
+# the keyword path ranks by keyword hits, then by quality.
 KEYWORD_SELECTION = [
-    "https://tech-daily.example/news/sber-agent-analytics",
-    "https://dev-blog.example/openai-agent-toolkit-explained",
     "https://ai-wire.example/2026/10/openai-agent-toolkit",
-    "https://dev-news.example/articles/open-copilot-python",
     "https://research-wire.example/agents-benchmark",
-    "https://edu-portal.example/guides/prompt-practice",
     "https://biz-wire.example/survey-gpt-support",
+    "https://tech-daily.example/news/sber-agent-analytics",
+    "https://dev-news.example/articles/open-copilot-python",
+    "https://edu-portal.example/guides/prompt-practice",
     "https://ai-wire.example/2026/10/claude-prompt-caching",
+    "https://dev-blog.example/openai-agent-toolkit-explained",
 ]
 NEURAL_JOBS = "https://science-news.example/neural-jobs"
 
@@ -90,9 +92,10 @@ def test_recorded_model_answer_replays_to_the_same_selection(store: LabStore) ->
 def test_scores_are_quality_scores_at_the_recording_moment(store: LabStore) -> None:
     result = run_v1(store, selection="keywords")
     top = result.ranked[0]
-    # Title part capped at 0.4, base 0.4; published 01:00Z, recorded 03:00Z: 0.2 - 2/240.
+    # Title part capped at 0.4, base 0.4; the top of the relevance order was
+    # published five hours before the recording: 0.2 - 5/240.
     assert top.document.url == KEYWORD_SELECTION[0]
-    assert top.score == pytest.approx(round(0.8 + 0.2 - 2 / 240, 4))
+    assert top.score == pytest.approx(round(0.8 + 0.2 - 5 / 240, 4))
 
 
 def test_a_missing_answer_fails_loudly_unless_replay_is_lenient(store: LabStore) -> None:
