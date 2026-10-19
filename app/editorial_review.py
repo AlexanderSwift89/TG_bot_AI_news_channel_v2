@@ -22,8 +22,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from app.edition import AI_EDITION, Edition
+
+if TYPE_CHECKING:
+    from app.editorial_chain import FactCheckResult
 
 # Ordered by how much damage the issue does to a published post. Only the first
 # two block readiness; a `minor` remark is advice the author may take or leave.
@@ -329,6 +333,11 @@ class ReviewIssue:
     problem: str
     fix: str = ""
     advisory: bool = False
+    # Who raised it -- `editor`, `fact_check` or `python` (a measured blocker) --
+    # and its id in the chain (`app/editorial_chain.py`), so the next agent can
+    # report on this very issue.
+    origin: str = "editor"
+    id: str = ""
 
     @property
     def blocking(self) -> bool:
@@ -336,13 +345,17 @@ class ReviewIssue:
         return not self.advisory and self.severity in BLOCKING_SEVERITIES
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        shape: dict[str, object] = {
             "criterion": self.criterion,
             "severity": self.severity,
             "problem": self.problem,
             "fix": self.fix,
             "advisory": self.advisory,
         }
+        if self.id:
+            shape["id"] = self.id
+            shape["origin"] = self.origin
+        return shape
 
 
 @dataclass(slots=True)
@@ -372,12 +385,19 @@ class ReviewVerdict:
 
 @dataclass(slots=True)
 class ReviewCandidate:
-    """One version of the body together with the verdict it earned."""
+    """One version of the body together with the verdict and the fact-check it earned.
+
+    `fact_check_complete` is true when the fact-check of this very text came
+    back readable, or when the service has the fact-check switched off.
+    """
 
     round: int
     body: str
     verdict: ReviewVerdict | None = None
     ready: bool = False
+    fact_check: FactCheckResult | None = None
+    fact_check_complete: bool = True
+    text_sha256: str = ""
 
 
 def parse_json_object(answer: str) -> dict[str, object]:
@@ -485,48 +505,15 @@ def parse_fact_check(answer: str) -> tuple[list[ReviewIssue], list[str]]:
     A claim the sources do not carry is a grounding blocker. A claim the model
     merely doubts from its own knowledge is advisory: this service has no way to
     verify the outside world, so such a doubt informs the moderator instead of
-    rewriting the post.
+    rewriting the post. The loops read the whole ledger
+    (`app.editorial_chain.parse_fact_check_result`); this is its short form.
     """
-    payload = parse_json_object(answer or "")
-    if not payload:
+    from app.editorial_chain import parse_fact_check_result
+
+    result = parse_fact_check_result(answer or "", evidence_count=0)
+    if not result.ok:
         return [], []
-
-    issues: list[ReviewIssue] = []
-    notes: list[str] = []
-
-    raw_claims = payload.get("claims")
-    if isinstance(raw_claims, list):
-        for entry in raw_claims:
-            if not isinstance(entry, dict):
-                continue
-            claim = str(entry.get("claim", "")).strip()
-            if not claim:
-                continue
-            status = str(entry.get("status", "")).strip().lower()
-            note = str(entry.get("note", "")).strip()
-            if status in {"unsupported", "contradicted"}:
-                problem = f"«{claim}» — {status}"
-                if note:
-                    problem = f"{problem}: {note}"
-                issues.append(
-                    ReviewIssue(
-                        criterion="grounding",
-                        severity="blocker",
-                        problem=problem,
-                        fix=(
-                            "убери утверждение или замени формулировкой, которая "
-                            "прямо следует из источников"
-                        ),
-                    )
-                )
-            elif status == "unverifiable":
-                notes.append(f"не проверяется по источникам: «{claim}»")
-
-    raw_notes = payload.get("advisory_notes")
-    if isinstance(raw_notes, list):
-        notes.extend(str(note).strip() for note in raw_notes if str(note).strip())
-
-    return issues, notes
+    return result.issues(), result.notes()
 
 
 def is_ready(verdict: ReviewVerdict | None, *, min_score: int) -> bool:
@@ -869,6 +856,47 @@ def deterministic_checks(
     return checks
 
 
+def length_blockers(body: str, *, min_chars: int, max_chars: int) -> list[ReviewIssue]:
+    """The length range as an issue the editor cannot waive (`post-body-length-range-v1`).
+
+    The range is the owner's order. The editor is told the measured length
+    (`deterministic_checks`), but a model still approves a text a third short
+    now and then; this keeps such a version unready, so the author fills the
+    shortfall with content instead of `enforce_body_length` appending the
+    edition's fixed paragraph, and cuts an overrun himself instead of losing
+    the closing block to a trim.
+    """
+
+    length = len(body or "")
+    if length < min_chars:
+        return [
+            ReviewIssue(
+                criterion="format",
+                severity="major",
+                problem=f"длина {length} знаков — меньше нижней границы {min_chars}",
+                fix=(
+                    f"дописать не меньше {min_chars - length} знаков содержанием из источников: "
+                    "пример, контекст, следствие для практики — без воды и повторов"
+                ),
+                origin="python",
+            )
+        ]
+    if length > max_chars:
+        return [
+            ReviewIssue(
+                criterion="format",
+                severity="major",
+                problem=f"длина {length} знаков — больше верхней границы {max_chars}",
+                fix=(
+                    f"сократить не меньше чем на {length - max_chars} знаков, сохранив блок вывода: "
+                    "убрать повторы и второстепенные детали"
+                ),
+                origin="python",
+            )
+        ]
+    return []
+
+
 def normalize_moderator_notes(notes: str | None) -> str:
     """The moderator's recommendation as one clean block, or an empty string.
 
@@ -1061,6 +1089,8 @@ def messenger_blockers(body: str, *, limit_chars: int) -> list[ReviewIssue]:
             problem="тезисы без эмодзи в начале: " + ", ".join(f"№{index}" for index in missing),
             fix="начать каждый тезис с одного уместного эмодзи и пробела",
         ))
+    for issue in issues:
+        issue.origin = "python"
     return issues
 
 

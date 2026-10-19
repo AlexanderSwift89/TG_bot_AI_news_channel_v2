@@ -182,17 +182,17 @@ def test_usage_report_shapes(desk) -> None:
 
 
 DRAFT_METADATA_KEYS = {
-    "content_model", "content_provider", "feed_en", "feed_ru", "generation_preset",
+    "body_length_json", "content_model", "content_provider", "feed_en", "feed_ru", "generation_preset",
     "generation_preset_id", "gnews_count", "image_model", "image_prompt", "image_prompt_source",
     "image_provider", "pool_en", "pool_ru", "prompt_logs_json", "quota_fallback_reason",
     "quota_ru_percent", "rss_count", "selected_count", "selected_en", "selected_ru",
-    "source_warnings", "topic", "topic_keywords_json", "topic_label", "topic_label_en",
+    "source_digest_json", "source_warnings", "topic", "topic_keywords_json", "topic_label", "topic_label_en",
     "topic_selection_reason", "translation_provider",
 }
 
 
 def test_a_fresh_draft_carries_the_recorded_metadata_keys(service: AINewsService, sample_raw_items) -> None:
-    """`ingest_and_prepare` writes 27 keys into `metadata_json`, all strings; the
+    """`ingest_and_prepare` writes 29 keys into `metadata_json`, all strings; the
     console, the digest builder and the surfaces read them by name. Nothing
     checked the set before, which is what made decomposing that 189-line method
     unsafe (registry N-23, R-41)."""

@@ -161,7 +161,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      CHILD_ID=$(python -c "import json,sys; print(json.load(sys.stdin)['effective_draft_id'])" <<<"$REGEN_JSON")
      python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); print(c.execute('select parent_draft_id,body_ru,image_url,source_links_json,moderation_deadline_at from post_drafts where draft_id=?',(sys.argv[1],)).fetchone()); c.close()" "$CHILD_ID"
      ```
-  2. Verify the child is `awaiting_moderation`, has a new 900–1400 character body and a non-empty image, while the parent becomes `superseded`.
+  2. Verify the child is `awaiting_moderation`, has a new body within the parent's length range (900–1400 by default) and a non-empty image, while the parent becomes `superseded`.
   3. Simulate image-provider failure and verify the parent keeps its previous working state.
   4. Repeat regeneration more than `MAX_REGENERATE_ATTEMPTS`; no attempt limit should block the moderator.
 
@@ -285,7 +285,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] article review, source footer, and LLM image-prompt chain
   1. Publish a post produced from at least two source articles.
-  2. Verify `body_ru` is a coherent 900–1400 character review of source facts and trends.
+  2. Verify `body_ru` is a coherent review of source facts and trends within the length range in force (900–1400 by default; set another under Release control → «Объём статьи» and verify the next draft follows it, while «Сгенерировать сейчас» with the «Объём статьи» fields changed shapes that one draft only, unless «Запомнить» is ticked).
   3. Verify every source is `{title, url}`, the list has no duplicate URLs or titles, and each item is rendered as a numbered article-title hyperlink under `Статьи-источники`. If there are more than three sources, only the first three are visible until the «Ещё N источников» control is expanded; the API payload still contains the full list.
   4. Verify neither API payload nor rendered text contains model Markdown markers such as `**text**`, `__text__`, headings prefixed with `#`, or backticks; paragraphs and short subheadings remain readable.
   5. Capture provider requests or test doubles proving two separate text-LLM calls: source articles → `body_ru`, then `body_ru` + dedicated image system prompt → `image_prompt`.
@@ -417,7 +417,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] bilingual RU/EN publication and interface
   1. With `CONTENT_PROVIDER=deepseek|gigachat` and `TRANSLATION_REQUIRED=true`, generate a draft and capture the provider request proving a third text call: the finished `body_ru` plus the localisation system prompt → `body_en`. The offline local provider does not prove this step.
-  2. Verify `body_en` is a faithful English edition of `body_ru` — same facts, figures and closing block — and that it is 900–1400 characters with no Markdown markers.
+  2. Verify `body_en` is a faithful English edition of `body_ru` — same facts, figures and closing block — and that it fits the English range of the post (the Russian range with a floor a fifth lower) with no Markdown markers.
   3. Approve and publish. Verify `GET /api/public/posts/latest` returns `body_ru`, `body_en`, `title_ru` and `title_en`, and that `published_posts.body_en` equals the draft value.
   4. In the browser, switch `RU | EN` in the top bar. Verify the interface labels, the dates, the source pluralisation and the publication text all change, that no network request is repeated, and that the choice survives a page reload.
   5. Open `/en/` directly and verify the page starts in English. In the built artifact (`python scripts/build_frontend.py --api-base-url ... --output-dir dist/frontend`) verify `dist/frontend/en/index.html` has `lang="en"`, an `/en/` canonical, the reciprocal `hreflang` pair, and that `sitemap.xml` lists both locales.
@@ -441,9 +441,9 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   1. With `CONTENT_PROVIDER=deepseek|gigachat` and `EDITORIAL_REVIEW_MAX_ROUNDS=2`, generate a draft. Capture the provider requests proving the chain `post_summary → editorial_review → (editorial_revision → editorial_review)*`, and that the review call carries the seven criteria, the computed automatic checks and the full source list.
   2. In **Editorial desk → Редакторская проверка**, verify the verdict badge, the rounds counter (`Раундов: N из M`), the per-criterion 1–5 scores and any unresolved issues match `metadata_json.editorial_review_json`.
   3. In **Editorial desk → Промпты генерации**, verify each `editorial_*` card shows its round number **and the agent's answer**, so the whole author/editor exchange can be read end to end. Verify non-review cards show no round and no empty answer block.
-  4. Round budget: verify the number of `editorial_review` calls never exceeds `EDITORIAL_REVIEW_MAX_ROUNDS`, and that an approval on round 1 stops the chain immediately (no revision call).
+  4. Round budget: verify the number of `editorial_review` calls never exceeds `EDITORIAL_REVIEW_MAX_ROUNDS`, and that an approval on round 1 with a clean fact-check stops the chain immediately (no revision call).
   5. Readiness rule: make the editor answer `approve` while listing a `blocker` issue, and verify the draft is *not* marked ready — the panel shows «Требует внимания» and the issue is listed.
-  6. Fact check: make the editor raise a `grounding` issue and verify exactly one `editorial_fact_check` call happens, on round 1 only. Verify an `unsupported`/`contradicted` claim reaches the author as a blocker, while an advisory note appears under «Заметки фактчекера» without blocking readiness.
+  6. Fact check: verify an `editorial_fact_check` call happens in every round, on the version the editor read in that round, whether or not the editor raised a `grounding` issue; a revision that adds a figure the sources lack is not marked ready (`openspec/changes/editorial-chain-handoff-v1`). Verify an `unsupported`/`contradicted` claim reaches the author as a blocker, while an advisory note appears under «Заметки фактчекера» without blocking readiness.
   7. Short-body path: make the author return a body under `POST_BODY_MIN_CHARS` and verify the editor prompt reports `НЕДОБОР <n>`, the author expands it with real content, and the published body does **not** contain the `_LENGTH_FILLER` paragraph («Дополнительный акцент редакции»).
   8. Failure path: point `EDITORIAL_REVIEW_PROVIDER` at a provider with no key, or make the editor return prose instead of JSON, and verify the draft is still created and publishable — the body is the pre-review text, the panel shows «Проверка не выполнялась», and `metadata_json.editorial_review_error` carries the reason.
   9. Kill switch: set `EDITORIAL_REVIEW_MAX_ROUNDS=0`, regenerate, and verify no `editorial_*` prompt is logged and the draft metadata carries no `editorial_review_*` key at all.

@@ -311,6 +311,17 @@ function writePublishTime(value) {
 const quotaInput = document.getElementById("quotaInput");
 const saveQuotaBtn = document.getElementById("saveQuotaBtn");
 const resetQuotaBtn = document.getElementById("resetQuotaBtn");
+const bodyLengthMinInput = document.getElementById("bodyLengthMinInput");
+const bodyLengthMaxInput = document.getElementById("bodyLengthMaxInput");
+const saveBodyLengthBtn = document.getElementById("saveBodyLengthBtn");
+const resetBodyLengthBtn = document.getElementById("resetBodyLengthBtn");
+const bodyLengthHint = document.getElementById("bodyLengthHint");
+const generateLengthPanel = document.getElementById("generateLengthPanel");
+const generateLengthSummary = document.getElementById("generateLengthSummary");
+const generateMinCharsInput = document.getElementById("generateMinCharsInput");
+const generateMaxCharsInput = document.getElementById("generateMaxCharsInput");
+const generateRememberLength = document.getElementById("generateRememberLength");
+const generateLengthHint = document.getElementById("generateLengthHint");
 const quotaHint = document.getElementById("quotaHint");
 const topicsRows = document.getElementById("topicsRows");
 const topicsSchedule = document.getElementById("topicsSchedule");
@@ -517,12 +528,20 @@ let publishTimeSettings = null;
 let publishTimeSaveInFlight = false;
 let languageQuota = null;
 let quotaSaveInFlight = false;
+let bodyLength = null;
+let bodyLengthSaveInFlight = false;
 
 // Mirrors MIN_RU_PERCENT / MAX_RU_PERCENT in app/dedup.py, which in turn mirror the
 // `.env` bounds: a post here is bilingual by definition, so neither language can be
 // switched off. The server stays the authority; this only spares a refused request.
 const MIN_RU_PERCENT = 1;
 const MAX_RU_PERCENT = 99;
+// Mirrors MIN_BODY_CHARS_FLOOR / MAX_BODY_CHARS_CEILING / MIN_BODY_LENGTH_GAP in
+// app/body_length.py: the article length an owner may choose. The server stays
+// the authority; this only spares a refused request.
+const BODY_LENGTH_FLOOR = 600;
+const BODY_LENGTH_CEILING = 5000;
+const BODY_LENGTH_GAP = 300;
 let providerSaveInFlight = false;
 // Working copy of the topic plan the moderator is editing, and the provenance
 // of the revision it was loaded from. The copy is mutated in place by the row
@@ -1444,6 +1463,10 @@ function refreshExpansionStates() {
   }
   setExpansionState("opsPublishTimeState", firstSentence("publishTimeHint"));
   setExpansionState("opsQuotaState", firstSentence("quotaHint"));
+  setExpansionState(
+    "opsBodyLengthState",
+    bodyLength ? t("length.state", { min: bodyLength.min_chars, max: bodyLength.max_chars }) : "",
+  );
   setExpansionState("usageChartState", textOf("usageChartSummary"));
   setExpansionState("usageRatesState", textOf("usageFreshness") || t("panel.ratesFresh"));
   setExpansionState("deskProvidersState", textOf("presetActive"));
@@ -1766,7 +1789,8 @@ function renderEditorialReview(container, review, extras) {
     t("review.rounds", { used: review.rounds || 0, max: review.max_rounds || 0 }),
     t("review.revisions", { count: review.revisions_applied || 0 }),
   ];
-  if (review.fact_check_ran) bits.push(t("review.factCheck"));
+  if (review.fact_check_mode === "every_version") bits.push(t("review.factCheckEvery"));
+  else if (review.fact_check_ran) bits.push(t("review.factCheck"));
   if (review.provider) bits.push(review.provider);
   meta.textContent = bits.join(" · ");
   head.appendChild(meta);
@@ -1830,6 +1854,8 @@ function renderEditorialReview(container, review, extras) {
     panel.append(label, list);
   }
 
+  renderReviewChain(panel, review);
+
   if (review.unreviewed_revision_dropped) {
     const dropped = document.createElement("div");
     dropped.className = "review-meta";
@@ -1845,6 +1871,159 @@ function renderEditorialReview(container, review, extras) {
   }
 
   container.appendChild(panel);
+}
+
+// The author → editor → fact-checker chain of a protocol (version 2 and
+// later, `app/editorial_chain.py`): one line per round, which version will be
+// published and who read it, the steps after the loop, the claims of that
+// version. Model text goes in through textContent only.
+function claimCounts(counts) {
+  const source = counts && typeof counts === "object" ? counts : {};
+  return {
+    supported: Number(source.supported || 0),
+    unsupported: Number(source.unsupported || 0),
+    contradicted: Number(source.contradicted || 0),
+    unverifiable: Number(source.unverifiable || 0),
+    background: Number(source.background || 0),
+  };
+}
+
+function reviewChainRoundText(entry) {
+  const parts = [];
+  const authorKey = `review.chain.author.${entry.author || "post_summary"}`;
+  const author = t(authorKey);
+  parts.push(
+    `${author === authorKey ? entry.author || "" : author} (${t("review.chain.chars", { count: entry.chars || 0 })})`,
+  );
+  const editor = entry.editor && typeof entry.editor === "object" ? entry.editor : {};
+  const editorBits = [
+    editor.verdict === "approve" ? t("review.chain.editorApprove") : t("review.chain.editorRevise"),
+  ];
+  const issues = Array.isArray(editor.issues) ? editor.issues.length : 0;
+  if (issues) editorBits.push(t("review.chain.issues", { count: issues }));
+  const resolved = Array.isArray(editor.resolved) ? editor.resolved.length : 0;
+  if (resolved) editorBits.push(t("review.chain.resolved", { count: resolved }));
+  parts.push(editorBits.join(", "));
+  const check = entry.fact_check && typeof entry.fact_check === "object" ? entry.fact_check : {};
+  if (!check.ran) {
+    parts.push(t("review.chain.factCheckOff"));
+  } else if (!check.ok) {
+    parts.push(t("review.chain.factCheckFailed", { detail: check.error || "—" }));
+  } else if (check.reused) {
+    parts.push(t("review.chain.factCheckReused"));
+  } else {
+    parts.push(t("review.chain.factCheck", claimCounts(check.counts)));
+  }
+  const python = Array.isArray(entry.python) ? entry.python.length : 0;
+  if (python) parts.push(t("review.chain.python", { count: python }));
+  if (entry.revised) parts.push(t("review.chain.revised"));
+  return parts.join(" → ");
+}
+
+function renderReviewChain(panel, review) {
+  const chain = Array.isArray(review.chain) ? review.chain : [];
+  if (!chain.length) return;
+
+  const label = document.createElement("div");
+  label.className = "label";
+  label.textContent = t("review.chain.title");
+  const list = document.createElement("ol");
+  list.className = "review-chain";
+  chain.forEach((entry) => {
+    const item = document.createElement("li");
+    if (entry.round === review.published_round) item.classList.add("is-published");
+    const round = document.createElement("span");
+    round.className = "review-severity";
+    round.textContent = t("review.chain.round", { round: entry.round });
+    item.append(round, document.createTextNode(reviewChainRoundText(entry)));
+    list.appendChild(item);
+  });
+  panel.append(label, list);
+
+  const outcome = document.createElement("div");
+  outcome.className = "review-meta";
+  if (review.fact_check_mode === "disabled") {
+    outcome.textContent = t("review.chain.publishedNoCheck", { round: review.published_round || 0 });
+  } else if (review.fact_check_complete) {
+    outcome.textContent = t("review.chain.published", { round: review.published_round || 0 });
+  } else {
+    outcome.classList.add("is-attention");
+    outcome.textContent = t("review.chain.incomplete");
+  }
+  panel.appendChild(outcome);
+
+  if (review.evidence === "headlines") {
+    const limited = document.createElement("div");
+    limited.className = "review-meta is-attention";
+    limited.textContent = t("review.chain.headlinesOnly");
+    panel.appendChild(limited);
+  }
+
+  // The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`).
+  const knowledge = review.knowledge && typeof review.knowledge === "object" ? review.knowledge : null;
+  if (knowledge) {
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    const numbers = {
+      facts: knowledge.facts || 0,
+      context: knowledge.context || 0,
+      terms: knowledge.terms || 0,
+      dropped: knowledge.dropped || 0,
+    };
+    line.textContent = knowledge.angle
+      ? t("review.knowledge", { ...numbers, angle: knowledge.angle })
+      : t("review.knowledgeNoAngle", numbers);
+    panel.appendChild(line);
+  }
+
+  const steps = Array.isArray(review.post_loop) ? review.post_loop : [];
+  steps.forEach((step) => {
+    let text = "";
+    if (step.step === "headline_prefix" && step.changed) text = t("review.chain.postPrefix");
+    if (step.step === "length" && step.action === "trimmed") {
+      text = t("review.chain.postTrimmed", { before: step.before, after: step.after });
+    }
+    if (step.step === "length" && step.action === "padded") {
+      text = t("review.chain.postPadded", { before: step.before, after: step.after });
+    }
+    if (step.step === "length" && step.action === "short") {
+      text = t("review.chain.postShort", { before: step.before, after: step.after });
+    }
+    if (!text) return;
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    line.textContent = text;
+    panel.appendChild(line);
+  });
+
+  const claims = Array.isArray(review.claims) ? review.claims : [];
+  if (!claims.length) return;
+  const counts = { supported: 0, unsupported: 0, contradicted: 0, unverifiable: 0, background: 0 };
+  claims.forEach((claim) => {
+    if (claim.status in counts) counts[claim.status] += 1;
+  });
+  const details = document.createElement("details");
+  details.className = "review-claims";
+  const summary = document.createElement("summary");
+  summary.textContent = `${t("review.claims.title")}: ${t("review.claims.summary", counts)}`;
+  const claimList = document.createElement("ul");
+  claimList.className = "review-list";
+  claims.forEach((claim) => {
+    const item = document.createElement("li");
+    const status = document.createElement("span");
+    status.className = "review-severity";
+    const statusKey = `review.claims.status.${claim.status}`;
+    const statusText = t(statusKey);
+    status.textContent = statusText === statusKey ? String(claim.status || "") : statusText;
+    item.append(status, document.createTextNode(claim.claim || ""));
+    if (claim.source) {
+      item.append(document.createTextNode(` (${t("review.claims.source", { index: claim.source })})`));
+    }
+    if (claim.note) item.append(document.createTextNode(` — ${claim.note}`));
+    claimList.appendChild(item);
+  });
+  details.append(summary, claimList);
+  panel.appendChild(details);
 }
 
 function uniqueSourceLinks(links) {
@@ -4505,6 +4684,9 @@ function rerenderForLanguage() {
   if (typeof renderLanguageQuota === "function") {
     renderLanguageQuota(languageQuota);
   }
+  if (typeof renderBodyLength === "function") {
+    renderBodyLength(bodyLength);
+  }
   if (typeof renderPublishTime === "function") {
     // The hint is composed in JS, so `applyStaticTranslations()` would leave the
     // element showing its markup default until the next reload.
@@ -6604,6 +6786,157 @@ async function resetPublishTime() {
     publishTimeSaveInFlight = false;
     await loadPublishTime();
     showToast(t("publishTime.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+// --- Article length «от и до» (`post-body-length-range-v1`) -------------------
+
+// Both fields as whole numbers inside the bounds and far enough apart; marks
+// the offending field. `{ok, min, max}`.
+function readBodyLengthPair(minInput, maxInput) {
+  const bounds = { min: BODY_LENGTH_FLOOR, max: BODY_LENGTH_CEILING };
+  const low = parseIntegerField(minInput.value, bounds);
+  const high = parseIntegerField(maxInput.value, bounds);
+  markFieldInvalid(minInput, !low.ok);
+  markFieldInvalid(maxInput, !high.ok);
+  if (!low.ok || !high.ok) return { ok: false };
+  if (high.value - low.value < BODY_LENGTH_GAP) {
+    markFieldInvalid(maxInput, true);
+    return { ok: false };
+  }
+  return { ok: true, min: low.value, max: high.value };
+}
+
+function bodyLengthInvalidText() {
+  return t("length.invalid", {
+    floor: BODY_LENGTH_FLOOR,
+    ceiling: BODY_LENGTH_CEILING,
+    gap: BODY_LENGTH_GAP,
+  });
+}
+
+function renderBodyLength(data) {
+  // The range is one owner's (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  bodyLength = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !bodyLengthSaveInFlight;
+  [bodyLengthMinInput, bodyLengthMaxInput, saveBodyLengthBtn, resetBodyLengthBtn].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  renderGenerateLength();
+  if (!bodyLength) {
+    bodyLengthMinInput.value = "";
+    bodyLengthMaxInput.value = "";
+    bodyLengthHint.textContent = !isModeratorAuthorized
+      ? t("length.authRequired")
+      : overview ? t("owner.singleOnly") : t("length.loadFailed");
+    return;
+  }
+  if (document.activeElement !== bodyLengthMinInput) bodyLengthMinInput.value = String(bodyLength.min_chars);
+  if (document.activeElement !== bodyLengthMaxInput) bodyLengthMaxInput.value = String(bodyLength.max_chars);
+  resetBodyLengthBtn.disabled = !editable || !bodyLength.is_custom;
+  const range = { min: bodyLength.min_chars, max: bodyLength.max_chars };
+  bodyLengthHint.textContent = bodyLength.is_custom
+    ? t("length.hintCustom", {
+        ...range,
+        actor: bodyLength.updated_by || "n/a",
+        stamp: formatPlanStamp(bodyLength.updated_at) || "n/a",
+      })
+    : t("length.hintEnv", range);
+}
+
+// The desk's one-off fields start from the owner's range every time it loads.
+// «Сгенерировать сейчас» writes the caller's own draft, so the one-off range is
+// offered only on the caller's own desk, never while viewing another owner.
+function renderGenerateLength() {
+  if (!generateLengthPanel) return;
+  generateLengthPanel.hidden = isAdmin && ownerScope !== OWNER_SCOPE_OWN;
+  if (!bodyLength) {
+    generateLengthSummary.textContent = t("length.generateTitle");
+    return;
+  }
+  generateLengthSummary.textContent = t("length.generateSummary", {
+    min: bodyLength.min_chars,
+    max: bodyLength.max_chars,
+  });
+  if (document.activeElement !== generateMinCharsInput) generateMinCharsInput.value = String(bodyLength.min_chars);
+  if (document.activeElement !== generateMaxCharsInput) generateMaxCharsInput.value = String(bodyLength.max_chars);
+  generateLengthHint.textContent = t("length.generateHint");
+}
+
+// What «Сгенерировать сейчас» sends: nothing when the fields hold the owner's
+// range and «Запомнить» is not ticked, so an untouched desk asks exactly as before.
+function generateLengthChoice() {
+  if (!generateLengthPanel || generateLengthPanel.hidden || !bodyLength) {
+    return { ok: true, bodyLength: null, remember: false };
+  }
+  const remember = Boolean(generateRememberLength.checked);
+  // Untouched fields send nothing before anything is checked: they hold the
+  // range in force, which may be an operator's `.env` pair outside the bounds
+  // an owner may choose, and refusing the button for it would block the desk.
+  const changed = generateMinCharsInput.value.trim() !== String(bodyLength.min_chars)
+    || generateMaxCharsInput.value.trim() !== String(bodyLength.max_chars);
+  if (!changed && !remember) return { ok: true, bodyLength: null, remember: false };
+  const pair = readBodyLengthPair(generateMinCharsInput, generateMaxCharsInput);
+  if (!pair.ok) {
+    generateLengthHint.textContent = bodyLengthInvalidText();
+    return { ok: false };
+  }
+  return { ok: true, bodyLength: { min_chars: pair.min, max_chars: pair.max }, remember };
+}
+
+async function loadBodyLength() {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
+    renderBodyLength(null);
+    return;
+  }
+  try {
+    renderBodyLength(await apiFetch("/api/moderation/body-length"));
+  } catch (error) {
+    renderBodyLength(null);
+    reportLoadFailure(error);
+  }
+}
+
+async function saveBodyLength() {
+  if (bodyLengthSaveInFlight || !bodyLength) return;
+  const pair = readBodyLengthPair(bodyLengthMinInput, bodyLengthMaxInput);
+  if (!pair.ok) {
+    bodyLengthHint.textContent = bodyLengthInvalidText();
+    return;
+  }
+  bodyLengthSaveInFlight = true;
+  renderBodyLength(bodyLength);
+  try {
+    const data = await apiFetch("/api/moderation/body-length", {
+      method: "POST",
+      body: JSON.stringify({ min_chars: pair.min, max_chars: pair.max }),
+    });
+    bodyLengthSaveInFlight = false;
+    renderBodyLength(data);
+    showToast(t("length.saved", { min: data.min_chars, max: data.max_chars }), "success");
+  } catch (error) {
+    bodyLengthSaveInFlight = false;
+    // Restore the stored range so the console never shows an unsaved value.
+    await loadBodyLength();
+    showToast(t("length.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+async function resetBodyLength() {
+  if (bodyLengthSaveInFlight) return;
+  bodyLengthSaveInFlight = true;
+  renderBodyLength(bodyLength);
+  try {
+    const data = await apiFetch("/api/moderation/body-length/reset", { method: "POST" });
+    bodyLengthSaveInFlight = false;
+    renderBodyLength(data);
+    showToast(t("length.resetDone", { min: data.min_chars, max: data.max_chars }), "success");
+  } catch (error) {
+    bodyLengthSaveInFlight = false;
+    await loadBodyLength();
+    showToast(t("length.saveFailed", { detail: error.message }), "error");
   }
 }
 
@@ -8917,22 +9250,41 @@ async function generateDraftNow(allowSkippedDay = false) {
     showToast(t("owner.singleOnly"), "info");
     return;
   }
+  const lengthChoice = generateLengthChoice();
+  if (!lengthChoice.ok) {
+    generateLengthPanel.open = true;
+    showToast(generateLengthHint.textContent, "error");
+    return;
+  }
   generationInFlight = true;
   setActionBusy(true);
   showToast(t("desk.generateStarted"), "info");
   try {
+    const payload = { allow_skipped_day: allowSkippedDay };
+    if (lengthChoice.bodyLength) {
+      payload.body_length = lengthChoice.bodyLength;
+      payload.remember_body_length = lengthChoice.remember;
+    }
     // The job has no key the console knows before it opens: the tracker
     // finds it in the active list by kind and follows it from there.
     const data = await trackJob(
       generateJobs, "generate", "",
       () => apiFetch("/api/moderation/generate", {
         method: "POST",
-        body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
+        body: JSON.stringify(payload),
       }),
       async (job) => { selectedDraftId = (job.result && job.result.draft_id) || selectedDraftId; },
       (data) => data.post_date,
     ) || {};
     selectedDraftId = data.draft_id || selectedDraftId;
+    if (lengthChoice.remember) {
+      generateRememberLength.checked = false;
+      await loadBodyLength();
+    } else if (lengthChoice.bodyLength) {
+      // A one-off range was for that run: the fields go back to the owner's
+      // range, or the next press would quietly repeat it.
+      renderGenerateLength();
+    }
     // The new draft is filed under today, so the desk follows it there rather
     // than leaving the moderator staring at the day they were browsing.
     await loadDeskDates();
@@ -12249,6 +12601,7 @@ async function signOut() {
   await loadTopicPlan();
   await loadPublishTime();
   await loadLanguageQuota();
+  await loadBodyLength();
   await loadPipeline();
   await loadSecurity();
   await loadUsage();
@@ -12398,6 +12751,11 @@ resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
 saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
 quotaInput.addEventListener("input", () => markFieldInvalid(quotaInput, false));
 resetQuotaBtn.addEventListener("click", () => resetLanguageQuota());
+saveBodyLengthBtn.addEventListener("click", () => saveBodyLength());
+resetBodyLengthBtn.addEventListener("click", () => resetBodyLength());
+[bodyLengthMinInput, bodyLengthMaxInput, generateMinCharsInput, generateMaxCharsInput].forEach((input) => {
+  input.addEventListener("input", () => markFieldInvalid(input, false));
+});
 addTopicBtn.addEventListener("click", () => addTopicRow());
 templateTopicsBtn.addEventListener("click", () => fillTopicsFromTemplate());
 saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
@@ -12607,6 +12965,7 @@ async function reloadOwnedViews() {
   await loadTopicPlan();
   await loadPublishTime();
   await loadLanguageQuota();
+  await loadBodyLength();
   await loadPipeline();
   await loadUsage();
   await loadBudget();

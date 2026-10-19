@@ -361,11 +361,18 @@ def moderation_generate_now(
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     request = payload or GenerateDraftRequest()
+    body_length = (
+        (request.body_length.min_chars, request.body_length.max_chars)
+        if request.body_length is not None
+        else None
+    )
     try:
         result = service.generate_daily_draft_now(
             allow_skipped_day=request.allow_skipped_day,
             actor=auth.audit_actor,
             owner_account_id=auth.account_id,
+            body_length=body_length,
+            remember_body_length=request.remember_body_length,
         )
     except ValueError as exc:
         detail = str(exc)

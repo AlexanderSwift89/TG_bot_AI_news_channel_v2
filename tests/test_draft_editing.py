@@ -228,8 +228,9 @@ def test_the_stored_recommendation_reaches_the_author_and_the_editor(
     assert kinds[0] == "moderator_revision"
     assert "editorial_review" in kinds
     # Both readers see the recommendation: the author as an instruction, the
-    # editor as something to check compliance against.
-    assert all("убрать оценочные формулировки" in prompt for _, prompt in seen)
+    # editor as something to check compliance against. The fact-checker reads
+    # the text against the sources only, never against the recommendations.
+    assert all("убрать оценочные формулировки" in prompt for kind, prompt in seen if not kind.endswith("fact_check"))
     assert draft_row(service, draft.draft_id)["body_ru"].startswith("Технологии:")
 
 
@@ -518,7 +519,7 @@ def test_stored_instructions_steer_the_ordinary_buttons_too(
         actor="moderator",
         rounds=1,
     )
-    assert seen and all("держать нейтральный тон" in prompt for _, prompt in seen)
+    assert seen and all("держать нейтральный тон" in prompt for kind, prompt in seen if not kind.endswith("fact_check"))
     assert seen[0][0] == "moderator_revision"
 
     service.regenerate_draft_image(

@@ -1117,6 +1117,41 @@ textarea:focus, .auth-input:focus {
   margin-right: 6px;
 }
 
+/* The author → editor → fact-checker chain, one line per round; the round
+   that will be published is marked with the same accent as a ready badge. */
+.review-chain {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.review-chain li.is-published {
+  border-left: 3px solid #7fdcb4;
+  padding-left: 8px;
+  margin-left: -11px;
+}
+
+/* Attention, not failure (material guide §2.4: red is for failures only). */
+.review-meta.is-attention {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.review-claims summary {
+  cursor: pointer;
+  font-size: 13px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+.review-claims .review-list {
+  margin-top: 6px;
+}
+
 .provider-settings {
   display: grid;
   gap: 12px;
@@ -2066,6 +2101,38 @@ input.auth-input:disabled {
 
 .queue-actions .btn {
   width: 100%;
+}
+
+/* The one-off article length under «Сгенерировать сейчас»: collapsed, its
+   summary states the range in force (material guide §1.3). */
+.generate-length {
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+/* No global [hidden] rule in this sheet: say it here, or a display set on the
+   panel would keep it on screen while viewing another owner. */
+.generate-length[hidden] {
+  display: none;
+}
+
+.generate-length__summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--ink-soft);
+}
+
+.generate-length__body {
+  display: grid;
+  gap: 10px;
+}
+
+.generate-length__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
 }
 
 .queue-actions-hint {

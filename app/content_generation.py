@@ -12,25 +12,41 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
+from app.body_length import (
+    BodyLength,
+    block_paragraphs,
+    en_body_length,
+    env_body_length,
+)
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
 from app.edition import AI_EDITION, NEWS_EDITION, Edition, rubric_edition
+from app.editorial_chain import (
+    CHAIN_PROTOCOL_VERSION,
+    FactCheckResult,
+    assign_issue_ids,
+    parse_fact_check_result,
+    parse_issue_resolution,
+    pick_best_checked,
+    protocol_claims,
+    round_record,
+    text_sha,
+)
 from app.editorial_review import (
     HEADLINE_MAX_CHARS,
     ReviewCandidate,
-    ReviewVerdict,
+    ReviewIssue,
     criteria_for,
     deterministic_checks,
     is_ready,
+    length_blockers,
     messenger_blockers,
     messenger_criteria,
     messenger_deterministic_checks,
     normalize_messenger_layout,
     normalize_moderator_notes,
     normalize_structure,
-    parse_fact_check,
     parse_review,
-    pick_best,
     trim_messenger_to_limit,
 )
 from app.generation_profile import (
@@ -53,6 +69,7 @@ from app.http_client import (
     short_error,
 )
 from app.job_progress import report_prompt
+from app.knowledge import KnowledgeSheet, parse_knowledge
 from app.models import NormalizedNewsItem, SourceLink
 from app.prompts import (
     DZEN_ADAPT,
@@ -65,6 +82,7 @@ from app.prompts import (
     MESSENGER_REVIEW,
     MESSENGER_REVISION,
     MODERATOR_REVISION,
+    POST_KNOWLEDGE,
     POST_SUMMARY,
     POST_SUMMARY_EMPTY,
     SOURCE_TITLES,
@@ -177,6 +195,7 @@ STRUCTURED_CHAT_KINDS = frozenset(
     {
         "editorial_review",
         "editorial_fact_check",
+        "post_knowledge",
         "messenger_editorial_review",
         "messenger_editorial_fact_check",
         "topic_selection",
@@ -186,6 +205,27 @@ STRUCTURED_CHAT_KINDS = frozenset(
     }
 )
 CHAT_COMPLETION_TIMEOUT_SECONDS = 40
+
+# Calls that read or write the whole article. A longer range an owner chose
+# (`app/body_length.py`) means a longer answer, so their budget grows with it:
+# the historic 40 seconds were sized for 1400 characters, and a 5000-character
+# translation on that budget would time out and leave the post without its
+# English edition.
+LENGTH_SENSITIVE_KINDS = frozenset(
+    {
+        "post_summary",
+        "post_knowledge",
+        "weekly_digest",
+        "editorial_review",
+        "editorial_fact_check",
+        "editorial_revision",
+        "moderator_revision",
+        "post_translation",
+        "digest_translation",
+    }
+)
+LENGTH_BASELINE_CHARS = 1400
+LENGTH_SECONDS_PER_THOUSAND = 15
 
 # Display names of the networks, for the editors: the console's credit line and
 # the API field `generated_by`. Readers are not shown them -- every public copy
@@ -735,6 +775,7 @@ def chat_completion_timeout_seconds(
     preset: GenerationPreset,
     kind: str,
     provider: str = "",
+    max_body_chars: int = 0,
 ) -> int:
     """How long a chat call may wait.
 
@@ -744,13 +785,22 @@ def chat_completion_timeout_seconds(
     its own budget, `llm_thinking_timeout_seconds`. Checking only an explicit
     `thinking=enabled` left the default-on case on 40s, which aborted the body
     and skipped editorial review.
+
+    `max_body_chars` is the upper bound of the article's length range: a call
+    of `LENGTH_SENSITIVE_KINDS` gets 15 more seconds per thousand characters
+    above 1400, never more than the thinking budget.
     """
+    extra = 0
+    if kind in LENGTH_SENSITIVE_KINDS and max_body_chars > LENGTH_BASELINE_CHARS:
+        thousands = -(-(max_body_chars - LENGTH_BASELINE_CHARS) // 1000)
+        extra = thousands * LENGTH_SECONDS_PER_THOUSAND
+    ceiling = max(CHAT_COMPLETION_TIMEOUT_SECONDS, int(settings.llm_thinking_timeout_seconds))
     if uses_standard_sampling(kind):
-        return CHAT_COMPLETION_TIMEOUT_SECONDS
+        return min(CHAT_COMPLETION_TIMEOUT_SECONDS + extra, ceiling)
     network = provider or preset.content_provider
     if thinking_on_for_call(preset, network):
         return int(settings.llm_thinking_timeout_seconds)
-    return CHAT_COMPLETION_TIMEOUT_SECONDS
+    return min(CHAT_COMPLETION_TIMEOUT_SECONDS + extra, ceiling)
 
 
 def generated_by_label(content_provider: str | None, image_provider: str | None) -> str:
@@ -1030,6 +1080,13 @@ class ContentGenerator:
         # settings; a bare generator -- scripts, the lab, the tests -- speaks for
         # the administrator, as it always has.
         self.edition: Edition | None = AI_EDITION
+        # The article's length range (`app/body_length.py`): the owner's saved
+        # one, told by `EditorialSettings.apply_to`, and a one-off or frozen
+        # range scoped to one job (`body_length_scope`), which `apply_to` never
+        # touches -- a nested `owner_generation` re-applies the owner's settings
+        # in the middle of a job, and a plain override would be wiped by it.
+        self._owner_body_length: BodyLength | None = None
+        self._body_length_scope: BodyLength | None = None
         # Provider that actually produced the last text/cover, recorded in draft
         # metadata and shown in the public subtitle.
         self.last_content_provider: str | None = None
@@ -1053,6 +1110,14 @@ class ContentGenerator:
         # Protocol of the last author/editor review, persisted into draft
         # metadata and rendered as the quality panel in the Editorial desk.
         self.last_editorial_review: dict[str, object] = {}
+        # The source lines the last post was written and checked against,
+        # persisted as `metadata_json.source_digest_json` so a later review
+        # checks the draft against the same evidence (`editorial-chain-handoff-v1`).
+        self.last_source_digest: list[str] = []
+        # The knowledge sheet of the last post (`app/knowledge.py`): whether it
+        # ran, what survived the veto, why it failed. Persisted as
+        # `metadata_json.knowledge_json` and read back by a review of the draft.
+        self.last_knowledge: dict[str, object] = {}
 
     def set_provider_overrides(
         self,
@@ -1083,6 +1148,31 @@ class ContentGenerator:
     def set_edition(self, edition: Edition | None) -> None:
         """Apply the owner's edition; `None` -- the prompts name the rubric instead."""
         self.edition = edition
+
+    def set_body_length(self, length: BodyLength | None) -> None:
+        """Apply the owner's saved length range; `None` -- the `.env` range."""
+        self._owner_body_length = length
+
+    @property
+    def body_length(self) -> BodyLength:
+        """The range in force: a scoped one-off or frozen range, the owner's, then `.env`."""
+        return self._body_length_scope or self._owner_body_length or env_body_length(self.settings)
+
+    @contextmanager
+    def body_length_scope(self, length: BodyLength | None) -> Iterator[BodyLength]:
+        """Hold one range for a block: a one-off from the console, or a material's frozen one.
+
+        `None` holds nothing and the owner's range answers. The previous scope
+        is restored on the way out, also after an error, so a one-off range
+        never outlives the job it was given for.
+        """
+        previous = self._body_length_scope
+        if length is not None:
+            self._body_length_scope = length
+        try:
+            yield self.body_length
+        finally:
+            self._body_length_scope = previous
 
     def edition_for(self, label_ru: str = "", label_en: str = "") -> Edition:
         """The edition a prompt about material under this rubric speaks for.
@@ -1380,6 +1470,8 @@ class ContentGenerator:
         self.last_content_provider = "local"
         self.last_content_error = None
         self.last_editorial_review = {}
+        self.last_knowledge = {}
+        self.last_source_digest = []
         if not items:
             body = (
                 f"{self.topic_label(topic)}: Что происходит в теме?\n\n"
@@ -1396,17 +1488,19 @@ class ContentGenerator:
             return self.enforce_body_length(body), []
         provider = self.resolve_content_provider()
         sources = self._source_digest(items)
+        self.last_source_digest = list(sources)
         if provider in LLM_TEXT_PROVIDERS:
-            text = self._generate_via_llm(items=items, topic=topic, provider=provider)
+            knowledge = self._generate_knowledge(items=items, topic=topic, provider=provider)
+            text = self._generate_via_llm(items=items, topic=topic, provider=provider, knowledge=knowledge)
             if text:
                 self.last_content_provider = provider
-                reviewed = self.run_editorial_review(text, topic=topic, sources=sources)
-                body = ensure_prefixed_headline(
+                reviewed = self.run_editorial_review(text, topic=topic, sources=sources, knowledge=knowledge)
+                body = self.finalize_reviewed_body(
                     reviewed,
-                    self.topic_label(topic),
+                    prefix=self.topic_label(topic),
                     fallback_title=self._fallback_post_title(topic),
                 )
-                return self.enforce_body_length(body), self._source_links_from_items(items)
+                return body, self._source_links_from_items(items)
             # The selected network was asked and did not answer. The offline
             # template still produces a body, so nothing downstream fails --
             # which is exactly why the reason has to be carried out of here.
@@ -1430,8 +1524,12 @@ class ContentGenerator:
         digest: bool = False,
         max_rounds: int | None = None,
         moderator_notes: str | None = None,
+        entry_author: str | None = None,
+        knowledge: KnowledgeSheet | None = None,
+        evidence: list[str] | None = None,
+        headlines_only: bool = False,
     ) -> str:
-        """Author/editor round trips over a freshly generated body.
+        """Author → editor → fact-checker round trips over a body.
 
         `max_rounds` overrides the configured budget for one call. A moderator who
         sends a finished post back for more work is spending rounds deliberately,
@@ -1448,22 +1546,44 @@ class ContentGenerator:
         travel in every editor and revision prompt, so an unfulfilled
         recommendation comes back as an editorial issue rather than silence.
 
+        Each round is a chain in which every output is the next input
+        (`app/editorial_chain.py`): the editor reads the version together with
+        the issues the author was asked to fix and the claims the last
+        fact-check refused; the fact-checker reads the same version, every time,
+        with the editor's doubts about the sourcing as hints; the author's
+        revision receives both agents' issues with their ids, the claims the
+        sources confirm and those they do not. A version is ready only when the
+        editor approves it and its own fact-check came back readable without a
+        claim the sources do not carry. The fact-check used to run once, in
+        round 1, and only when the editor mentioned the sourcing -- a revision
+        written after it could put an invented figure in front of an editor who
+        approved it.
+
+        `evidence` is what the fact-checker checks against when it differs from
+        what the editor reads -- the digest's editor reads the head of each
+        post, its fact-checker the whole post. `headlines_only` says the
+        evidence is less than the author had (a stored draft generated before
+        its source lines were kept): an unsupported claim is then shown as
+        unverifiable instead of blocking (`FactCheckResult.on_headlines`).
+
         Deliberately runs *before* `enforce_body_length()`: the editor has to see
         the real length, so a short piece is expanded with content the author
         writes instead of the canned `_LENGTH_FILLER` paragraph.
 
-        Only versions an editor actually read become candidates. When the loop
-        breaks right after a revision, that unreviewed revision is dropped -- the
-        published body then always matches the verdict shown to the moderator.
+        Only versions an editor and the fact-checker actually read become
+        candidates. When the loop breaks right after a revision, that unreviewed
+        revision is dropped -- the published body then always matches the
+        verdict and the ledger shown to the moderator.
 
         The loop never fails a generation: a refused provider, an unreadable
         verdict or an empty revision all end it and return the text that entered.
-        The protocol, including the reason it stopped, lands in
-        `last_editorial_review`.
+        The protocol, including the reason it stopped and the chain round by
+        round, lands in `last_editorial_review`.
         """
         max_rounds = (
             self.settings.editorial_review_max_rounds if max_rounds is None else max_rounds
         )
+        fact_checking = bool(self.settings.editorial_fact_check_enabled)
         record: dict[str, object] = {
             "enabled": False,
             "provider": "",
@@ -1481,6 +1601,18 @@ class ContentGenerator:
             "moderator_notes": "",
             "moderator_notes_applied": False,
             "error": "",
+            "protocol_version": CHAIN_PROTOCOL_VERSION,
+            "fact_check_mode": "every_version" if fact_checking else "disabled",
+            "fact_check_rounds": 0,
+            "fact_check_complete": not fact_checking,
+            "fact_check_error": "",
+            "final_text_sha256": "",
+            "published_round": 0,
+            "chain": [],
+            "claims": [],
+            "body_length": self.body_length.as_dict(),
+            "knowledge": knowledge.summary() if knowledge is not None else None,
+            "evidence": "headlines" if headlines_only else "sources",
         }
         self.last_editorial_review = record
 
@@ -1500,14 +1632,26 @@ class ContentGenerator:
 
         edition = self._topic_edition(topic)
         criteria = criteria_for(digest=digest, edition=edition)
-        min_chars = self.settings.post_body_min_chars
-        max_chars = self.settings.post_body_max_chars
+        length = self.body_length
+        min_chars, max_chars = length.min_chars, length.max_chars
+        paragraphs = block_paragraphs(length)
         min_score = self.settings.editorial_review_min_score
         label = self._prompt_label(topic, edition)
         notes = normalize_moderator_notes(moderator_notes)
         record["moderator_notes"] = notes
         candidates: list[ReviewCandidate] = []
+        chain: list[dict[str, object]] = []
+        record["chain"] = chain
         pending_revision = False
+        author = entry_author or ("weekly_digest" if digest else "post_summary")
+        # What the last round handed on: the issues the author was asked to fix
+        # and the ledger of the last version the fact-checker read.
+        open_issues: list[ReviewIssue] = []
+        last_check: FactCheckResult | None = None
+        # The sheet's context reaches the reviser and the fact-checker as the
+        # edition's explanation; its facts never do (`app/knowledge.py`).
+        knowledge_context = list(knowledge.context) if knowledge is not None else []
+        fact_sources = evidence if evidence is not None else sources
 
         if notes:
             improved = self._complete_text(
@@ -1525,11 +1669,14 @@ class ContentGenerator:
                     max_chars=max_chars,
                     digest=digest,
                     edition=edition,
+                    paragraphs_per_block=paragraphs,
+                    knowledge_context=knowledge_context,
                 ),
             )
             improved_text = self.clean_editorial_text(improved or "")
             if improved_text:
                 current = improved_text
+                author = "moderator_revision"
                 record["moderator_notes_applied"] = True
                 record["revisions_applied"] = int(record["revisions_applied"]) + 1
             else:
@@ -1548,6 +1695,7 @@ class ContentGenerator:
                 max_chars=max_chars,
                 conclusion_heading=edition.conclusion_ru,
             )
+            previous_blockers = [claim.text for claim in last_check.blockers] if last_check else []
             answer = self._complete_text(
                 provider=provider,
                 kind="editorial_review",
@@ -1565,6 +1713,9 @@ class ContentGenerator:
                     digest=digest,
                     moderator_notes=notes,
                     edition=edition,
+                    previous_issues=open_issues,
+                    previous_fact_check=previous_blockers,
+                    paragraphs_per_block=paragraphs,
                 ),
             )
             verdict = parse_review(answer or "", criteria=criteria)
@@ -1575,29 +1726,78 @@ class ContentGenerator:
                 break
 
             record["rounds"] = round_no
-            if (
-                round_no == 1
-                and self.settings.editorial_fact_check_enabled
-                and verdict.touches("grounding")
-            ):
-                self._apply_fact_check(
-                    verdict,
+            # The range is the owner's order, not the editor's opinion: a text
+            # outside it is not ready whatever the editor answered, and the
+            # author gets the shortfall as an issue to fill with content
+            # instead of the canned paragraph `enforce_body_length` would add.
+            verdict.issues.extend(length_blockers(current, min_chars=min_chars, max_chars=max_chars))
+            assign_issue_ids(verdict.issues, round_no)
+            resolution = parse_issue_resolution(answer or "", [issue.id for issue in open_issues])
+            editor_ready = is_ready(verdict, min_score=min_score)
+
+            check: FactCheckResult | None = None
+            if fact_checking:
+                check = self._run_fact_check(
                     body=current,
-                    sources=sources,
+                    sources=fact_sources,
                     provider=provider,
                     round_no=round_no,
                     edition=edition,
+                    editor_issues=[issue for issue in verdict.issues if issue.criterion == "grounding"],
+                    previous_blockers=previous_blockers,
+                    previous=last_check,
+                    background=knowledge_context,
                 )
                 record["fact_check_ran"] = True
+                if not check.reused:
+                    record["fact_check_rounds"] = int(record["fact_check_rounds"]) + 1
+                if check.ok and headlines_only and not check.reused:
+                    check = check.on_headlines()
+                if check.ok:
+                    found = check.issues()
+                    assign_issue_ids(found, round_no)
+                    verdict.issues.extend(found)
+                    verdict.advisory_notes.extend(check.notes())
+                    last_check = check
+                else:
+                    record["fact_check_error"] = check.error
 
-            ready = is_ready(verdict, min_score=min_score)
+            fact_check_complete = check.ok if check is not None else not fact_checking
+            ready = is_ready(verdict, min_score=min_score) and fact_check_complete
             candidates.append(
-                ReviewCandidate(round=round_no, body=current, verdict=verdict, ready=ready)
+                ReviewCandidate(
+                    round=round_no,
+                    body=current,
+                    verdict=verdict,
+                    ready=ready,
+                    fact_check=check,
+                    fact_check_complete=fact_check_complete,
+                    text_sha256=text_sha(current),
+                )
+            )
+            chain.append(
+                round_record(
+                    round_no=round_no,
+                    author=author,
+                    body=current,
+                    verdict=verdict,
+                    fact_check=check,
+                    fact_check_mode=str(record["fact_check_mode"]),
+                    resolution=resolution,
+                    ready=ready,
+                )
             )
             pending_revision = False
             if ready or round_no == max_rounds:
                 break
+            if editor_ready and not fact_check_complete:
+                # The editor approved and the fact-checker could not answer: a
+                # revision would only add words nobody checked. The version stays
+                # unready and the protocol says why.
+                break
 
+            verified = [claim.text for claim in check.supported] if check and check.ok else []
+            unverifiable = [claim.text for claim in check.unverifiable] if check and check.ok else []
             revised = self._complete_text(
                 provider=author_provider,
                 kind="editorial_revision",
@@ -1614,6 +1814,10 @@ class ContentGenerator:
                     digest=digest,
                     moderator_notes=notes,
                     edition=edition,
+                    verified_claims=verified,
+                    unverifiable_claims=unverifiable,
+                    paragraphs_per_block=paragraphs,
+                    knowledge_context=knowledge_context,
                 ),
             )
             revised_text = self.clean_editorial_text(revised or "")
@@ -1622,17 +1826,26 @@ class ContentGenerator:
                     self._last_request_error or "author returned no revision"
                 )
                 break
+            chain[-1]["revised"] = True
+            open_issues = [
+                issue for issue in verdict.issues if not issue.advisory and issue.origin != "fact_check"
+            ]
             current = revised_text
+            author = "editorial_revision"
             pending_revision = True
             record["revisions_applied"] = int(record["revisions_applied"]) + 1
 
         if not candidates:
             return current
 
-        best = pick_best(candidates)
+        best = pick_best_checked(candidates)
         verdict = best.verdict
         record["ready"] = best.ready
         record["unreviewed_revision_dropped"] = pending_revision
+        record["fact_check_complete"] = best.fact_check_complete
+        record["final_text_sha256"] = best.text_sha256
+        record["published_round"] = best.round
+        record["claims"] = protocol_claims(best.fact_check)
         if verdict is not None:
             record["verdict"] = verdict.verdict
             record["summary"] = verdict.summary
@@ -1641,9 +1854,8 @@ class ContentGenerator:
             record["advisory_notes"] = list(verdict.advisory_notes)
         return best.body
 
-    def _apply_fact_check(
+    def _run_fact_check(
         self,
-        verdict: ReviewVerdict,
         *,
         body: str,
         sources: list[str],
@@ -1651,24 +1863,77 @@ class ContentGenerator:
         round_no: int,
         kind: str = "editorial_fact_check",
         edition: Edition = AI_EDITION,
-    ) -> None:
-        """Focused grounding pass, run only when the editor doubts the sourcing.
+        editor_issues: list[ReviewIssue] | None = None,
+        previous_blockers: list[str] | None = None,
+        previous: FactCheckResult | None = None,
+        background: list[str] | None = None,
+    ) -> FactCheckResult:
+        """The fact-check of one version, with the editor's doubts as hints.
 
         Claims the sources do not carry become grounding blockers. Doubts the
         model raises from its own knowledge stay advisory: this service cannot
         verify the outside world, so such a doubt informs the moderator rather
-        than rewriting the post.
+        than rewriting the post. An unchanged text keeps the ledger it already
+        has (`previous`) instead of paying for the same answer twice.
         """
+        sha = text_sha(body)
+        if previous is not None and previous.ok and previous.text_sha256 == sha:
+            return previous.again(round_no)
         answer = self._complete_text(
             provider=provider,
             kind=kind,
             round=round_no,
             system_prompt=FACT_CHECK.system(edition),
-            user_prompt=FACT_CHECK.build_user(body, sources=sources),
+            user_prompt=FACT_CHECK.build_user(
+                body,
+                sources=sources,
+                editor_issues=editor_issues or [],
+                previous_blockers=previous_blockers or [],
+                background=background or [],
+            ),
         )
-        issues, notes = parse_fact_check(answer or "")
-        verdict.issues.extend(issues)
-        verdict.advisory_notes.extend(notes)
+        result = parse_fact_check_result(
+            answer or "", evidence_count=len(sources), round_no=round_no, text_sha256=sha
+        )
+        if not result.ok and answer is None:
+            result.error = self._last_completion_error or result.error
+        return result
+
+    def finalize_reviewed_body(
+        self,
+        body: str,
+        *,
+        prefix: str | None = None,
+        fallback_title: str = "",
+    ) -> str:
+        """The deterministic steps after the loop, each written into its protocol.
+
+        The headline prefix and the length enforcement change the reviewed text
+        without a model. They cannot add a fact -- the prefix is the rubric, the
+        filler is the edition's fixed paragraph -- but the moderator reads a
+        protocol that says which version the editor and the fact-checker read,
+        so what happened to it afterwards is recorded beside it.
+        """
+        steps: list[dict[str, object]] = []
+        text = body
+        if prefix is not None:
+            prefixed = ensure_prefixed_headline(text, prefix, fallback_title=fallback_title)
+            steps.append({"step": "headline_prefix", "changed": prefixed != text})
+            text = prefixed
+        before = len(self.clean_editorial_text(text))
+        text = self.enforce_body_length(text)
+        after = len(text)
+        action = "none" if after == before else ("trimmed" if after < before else "padded")
+        if after < self.body_length.min_chars:
+            # Still short after the one paragraph `enforce_body_length` adds: the
+            # moderator reads it here rather than in a repeated paragraph.
+            action = "short"
+        steps.append({"step": "length", "action": action, "before": before, "after": after})
+        review = self.last_editorial_review
+        if review.get("enabled"):
+            review["post_loop"] = steps
+            review["published_text_sha256"] = text_sha(text)
+        return text
 
     @staticmethod
     def _source_digest(items: list[NormalizedNewsItem]) -> list[str]:
@@ -1734,13 +1999,14 @@ class ContentGenerator:
                     topic=WEEKLY_DIGEST_TOPIC,
                     sources=[body[:600] for body in bodies],
                     digest=True,
+                    # The author read every post whole; so does its fact-checker.
+                    evidence=bodies,
                 )
-                prefixed = ensure_prefixed_headline(
+                return self.finalize_reviewed_body(
                     reviewed,
-                    WEEKLY_DIGEST_HEADER,
+                    prefix=WEEKLY_DIGEST_HEADER,
                     fallback_title=fallback_title,
                 )
-                return self.enforce_body_length(prefixed)
             self.last_content_error = (
                 self._last_completion_error or f"{provider} returned no text"
             )
@@ -1761,9 +2027,10 @@ class ContentGenerator:
         return WEEKLY_DIGEST.build_user(
             bodies=bodies,
             week_key=week_key,
-            min_chars=self.settings.post_body_min_chars,
-            max_chars=self.settings.post_body_max_chars,
+            min_chars=self.body_length.min_chars,
+            max_chars=self.body_length.max_chars,
             edition=self._topic_edition(WEEKLY_DIGEST_TOPIC),
+            paragraphs_per_block=block_paragraphs(self.body_length),
         )
 
     def adapt_for_surface(
@@ -1857,7 +2124,17 @@ class ContentGenerator:
                 topic_label=topic_label,
                 limit_chars=limit_chars,
             )
-            return self.fit_messenger_limit(cleaned, limit_chars)
+            fitted = self.fit_messenger_limit(cleaned, limit_chars)
+            review = self.last_editorial_review
+            if review.get("enabled"):
+                # Dropping whole theses changes the checked text without a
+                # model; the protocol says so next to the version it read.
+                steps: list[dict[str, object]] = []
+                if fitted != cleaned:
+                    steps.append({"step": "thesis_trim", "before": len(cleaned), "after": len(fitted)})
+                review["post_loop"] = steps
+                review["published_text_sha256"] = text_sha(fitted)
+            return fitted
         return self._trim_to_limit(cleaned, limit_chars)
 
     @staticmethod
@@ -1875,13 +2152,18 @@ class ContentGenerator:
         limit_chars: int,
         max_rounds: int | None = None,
     ) -> str:
-        """Author/editor round trips over a messenger adaptation.
+        """Author → editor → fact-checker round trips over a messenger adaptation.
 
-        Same readiness and pick_best rules as the site loop, a different rubric:
-        emoji theses, 700 characters, grounding against the canonical site body.
-        A refused provider, an unreadable verdict or an empty revision all end
-        the loop and return the text that entered. The protocol lands in
-        `last_editorial_review`.
+        Same chain as the site loop (`run_editorial_review`,
+        `app/editorial_chain.py`), a different rubric: emoji theses, 700
+        characters, grounding against the canonical site body -- the one
+        source the short version may use. Every version the channel editor
+        reads is fact-checked against the canon; Python's measured blockers
+        travel with the issues. This is the text that goes to MAX, where a
+        sent message cannot be taken back, so a revision nobody fact-checked
+        is never published. A refused provider, an unreadable verdict or an
+        empty revision all end the loop and return the text that entered.
+        The protocol lands in `last_editorial_review`.
         """
 
         max_rounds = (
@@ -1889,6 +2171,7 @@ class ContentGenerator:
             if max_rounds is None
             else max_rounds
         )
+        fact_checking = bool(self.settings.editorial_fact_check_enabled)
         record: dict[str, object] = {
             "enabled": False,
             "provider": "",
@@ -1906,6 +2189,15 @@ class ContentGenerator:
             "moderator_notes": "",
             "moderator_notes_applied": False,
             "error": "",
+            "protocol_version": CHAIN_PROTOCOL_VERSION,
+            "fact_check_mode": "every_version" if fact_checking else "disabled",
+            "fact_check_rounds": 0,
+            "fact_check_complete": not fact_checking,
+            "fact_check_error": "",
+            "final_text_sha256": "",
+            "published_round": 0,
+            "chain": [],
+            "claims": [],
         }
         self.last_editorial_review = record
 
@@ -1923,13 +2215,20 @@ class ContentGenerator:
         min_score = self.settings.editorial_review_min_score
         label = topic_label or ""
         canon = (canonical or "").strip()
+        evidence = [canon] if canon else []
         edition = self.edition_for(label)
         criteria = messenger_criteria(edition)
         candidates: list[ReviewCandidate] = []
+        chain: list[dict[str, object]] = []
+        record["chain"] = chain
         pending_revision = False
+        author = "surface_adapt"
+        open_issues: list[ReviewIssue] = []
+        last_check: FactCheckResult | None = None
 
         for round_no in range(1, max_rounds + 1):
             checks = messenger_deterministic_checks(current, limit_chars=limit_chars)
+            previous_blockers = [claim.text for claim in last_check.blockers] if last_check else []
             answer = self._complete_text(
                 provider=provider,
                 kind="messenger_editorial_review",
@@ -1943,6 +2242,8 @@ class ContentGenerator:
                     limit_chars=limit_chars,
                     min_score=min_score,
                     criteria=criteria,
+                    previous_issues=open_issues,
+                    previous_fact_check=previous_blockers,
                 ),
             )
             verdict = parse_review(answer or "", criteria=criteria)
@@ -1958,28 +2259,64 @@ class ContentGenerator:
             verdict.issues.extend(messenger_blockers(current, limit_chars=limit_chars))
 
             record["rounds"] = round_no
-            if (
-                round_no == 1
-                and self.settings.editorial_fact_check_enabled
-                and verdict.touches("grounding")
-            ):
-                self._apply_fact_check(
-                    verdict,
+            assign_issue_ids(verdict.issues, round_no)
+            resolution = parse_issue_resolution(answer or "", [issue.id for issue in open_issues])
+            editor_ready = is_ready(verdict, min_score=min_score)
+
+            check: FactCheckResult | None = None
+            if fact_checking:
+                check = self._run_fact_check(
                     body=current,
-                    sources=[canon] if canon else [],
+                    sources=evidence,
                     provider=provider,
                     round_no=round_no,
                     kind="messenger_editorial_fact_check",
                     edition=edition,
+                    editor_issues=[issue for issue in verdict.issues if issue.criterion == "grounding"],
+                    previous_blockers=previous_blockers,
+                    previous=last_check,
                 )
                 record["fact_check_ran"] = True
+                if not check.reused:
+                    record["fact_check_rounds"] = int(record["fact_check_rounds"]) + 1
+                if check.ok:
+                    found = check.issues()
+                    assign_issue_ids(found, round_no)
+                    verdict.issues.extend(found)
+                    verdict.advisory_notes.extend(check.notes())
+                    last_check = check
+                else:
+                    record["fact_check_error"] = check.error
 
-            ready = is_ready(verdict, min_score=min_score)
+            fact_check_complete = check.ok if check is not None else not fact_checking
+            ready = is_ready(verdict, min_score=min_score) and fact_check_complete
             candidates.append(
-                ReviewCandidate(round=round_no, body=current, verdict=verdict, ready=ready)
+                ReviewCandidate(
+                    round=round_no,
+                    body=current,
+                    verdict=verdict,
+                    ready=ready,
+                    fact_check=check,
+                    fact_check_complete=fact_check_complete,
+                    text_sha256=text_sha(current),
+                )
+            )
+            chain.append(
+                round_record(
+                    round_no=round_no,
+                    author=author,
+                    body=current,
+                    verdict=verdict,
+                    fact_check=check,
+                    fact_check_mode=str(record["fact_check_mode"]),
+                    resolution=resolution,
+                    ready=ready,
+                )
             )
             pending_revision = False
             if ready or round_no == max_rounds:
+                break
+            if editor_ready and not fact_check_complete:
                 break
 
             revised = self._complete_text(
@@ -1994,6 +2331,9 @@ class ContentGenerator:
                     issues=verdict.issues,
                     limit_chars=limit_chars,
                     criteria=criteria,
+                    verified_claims=(
+                        [claim.text for claim in check.supported] if check and check.ok else []
+                    ),
                 ),
             )
             revised_text = self.clean_messenger_text(revised or "")
@@ -2002,17 +2342,26 @@ class ContentGenerator:
                     self._last_request_error or "author returned no revision"
                 )
                 break
+            chain[-1]["revised"] = True
+            open_issues = [
+                issue for issue in verdict.issues if not issue.advisory and issue.origin != "fact_check"
+            ]
             current = revised_text
+            author = "messenger_revision"
             pending_revision = True
             record["revisions_applied"] = int(record["revisions_applied"]) + 1
 
         if not candidates:
             return current
 
-        best = pick_best(candidates)
+        best = pick_best_checked(candidates)
         verdict = best.verdict
         record["ready"] = best.ready
         record["unreviewed_revision_dropped"] = pending_revision
+        record["fact_check_complete"] = best.fact_check_complete
+        record["final_text_sha256"] = best.text_sha256
+        record["published_round"] = best.round
+        record["claims"] = protocol_claims(best.fact_check)
         if verdict is not None:
             record["verdict"] = verdict.verdict
             record["summary"] = verdict.summary
@@ -2164,10 +2513,11 @@ class ContentGenerator:
         return ensure_prefixed_headline(text, prefix, fallback_title=prefix.rstrip(":"))
 
     def _build_translation_prompt(self, body_ru: str, edition: Edition | None = None) -> str:
+        english = en_body_length(self.body_length)
         return TRANSLATION.build_user(
             body_ru=body_ru,
-            min_chars=self.settings.post_body_min_chars,
-            max_chars=self.settings.post_body_max_chars,
+            min_chars=english.min_chars,
+            max_chars=english.max_chars,
             edition=edition or self.edition_for(),
         )
 
@@ -2492,26 +2842,37 @@ class ContentGenerator:
     }
 
     def enforce_body_length(self, body: str, *, language: str = "ru") -> str:
+        """Bring a body into the length range in force -- the safety net after the loop.
+
+        The loop asks the author for the range and refuses a text outside it
+        (`length_blockers`), so a reviewed post rarely gets here out of range.
+        What still does: whole sentences are cut from the end of a long text;
+        a short one gets the edition's fixed paragraph once, whole, never cut
+        mid-sentence. A text still short after that stays short -- the
+        protocol records it (`finalize_reviewed_body`) -- because repeating the
+        paragraph to fill a long range would publish the same lines a dozen
+        times. The English edition uses the English range (`app/body_length.py`).
+        """
         text = self.clean_editorial_text(body)
-        min_chars = self.settings.post_body_min_chars
-        max_chars = self.settings.post_body_max_chars
-        if len(text) < min_chars:
-            filler = self._LENGTH_FILLER.get(language, self._LENGTH_FILLER["ru"])
-            while len(text) < min_chars:
-                text = f"{text}{filler}"
-                if len(text) >= min_chars:
-                    break
-            text = text[:min_chars].rstrip()
-            if not text.endswith((".", "!", "?")):
-                text = f"{text}."
+        length = self.body_length
+        if language != "ru":
+            length = en_body_length(length)
+        min_chars, max_chars = length.min_chars, length.max_chars
+        filler = self._LENGTH_FILLER.get(language, self._LENGTH_FILLER["ru"])
+        # Once per text: a stored body that already carries the paragraph (a
+        # review cycle runs this again) does not get a second copy. Its last
+        # sentence is the mark -- `normalize_structure` may have moved the
+        # paragraph's lead-in onto a line of its own, never inside a sentence.
+        if len(text) < min_chars and filler.strip()[-60:] not in text:
+            text = f"{text}{filler}"
         if len(text) > max_chars:
             trimmed = text[:max_chars].rstrip()
             cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
-            if cut + 1 >= min_chars:
+            if cut + 1 >= min(min_chars, max_chars):
                 text = trimmed[: cut + 1]
             else:
                 text = f"{trimmed[: max_chars - 1].rstrip(',:; ')}…"
-        if not min_chars <= len(text) <= max_chars:
+        if len(text) > max_chars:
             raise ValueError(
                 f"generated post length {len(text)} is outside "
                 f"{min_chars}-{max_chars} characters"
@@ -2617,13 +2978,56 @@ class ContentGenerator:
         """Provider for the next cover: moderator choice, then `.env`, then auto."""
         return resolve_image_provider_for(self.image_provider_override, self.settings)
 
+    def _generate_knowledge(
+        self,
+        items: list[NormalizedNewsItem],
+        topic: str,
+        provider: str,
+    ) -> KnowledgeSheet | None:
+        """Generated Knowledge Prompting, step one: the knowledge sheet before the author.
+
+        One structured call; its answer goes through the veto of
+        `app/knowledge.py`. Any failure -- the switch is off, the provider is
+        silent, nothing survives the veto -- leaves the author to write from
+        the sources alone, exactly as before, and never fails the post.
+        """
+        if not self.settings.editorial_knowledge_enabled:
+            self.last_knowledge = {"enabled": False}
+            return None
+        edition = self._topic_edition(topic)
+        answer = self._complete_text(
+            provider=provider,
+            kind="post_knowledge",
+            system_prompt=POST_KNOWLEDGE.system(edition),
+            user_prompt=POST_KNOWLEDGE.build_user(
+                items=items,
+                topic_label=self.topic_label(topic),
+                min_chars=self.body_length.min_chars,
+                max_chars=self.body_length.max_chars,
+                edition=edition,
+            ),
+        )
+        sheet = parse_knowledge(answer or "", items) if answer else None
+        error = ""
+        if answer is None:
+            error = self._last_completion_error or f"{provider} returned no knowledge sheet"
+        elif sheet is None:
+            error = "the knowledge sheet had nothing usable left after the veto"
+        self.last_knowledge = {
+            "enabled": True,
+            "sheet": sheet.as_dict() if sheet is not None else None,
+            "error": error,
+        }
+        return sheet
+
     def _generate_via_llm(
         self,
         items: list[NormalizedNewsItem],
         topic: str,
         provider: str,
+        knowledge: KnowledgeSheet | None = None,
     ) -> str | None:
-        prompt = self._build_summary_prompt(items=items, topic=topic)
+        prompt = self._build_summary_prompt(items=items, topic=topic, knowledge=knowledge)
         return self._complete_text(
             provider=provider,
             kind="post_summary",
@@ -2969,12 +3373,19 @@ class ContentGenerator:
         )
         return pool[:limit]
 
-    def _build_summary_prompt(self, items: list[NormalizedNewsItem], topic: str) -> str:
+    def _build_summary_prompt(
+        self,
+        items: list[NormalizedNewsItem],
+        topic: str,
+        knowledge: KnowledgeSheet | None = None,
+    ) -> str:
         return POST_SUMMARY.build_user(
             items=items,
             topic_label=self.topic_label(topic),
-            min_chars=self.settings.post_body_min_chars,
-            max_chars=self.settings.post_body_max_chars,
+            min_chars=self.body_length.min_chars,
+            max_chars=self.body_length.max_chars,
+            paragraphs_per_block=block_paragraphs(self.body_length),
+            knowledge=knowledge,
             edition=self._topic_edition(topic),
         )
 
@@ -3013,6 +3424,7 @@ class ContentGenerator:
             effective_text_preset(self.generation_profile, self.settings),
             kind,
             provider,
+            max_body_chars=self.body_length.max_chars,
         )
         if provider == "deepseek":
             if not self.settings.deepseek_api_key:

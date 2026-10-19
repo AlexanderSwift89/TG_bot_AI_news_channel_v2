@@ -20,13 +20,24 @@ from app.editorial_review import (
 )
 
 
-def render_structure_template(*, digest: bool = False, edition: Edition = AI_EDITION) -> list[str]:
+def render_structure_template(
+    *,
+    digest: bool = False,
+    edition: Edition = AI_EDITION,
+    paragraphs_per_block: int = 1,
+) -> list[str]:
     """The required layout, written out as a skeleton the model can copy.
 
     Returned as prompt lines rather than one string so every builder can splice
     it into its own list. The author, the reviser and the editor all receive
     this exact text: when they disagree about "structured", they disagree about
     a skeleton with measurable parts instead of about a word.
+
+    `paragraphs_per_block` grows a long article (`app/body_length.py`,
+    `block_paragraphs`) by paragraphs inside a block rather than by blocks, so
+    the structure contract -- two to four blocks, a paragraph of at most 700
+    characters -- holds for any range an owner may choose. At one paragraph the
+    skeleton is the one every prompt has always carried, byte for byte.
     """
     # The wording stays neutral: these same lines are read by the author, who
     # has to reproduce the skeleton, and by the editor, who has to check a body
@@ -54,6 +65,20 @@ def render_structure_template(*, digest: bool = False, edition: Edition = AI_EDI
         "стоит в заголовке ровно один раз — после двоеточия новый факт или вопрос, "
         "а не повтор рубрики и не другая рубрика перед ней;"
     )
+    def block(ordinal: str) -> list[str]:
+        lines = [f"<Подзаголовок {ordinal} блока>:", "", f"<Абзац {ordinal} блока>", ""]
+        for _ in range(paragraphs_per_block - 1):
+            lines += [f"<Ещё абзац {ordinal} блока>", ""]
+        return lines
+
+    paragraph_rule = (
+        [
+            f"- в каждом смысловом блоке {paragraphs_per_block} абзаца, каждый с новой строки "
+            "после пустой строки; объём набирается абзацами, а не новыми блоками;"
+        ]
+        if paragraphs_per_block > 1
+        else []
+    )
     return [
         f"Обязательная разметка {subject} — блоки строго в этом порядке, каждый "
         "отделён от соседнего пустой строкой:",
@@ -62,14 +87,8 @@ def render_structure_template(*, digest: bool = False, edition: Edition = AI_EDI
         "",
         "<Вводный абзац>",
         "",
-        "<Подзаголовок первого блока>:",
-        "",
-        "<Абзац первого блока>",
-        "",
-        "<Подзаголовок второго блока>:",
-        "",
-        "<Абзац второго блока>",
-        "",
+        *block("первого"),
+        *block("второго"),
         edition.conclusion_ru,
         "",
         "<Абзац с выводом>",
@@ -79,6 +98,7 @@ def render_structure_template(*, digest: bool = False, edition: Edition = AI_EDI
         f"- вводный абзац — 2–3 предложения, первое из них даёт {lead};",
         f"- смысловых блоков {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS}, в каждом — "
         f"{block_topic};",
+        *paragraph_rule,
         f"- подзаголовок блока — ОТДЕЛЬНАЯ строка до {SUBHEADING_MAX_CHARS} символов, "
         "заканчивается двоеточием; текст блока начинается со следующего абзаца, "
         "а не в одной строке с подзаголовком;",

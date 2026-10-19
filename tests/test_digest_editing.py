@@ -230,7 +230,7 @@ def test_the_stored_digest_recommendation_reaches_the_author_and_the_editor(
     kinds = [kind for kind, _ in seen]
     assert kinds[0] == "moderator_revision"
     assert "editorial_review" in kinds
-    assert all("убрать оценочные формулировки" in prompt for _, prompt in seen)
+    assert all("убрать оценочные формулировки" in prompt for kind, prompt in seen if not kind.endswith("fact_check"))
     assert "Отредактированный модератором" in digest_row(service)["body_ru"]
 
 
@@ -471,7 +471,7 @@ def test_stored_digest_instructions_steer_the_ordinary_buttons_too(
         actor="moderator",
         rounds=1,
     )
-    assert seen and all("держать нейтральный тон" in prompt for _, prompt in seen)
+    assert seen and all("держать нейтральный тон" in prompt for kind, prompt in seen if not kind.endswith("fact_check"))
     assert seen[0][0] == "moderator_revision"
 
     service.regenerate_weekly_digest_image(

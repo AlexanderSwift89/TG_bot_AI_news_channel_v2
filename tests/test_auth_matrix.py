@@ -329,7 +329,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # `restore`, `schedule` and `unschedule` of a post and `restore` of a digest
     # moved to the administrator gate. What stays here is editorial: rejecting,
     # reopening, regenerating, reviewing, reading the desk.
-    assert counts[frozenset({"moderator_auth"})] == 46
+    # 49 with the owner's article length range -- read, save, reset -- gated
+    # like the language quota it sits next to (`post-body-length-range-v1`).
+    assert counts[frozenset({"moderator_auth"})] == 49
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
