@@ -447,6 +447,25 @@ EDITOR_VERDICT_SCHEMA: dict[str, Any] = {
     },
 }
 
+def editor_verdict_schema(criteria: tuple[QualityCriterion, ...]) -> dict[str, Any]:
+    """`EDITOR_VERDICT_SCHEMA` with a score per criterion of this rubric, every one required.
+
+    What the provider is given in JSON mode (`structured-answers-v1`). The
+    catalogue's schema leaves `scores` open because the rubric differs by
+    material; a strict schema with an open object lets the model return no
+    score at all, and a missing score is not counted against readiness.
+    """
+    keys = [criterion.key for criterion in criteria]
+    score = {"type": "integer", "minimum": 1, "maximum": 5}
+    properties = dict(EDITOR_VERDICT_SCHEMA["properties"])
+    properties["scores"] = {
+        "type": "object",
+        "properties": {key: dict(score) for key in keys},
+        "required": keys,
+    }
+    return {**EDITOR_VERDICT_SCHEMA, "properties": properties}
+
+
 # The answer `parse_fact_check_result` (`app/editorial_chain.py`) reads.
 FACT_CHECK_SCHEMA: dict[str, Any] = {
     "type": "object",

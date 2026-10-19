@@ -140,7 +140,7 @@ def test_the_orchestration_is_still_the_one_of_ingest_and_prepare() -> None:
     assert all(position >= 0 for position in positions), dict(zip(steps, positions, strict=True))
     assert positions == sorted(positions)
     assert list(inspect.signature(ContentGenerator._complete_text).parameters) == [
-        "self", "provider", "system_prompt", "user_prompt", "kind", "round"
+        "self", "provider", "system_prompt", "user_prompt", "kind", "round", "schema"
     ]
     import importlib
 

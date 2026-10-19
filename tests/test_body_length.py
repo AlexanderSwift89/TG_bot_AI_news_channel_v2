@@ -246,7 +246,7 @@ def test_a_review_again_works_to_the_range_the_draft_was_written_to(
     monkeypatch.setattr(service.generator, "resolve_review_provider", lambda: "deepseek")
     seen: list[tuple[str, str]] = []
 
-    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0):
+    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0, **_):
         seen.append((kind, user_prompt))
         if kind == "editorial_review":
             return json.dumps({"verdict": "approve", "scores": {"grounding": 5}, "issues": [], "summary": "ok"})

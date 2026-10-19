@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -103,6 +103,8 @@ from app.prompts import (
     TRANSLATION,
     WEEKLY_DIGEST,
 )
+from app.prompts.repair import repair_request
+from app.prompts.review import editor_verdict_schema
 from app.time_utils import utc_now_naive
 from app.usage_tracking import (
     UsageRecord,
@@ -217,6 +219,65 @@ STRUCTURED_CHAT_KINDS = frozenset(
     }
 )
 CHAT_COMPLETION_TIMEOUT_SECONDS = 40
+
+# Calls whose answer a parser reads as JSON (`structured-answers-v1`): the
+# provider is asked for a JSON object, and an answer no parser can read is
+# asked for once more. Translations of a body are text and stay out.
+JSON_CHAT_KINDS = frozenset(
+    {
+        "editorial_review",
+        "editorial_fact_check",
+        "post_knowledge",
+        "messenger_editorial_review",
+        "messenger_editorial_fact_check",
+        "topic_selection",
+        "source_titles_translation",
+    }
+)
+# How a provider says it does not take a request body: the format is dropped
+# and the request sent again, once per process and provider.
+_REFUSED_BODY_MARKERS = ("HTTP 400", "HTTP 422")
+
+
+def strict_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """A schema in the form a strict provider reads: one type per field, unions to their first.
+
+    The catalogue documents a fact-check source as `integer | string`; a strict
+    schema names one type, and the parser takes either.
+    """
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if not isinstance(node, Mapping):
+            return node
+        shaped = {key: walk(value) for key, value in node.items()}
+        kind = shaped.get("type")
+        if isinstance(kind, list):
+            shaped["type"] = next((item for item in kind if item != "null"), kind[0])
+        return shaped
+
+    return walk(schema)
+
+
+def response_format_for(
+    settings: Settings, provider: str, schema: Mapping[str, Any] | None
+) -> dict[str, object] | None:
+    """The provider's JSON mode for an answer of this schema; `None` for free text.
+
+    DeepSeek: `{"type": "json_object"}` -- the prompt itself must ask for JSON,
+    and every structured prompt of the catalogue does. GigaChat:
+    `{"type": "json_schema", "schema": …, "strict": true}` (developers.sber.ru,
+    «Сгенерировать ответ», updated 2026-10-07).
+    """
+
+    if schema is None or not settings.llm_structured_output:
+        return None
+    if provider == "deepseek":
+        return {"type": "json_object"}
+    if provider == "gigachat":
+        return {"type": "json_schema", "schema": strict_schema(schema), "strict": True}
+    return None
 
 # Calls that read or write the whole article. A longer range an owner chose
 # (`app/body_length.py`) means a longer answer, so their budget grows with it:
@@ -886,8 +947,12 @@ def build_chat_payload(
     user_prompt: str,
     profile: "GenerationProfile | None" = None,
     kind: str = "",
+    response_format: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Request body for an OpenAI-compatible chat completion.
+
+    `response_format` is the provider's JSON mode (`response_format_for`);
+    without it the body is the one this service always sent.
 
     Module level for the same reason `build_images_payload` is, and the reason
     has already cost this service once: `scripts/check_sources.py` used to build
@@ -932,6 +997,8 @@ def build_chat_payload(
     model = text_preset.model_for(provider, settings)
     if model:
         payload["model"] = model
+    if response_format is not None:
+        payload["response_format"] = response_format
     return payload
 
 
@@ -1112,6 +1179,8 @@ class ContentGenerator:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        # Providers that refused the JSON mode in this process (`_complete_text`).
+        self._refused_formats: set[str] = set()
         self._gigachat_token: str | None = None
         self._gigachat_token_exp_ms: int = 0
         self._prompt_logs: list[PromptLogEntry] = []
@@ -1786,6 +1855,7 @@ class ContentGenerator:
                 provider=provider,
                 kind="editorial_review",
                 round=round_no,
+                schema=editor_verdict_schema(criteria),
                 system_prompt=EDITORIAL_REVIEW.system(edition),
                 user_prompt=EDITORIAL_REVIEW.build_user(
                     current,
@@ -1973,6 +2043,7 @@ class ContentGenerator:
             provider=provider,
             kind=kind,
             round=round_no,
+            schema=FACT_CHECK.schema,
             system_prompt=FACT_CHECK.system(edition),
             user_prompt=FACT_CHECK.build_user(
                 body,
@@ -2327,6 +2398,7 @@ class ContentGenerator:
                 provider=provider,
                 kind="messenger_editorial_review",
                 round=round_no,
+                schema=editor_verdict_schema(criteria),
                 system_prompt=MESSENGER_REVIEW.system(edition),
                 user_prompt=MESSENGER_REVIEW.build_user(
                     current,
@@ -2720,6 +2792,7 @@ class ContentGenerator:
         answer = self._complete_text(
             provider=provider,
             kind="source_titles_translation",
+            schema=SOURCE_TITLES.schema,
             system_prompt=SOURCE_TITLES.system(self.edition_for()),
             user_prompt=self._build_source_titles_prompt(titles),
         )
@@ -3081,6 +3154,7 @@ class ContentGenerator:
         answer = self._complete_text(
             provider=provider,
             kind="post_knowledge",
+            schema=POST_KNOWLEDGE.schema,
             system_prompt=POST_KNOWLEDGE.system(edition),
             user_prompt=POST_KNOWLEDGE.build_user(
                 items=items,
@@ -3342,6 +3416,7 @@ class ContentGenerator:
         answer = self._complete_text(
             provider=provider,
             kind="topic_selection",
+            schema=TOPIC_SELECTION.schema,
             system_prompt=TOPIC_SELECTION.system(),
             user_prompt=TOPIC_SELECTION.build_user(
                 topic_label=self.topic_label(topic),
@@ -3485,7 +3560,18 @@ class ContentGenerator:
         user_prompt: str,
         kind: str = "llm_completion",
         round: int = 0,
+        schema: Mapping[str, Any] | None = None,
     ) -> str | None:
+        """One chat call; `schema` is the JSON answer a parser will read (`structured-answers-v1`).
+
+        With a schema the provider is asked for JSON (`response_format_for`); a
+        provider that refuses the format with HTTP 400/422 gets the request
+        again without it, and this process does not send it the format again.
+        An answer no parser can read is asked for once more, with the model's
+        own answer and the reason in the conversation; the readable one wins,
+        otherwise the first is returned for the parser to refuse. Every
+        request is a ledger row with its attempt number.
+        """
         # Logged before the request so a call that dies on the wire still leaves
         # a trace; the answer is attached to the same entry afterwards.
         # The chat payload is identical for every text LLM. Only the URL, model
@@ -3500,6 +3586,12 @@ class ContentGenerator:
         )
         self._last_completion_error = None
         self._last_completion_blocked = False
+        structured = schema is not None and kind in JSON_CHAT_KINDS
+        response_format = (
+            response_format_for(self.settings, provider, schema)
+            if structured and provider not in self._refused_formats
+            else None
+        )
         payload = build_chat_payload(
             self.settings,
             provider,
@@ -3507,6 +3599,7 @@ class ContentGenerator:
             user_prompt,
             self.generation_profile,
             kind,
+            response_format=response_format,
         )
         timeout = chat_completion_timeout_seconds(
             self.settings,
@@ -3529,16 +3622,33 @@ class ContentGenerator:
             entry.response = f"(not called: unknown provider {provider!r})"
             self._last_completion_error = f"unknown provider {provider!r}"
             return None
+        attempt = 1
         response = self._post_chat(provider, payload, timeout)
+        if (
+            not response
+            and "response_format" in payload
+            and (self._last_request_error or "").startswith(_REFUSED_BODY_MARKERS)
+        ):
+            # The provider does not take the JSON mode (an older host, a schema
+            # it cannot read): the plain request still gets an answer.
+            self._record_chat_usage(entry, payload, None, attempt=attempt, error=self._last_request_error)
+            self._refused_formats.add(provider)
+            logger.warning(
+                "%s refused the JSON mode for %s (%s); sending without it from now on",
+                provider, kind, self._last_request_error,
+            )
+            payload = {key: value for key, value in payload.items() if key != "response_format"}
+            attempt += 1
+            response = self._post_chat(provider, payload, timeout)
         if not response:
             detail = self._last_request_error or "provider returned nothing"
-            self._record_chat_usage(entry, payload, None, attempt=1, error=detail)
+            self._record_chat_usage(entry, payload, None, attempt=attempt, error=detail)
             entry.response = f"(no answer: {detail})"
             self._last_completion_error = detail
             return None
         requested_max = _payload_max_tokens(payload)
         extract = extract_chat_completion(response, max_tokens=requested_max, provider=provider)
-        self._record_chat_usage(entry, payload, response, attempt=1, has_text=bool(extract.text))
+        self._record_chat_usage(entry, payload, response, attempt=attempt, has_text=bool(extract.text))
         if (
             extract.text is None
             and extract.finish_reason == "length"
@@ -3547,16 +3657,22 @@ class ContentGenerator:
         ):
             retry_payload = dict(payload)
             retry_payload.pop("max_tokens", None)
+            attempt += 1
             retry_response = self._post_chat(provider, retry_payload, timeout)
             if retry_response:
                 extract = extract_chat_completion(retry_response, max_tokens=None, provider=provider)
                 self._record_chat_usage(
-                    entry, retry_payload, retry_response, attempt=2, has_text=bool(extract.text)
+                    entry, retry_payload, retry_response, attempt=attempt, has_text=bool(extract.text)
                 )
             else:
                 self._record_chat_usage(
-                    entry, retry_payload, None, attempt=2, error=self._last_request_error
+                    entry, retry_payload, None, attempt=attempt, error=self._last_request_error
                 )
+        if extract.text and structured and not parse_json_object(extract.text):
+            repaired = self._repair_structured(entry, provider, payload, extract.text, timeout, attempt + 1)
+            if repaired:
+                entry.response = repaired
+                return repaired
         if extract.text:
             entry.response = extract.text
             return extract.text
@@ -3568,6 +3684,37 @@ class ContentGenerator:
             # The request came back refused, so the paths that report
             # `_last_request_error` name the filter instead of a bare "no text".
             self._last_request_error = detail
+        return None
+
+    def _repair_structured(
+        self,
+        entry: PromptLogEntry,
+        provider: str,
+        payload: dict[str, object],
+        answer: str,
+        timeout: int,
+        attempt: int,
+    ) -> str | None:
+        """The same request once more, with the unreadable answer and why; `None` unless now readable."""
+
+        messages = payload.get("messages")
+        conversation = list(messages) if isinstance(messages, list) else []
+        repair_payload = {
+            **payload,
+            "messages": [
+                *conversation,
+                {"role": "assistant", "content": answer},
+                {"role": "user", "content": repair_request("в нём нет ни одного разбираемого объекта")},
+            ],
+        }
+        response = self._post_chat(provider, repair_payload, timeout)
+        if not response:
+            self._record_chat_usage(entry, repair_payload, None, attempt=attempt, error=self._last_request_error)
+            return None
+        extract = extract_chat_completion(response, max_tokens=_payload_max_tokens(repair_payload), provider=provider)
+        self._record_chat_usage(entry, repair_payload, response, attempt=attempt, has_text=bool(extract.text))
+        if extract.text and parse_json_object(extract.text):
+            return extract.text
         return None
 
     def _build_image_prompt(

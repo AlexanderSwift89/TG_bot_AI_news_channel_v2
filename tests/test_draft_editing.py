@@ -188,7 +188,7 @@ def test_the_stored_recommendation_reaches_the_author_and_the_editor(
 
     seen: list[tuple[str, str]] = []
 
-    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0):
+    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0, **_):
         seen.append((kind, user_prompt))
         if kind == "moderator_revision":
             return EDITED_BODY
@@ -280,7 +280,7 @@ def test_a_cover_recommendation_reaches_the_art_director(
     monkeypatch.setattr(service.generator, "resolve_image_provider", lambda: "yandexart")
     prompts: list[str] = []
 
-    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0):
+    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0, **_):
         prompts.append(user_prompt)
         return "какой-то промпт"
 
@@ -476,7 +476,7 @@ def test_stored_instructions_steer_the_ordinary_buttons_too(
     )
     seen: list[tuple[str, str]] = []
 
-    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0):
+    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0, **_):
         seen.append((kind, user_prompt))
         if kind == "editorial_review":
             return json.dumps(
