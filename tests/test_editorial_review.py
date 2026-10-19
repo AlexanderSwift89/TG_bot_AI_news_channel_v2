@@ -70,6 +70,8 @@ def _reviewing_generator(
         user_prompt: str,
         kind: str = "llm_completion",
         round: int = 0,
+        # The answer schema of a structured call (`structured-answers-v1`).
+        **_extra: object,
     ) -> str | None:
         entry = generator._log_prompt(
             kind=kind,

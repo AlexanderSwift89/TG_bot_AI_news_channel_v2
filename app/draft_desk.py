@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 from app.body_length import BodyLength, from_metadata
 from app.config import Settings
-from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator
+from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator, restore_orphaned_title
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DRAFT, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
 from app.draft_store import DraftStore
@@ -323,11 +323,20 @@ class DraftDesk:
                 f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
             )
 
-        body = str(row["body_ru"] or "")
-        if not body.strip():
+        stored_body = str(row["body_ru"] or "")
+        if not stored_body.strip():
             raise ValueError("draft has no Russian text to review")
 
         topic = str(metadata.get("topic") or self.topic_for_date())
+        # A draft stored with the fallback name over its real title -- what the
+        # old split of a lowercase headline left -- takes the title back before
+        # the editor reads it; any other first line, a moderator's own
+        # included, stays as it is (`headline-title-case-v1`).
+        body = restore_orphaned_title(
+            stored_body,
+            str(metadata.get("topic_label") or self.generator.topic_label(topic)),
+            fallback_title=self.generator.fallback_post_title(topic),
+        )
         source_links = resolve_source_links_json(self.db, row["source_links_json"])
 
         self.generator.drain_prompt_logs()
@@ -372,7 +381,7 @@ class DraftDesk:
 
         with self.generator.body_length_scope(frozen_length):
             new_body = self.generator.finalize_reviewed_body(reviewed)
-        body_changed = new_body.strip() != body.strip()
+        body_changed = new_body.strip() != stored_body.strip()
         metadata.update(editorial_review_metadata(review))
         # How much work this material has had in total, across every manual request.
         # `editorial_review_rounds` is the last run alone and would keep resetting.

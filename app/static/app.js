@@ -1593,6 +1593,17 @@ const CONCLUSION_AFTER_SENTENCE =
 const CONCLUSION_AT_LINE_START =
   /^(Что (?:это|всё это) значит(?: для [а-яё]+)?)[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])/gm;
 const INLINE_HEADING = /^([^.!?:\n]{8,69}:)[ \t]+(\S[^\n]{40,})$/;
+const DISPLAY_HEADLINE_MAX = 120;
+const SENTENCE_INSIDE = /[.!?…][ \t]+\S/;
+
+// Mirrors `looks_like_headline()`: one sentence within the headline budget and
+// no full stop at its end, so «LLM и агенты: контроль и …» stays the headline
+// in either case (`headline-title-case-v1`).
+function looksLikeDisplayHeadline(line) {
+  const value = line.trim();
+  return Boolean(value) && value.length <= DISPLAY_HEADLINE_MAX
+    && !/[.!…,;:]$/.test(value) && !SENTENCE_INSIDE.test(value);
+}
 
 function isDisplaySubheading(line) {
   const value = line.trim();
@@ -1634,7 +1645,8 @@ function normalizeDisplayStructure(text) {
       const inline = line.match(INLINE_HEADING);
       if (inline && inline[1].replace(/:$/, "").includes(" ")) {
         const remainder = inline[2].trim();
-        const keepHeadline = blockIndex === 0 && remainder && remainder[0] === remainder[0].toUpperCase();
+        const keepHeadline = blockIndex === 0
+          && (looksLikeDisplayHeadline(line) || (remainder && remainder[0] === remainder[0].toUpperCase()));
         if (!keepHeadline) {
           flush();
           blocks.push(inline[1].trim());
@@ -1773,8 +1785,10 @@ function renderEditorialReview(container, review, extras) {
   const badge = document.createElement("span");
   badge.className = "review-badge";
   if (review.error && !review.rounds) {
-    badge.classList.add("is-skipped");
-    badge.textContent = t("review.skipped");
+    // The loop was started and could not read a single verdict: a failure the
+    // moderator has to see, not a review that never ran (`structured-answers-v1`).
+    badge.classList.add("is-attention");
+    badge.textContent = t("review.failed");
   } else if (review.ready) {
     badge.classList.add("is-ready");
     badge.textContent = t("review.ready");
@@ -1854,7 +1868,7 @@ function renderEditorialReview(container, review, extras) {
     panel.append(label, list);
   }
 
-  renderReviewChain(panel, review);
+  renderReviewChain(panel, review, extras);
 
   if (review.unreviewed_revision_dropped) {
     const dropped = document.createElement("div");
@@ -1920,7 +1934,63 @@ function reviewChainRoundText(entry) {
   return parts.join(" → ");
 }
 
-function renderReviewChain(panel, review) {
+// The knowledge sheet the author wrote with, or why there was none
+// (`structured-answers-v1`): the thesis, the facts with their source numbers,
+// what the check dropped. Model text goes in through textContent only.
+function renderKnowledgeSheet(panel, record) {
+  if (!record || typeof record !== "object") return false;
+  const details = document.createElement("details");
+  details.className = "review-claims";
+  const summary = document.createElement("summary");
+  details.appendChild(summary);
+  const sheet = record.sheet && typeof record.sheet === "object" ? record.sheet : null;
+  if (!sheet) {
+    const reasonKey = `review.sheet.reason.${record.reason || "no_answer"}`;
+    const reason = t(reasonKey);
+    summary.textContent = `${t("review.sheet.title")}: ${reason === reasonKey ? record.reason : reason}`;
+    if (record.error) {
+      const line = document.createElement("div");
+      line.className = "review-meta";
+      line.textContent = record.error;
+      details.appendChild(line);
+    }
+    panel.appendChild(details);
+    return true;
+  }
+  summary.textContent = `${t("review.sheet.title")}: ${
+    sheet.angle ? t("review.sheet.angle", { angle: sheet.angle }) : t("review.sheet.noAngle")
+  }`;
+  const facts = Array.isArray(sheet.facts) ? sheet.facts : [];
+  if (facts.length) {
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t("review.sheet.facts");
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    facts.forEach((fact) => {
+      const item = document.createElement("li");
+      item.textContent = t("review.sheet.factLine", { source: fact.source, fact: fact.fact || "" });
+      list.appendChild(item);
+    });
+    details.append(label, list);
+  }
+  const dropped = sheet.dropped && typeof sheet.dropped === "object" ? Object.entries(sheet.dropped) : [];
+  if (dropped.length) {
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    const parts = dropped.map(([kind, count]) => {
+      const key = `review.sheet.kind.${kind}`;
+      const name = t(key);
+      return `${name === key ? kind : name} ${count}`;
+    });
+    line.textContent = t("review.sheet.dropped", { details: parts.join(", ") });
+    details.appendChild(line);
+  }
+  panel.appendChild(details);
+  return true;
+}
+
+function renderReviewChain(panel, review, extras) {
   const chain = Array.isArray(review.chain) ? review.chain : [];
   if (!chain.length) return;
 
@@ -1961,7 +2031,8 @@ function renderReviewChain(panel, review) {
 
   // The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`).
   const knowledge = review.knowledge && typeof review.knowledge === "object" ? review.knowledge : null;
-  if (knowledge) {
+  const sheetShown = renderKnowledgeSheet(panel, extras && extras.knowledge);
+  if (knowledge && !sheetShown) {
     const line = document.createElement("div");
     line.className = "review-meta";
     const numbers = {
@@ -1982,6 +2053,10 @@ function renderReviewChain(panel, review) {
     if (step.step === "headline_prefix" && step.changed) text = t("review.chain.postPrefix");
     if (step.step === "length" && step.action === "trimmed") {
       text = t("review.chain.postTrimmed", { before: step.before, after: step.after });
+      // How it was cut (`post-length-fit-v1`); a protocol written before has no method.
+      if (["sentences", "block", "conclusion", "cut"].includes(step.method)) {
+        text = `${text} ${t(`review.chain.trim.${step.method}`)}`;
+      }
     }
     if (step.step === "length" && step.action === "padded") {
       text = t("review.chain.postPadded", { before: step.before, after: step.after });
@@ -4868,6 +4943,7 @@ function renderDraftDetails(draft) {
   renderEditorialReview(editorialReviewBox, draft.editorial_review, {
     content_generation_error: draft.content_generation_error,
     content_provider: draft.content_provider,
+    knowledge: draft.knowledge,
   });
   renderDraftEditor(draft);
   updateActionButtons(draft);

@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -38,14 +38,19 @@ from app.editorial_review import (
     ReviewIssue,
     criteria_for,
     deterministic_checks,
+    fit_to_max,
     is_ready,
     length_blockers,
+    length_gap,
+    looks_like_headline,
+    mark_length_remarks,
     messenger_blockers,
     messenger_criteria,
     messenger_deterministic_checks,
     normalize_messenger_layout,
     normalize_moderator_notes,
     normalize_structure,
+    parse_json_object,
     parse_review,
     trim_messenger_to_limit,
 )
@@ -69,7 +74,14 @@ from app.http_client import (
     short_error,
 )
 from app.job_progress import report_prompt
-from app.knowledge import KnowledgeSheet, parse_knowledge
+from app.knowledge import (
+    REASON_DISABLED,
+    REASON_NO_ANSWER,
+    REASON_UNPARSEABLE,
+    REASON_VETO,
+    KnowledgeSheet,
+    parse_knowledge,
+)
 from app.models import NormalizedNewsItem, SourceLink
 from app.prompts import (
     DZEN_ADAPT,
@@ -91,6 +103,8 @@ from app.prompts import (
     TRANSLATION,
     WEEKLY_DIGEST,
 )
+from app.prompts.repair import repair_request
+from app.prompts.review import editor_verdict_schema
 from app.time_utils import utc_now_naive
 from app.usage_tracking import (
     UsageRecord,
@@ -205,6 +219,65 @@ STRUCTURED_CHAT_KINDS = frozenset(
     }
 )
 CHAT_COMPLETION_TIMEOUT_SECONDS = 40
+
+# Calls whose answer a parser reads as JSON (`structured-answers-v1`): the
+# provider is asked for a JSON object, and an answer no parser can read is
+# asked for once more. Translations of a body are text and stay out.
+JSON_CHAT_KINDS = frozenset(
+    {
+        "editorial_review",
+        "editorial_fact_check",
+        "post_knowledge",
+        "messenger_editorial_review",
+        "messenger_editorial_fact_check",
+        "topic_selection",
+        "source_titles_translation",
+    }
+)
+# How a provider says it does not take a request body: the format is dropped
+# and the request sent again, once per process and provider.
+_REFUSED_BODY_MARKERS = ("HTTP 400", "HTTP 422")
+
+
+def strict_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """A schema in the form a strict provider reads: one type per field, unions to their first.
+
+    The catalogue documents a fact-check source as `integer | string`; a strict
+    schema names one type, and the parser takes either.
+    """
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if not isinstance(node, Mapping):
+            return node
+        shaped = {key: walk(value) for key, value in node.items()}
+        kind = shaped.get("type")
+        if isinstance(kind, list):
+            shaped["type"] = next((item for item in kind if item != "null"), kind[0])
+        return shaped
+
+    return walk(schema)
+
+
+def response_format_for(
+    settings: Settings, provider: str, schema: Mapping[str, Any] | None
+) -> dict[str, object] | None:
+    """The provider's JSON mode for an answer of this schema; `None` for free text.
+
+    DeepSeek: `{"type": "json_object"}` -- the prompt itself must ask for JSON,
+    and every structured prompt of the catalogue does. GigaChat:
+    `{"type": "json_schema", "schema": …, "strict": true}` (developers.sber.ru,
+    «Сгенерировать ответ», updated 2026-10-07).
+    """
+
+    if schema is None or not settings.llm_structured_output:
+        return None
+    if provider == "deepseek":
+        return {"type": "json_object"}
+    if provider == "gigachat":
+        return {"type": "json_schema", "schema": strict_schema(schema), "strict": True}
+    return None
 
 # Calls that read or write the whole article. A longer range an owner chose
 # (`app/body_length.py`) means a longer answer, so their budget grows with it:
@@ -385,18 +458,9 @@ def parse_selected_indices(
     """Zero-based unique indices from a topic-selection JSON answer."""
     if not answer or item_count <= 0 or limit <= 0:
         return []
-    try:
-        payload: object = json.loads(answer)
-    except json.JSONDecodeError:
-        match = re.search(r"\{[\s\S]*\}", answer)
-        if not match:
-            return []
-        try:
-            payload = json.loads(match.group(0))
-        except json.JSONDecodeError:
-            return []
-    if not isinstance(payload, dict):
-        return []
+    # Read like every structured answer (`structured-answers-v1`); the order of
+    # the indices is the ranking the quota keeps (`source-relevance-order-v1`).
+    payload = parse_json_object(answer)
     selected_indices = payload.get("selected_indices", [])
     if not isinstance(selected_indices, list):
         return []
@@ -546,6 +610,53 @@ def _headline_from_lead(body: str) -> str:
     return ""
 
 
+def _orphaned_title(rest: str, prefix: str) -> tuple[str, str]:
+    """The title the old split cut off the rubric, and the body without it.
+
+    Before `headline-title-case-v1` the first line «Рубрика: название» with a
+    lowercase title was split as a glued subheading: the rubric stayed alone on
+    the first line and the title became a block of its own. Such a block is one
+    line, one sentence and no subheading; it fits the headline beside the
+    prefix (`looks_like_headline`). A lead paragraph ends with a full stop, so
+    it never qualifies. Returns `("", rest)` when the next block is not one.
+    """
+    blocks = re.split(r"\n{2,}", rest.strip(), maxsplit=1)
+    candidate = blocks[0].strip() if blocks else ""
+    budget = HEADLINE_MAX_CHARS - len(prefix) - 1
+    if (
+        not candidate
+        or "\n" in candidate
+        or len(candidate) > budget
+        or len(blocks) < 2
+        or not looks_like_headline(candidate)
+    ):
+        return "", rest
+    return candidate, blocks[1]
+
+
+def restore_orphaned_title(body: str, prefix: str, *, fallback_title: str = "") -> str:
+    """The repair of `ensure_prefixed_headline` for an orphaned title, and nothing else.
+
+    A stored draft is the moderator's text: an extra review cycle must not
+    rewrite a first line they chose. Only the shape the old split left -- the
+    rubric with nothing or the fallback name after it, the title as the next
+    block (`_orphaned_title`) -- is joined back; any other body comes back as
+    it was.
+    """
+    marker = headline_prefix(prefix)
+    text = (body or "").strip()
+    first, _, rest = text.partition("\n")
+    if not marker or not first.strip().startswith(marker):
+        return body
+    title = _strip_headline_prefixes(first, marker)
+    if title and _headline_key(title) != _headline_key(fallback_title):
+        return body
+    orphan, remainder = _orphaned_title(rest, marker)
+    if not orphan:
+        return body
+    return f"{_fit_prefixed_headline(marker, orphan)}\n\n{remainder.strip()}"
+
+
 def _headline_line(prefix: str, label: str, title: str) -> str:
     """`{prefix} {title}`, or the rubric alone when the title is only the rubric.
 
@@ -587,6 +698,10 @@ def ensure_prefixed_headline(
     means it wrote a first line and filled it with the rubric, so the opening
     sentence of the same body is closer to the material than a fallback that
     would name the rubric a second time.
+
+    A bare rubric -- or the fallback a body stored before
+    `headline-title-case-v1` already carries -- followed by a one-line title
+    block takes that title back (`_orphaned_title`).
     """
     prefix = headline_prefix(prefix)
     label = prefix.rstrip(":")
@@ -597,6 +712,10 @@ def ensure_prefixed_headline(
     first, _, rest = text.partition("\n")
     title = _strip_headline_prefixes(first, prefix)
     generic = title.casefold().strip("<>. ")
+    if not title or _headline_key(title) == _headline_key(fallback):
+        orphan, remainder = _orphaned_title(rest, prefix)
+        if orphan:
+            title, rest = orphan, remainder
     if not title or generic in _GENERIC_HEADLINES:
         title = fallback
     else:
@@ -819,8 +938,12 @@ def build_chat_payload(
     user_prompt: str,
     profile: "GenerationProfile | None" = None,
     kind: str = "",
+    response_format: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Request body for an OpenAI-compatible chat completion.
+
+    `response_format` is the provider's JSON mode (`response_format_for`);
+    without it the body is the one this service always sent.
 
     Module level for the same reason `build_images_payload` is, and the reason
     has already cost this service once: `scripts/check_sources.py` used to build
@@ -865,6 +988,8 @@ def build_chat_payload(
     model = text_preset.model_for(provider, settings)
     if model:
         payload["model"] = model
+    if response_format is not None:
+        payload["response_format"] = response_format
     return payload
 
 
@@ -1045,6 +1170,8 @@ class ContentGenerator:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        # Providers that refused the JSON mode in this process (`_complete_text`).
+        self._refused_formats: set[str] = set()
         self._gigachat_token: str | None = None
         self._gigachat_token_exp_ms: int = 0
         self._prompt_logs: list[PromptLogEntry] = []
@@ -1494,11 +1621,18 @@ class ContentGenerator:
             text = self._generate_via_llm(items=items, topic=topic, provider=provider, knowledge=knowledge)
             if text:
                 self.last_content_provider = provider
-                reviewed = self.run_editorial_review(text, topic=topic, sources=sources, knowledge=knowledge)
+                reviewed = self.run_editorial_review(
+                    text,
+                    topic=topic,
+                    sources=sources,
+                    knowledge=knowledge,
+                    headline_prefix=self.topic_label(topic),
+                    fallback_title=self.fallback_post_title(topic),
+                )
                 body = self.finalize_reviewed_body(
                     reviewed,
                     prefix=self.topic_label(topic),
-                    fallback_title=self._fallback_post_title(topic),
+                    fallback_title=self.fallback_post_title(topic),
                 )
                 return body, self._source_links_from_items(items)
             # The selected network was asked and did not answer. The offline
@@ -1511,7 +1645,7 @@ class ContentGenerator:
         body = ensure_prefixed_headline(
             body,
             self.topic_label(topic),
-            fallback_title=self._fallback_post_title(topic),
+            fallback_title=self.fallback_post_title(topic),
         )
         return self.enforce_body_length(body), links
 
@@ -1528,6 +1662,8 @@ class ContentGenerator:
         knowledge: KnowledgeSheet | None = None,
         evidence: list[str] | None = None,
         headlines_only: bool = False,
+        headline_prefix: str | None = None,
+        fallback_title: str = "",
     ) -> str:
         """Author → editor → fact-checker round trips over a body.
 
@@ -1575,6 +1711,11 @@ class ContentGenerator:
         revision is dropped -- the published body then always matches the
         verdict and the ledger shown to the moderator.
 
+        `headline_prefix` puts the rubric in the headline of every version before
+        the editor reads it (`post-length-fit-v1`): the editor and Python then
+        measure the length the reader will get, not one the prefix adds to after
+        the loop. A stored text a moderator edited is reviewed without it.
+
         The loop never fails a generation: a refused provider, an unreadable
         verdict or an empty revision all end it and return the text that entered.
         The protocol, including the reason it stopped and the chain round by
@@ -1616,7 +1757,12 @@ class ContentGenerator:
         }
         self.last_editorial_review = record
 
-        current = self.clean_editorial_text(body)
+        def prefixed(text: str) -> str:
+            if headline_prefix is None or not text:
+                return text
+            return ensure_prefixed_headline(text, headline_prefix, fallback_title=fallback_title)
+
+        current = prefixed(self.clean_editorial_text(body))
         if not current or not self.settings.editorial_review_enabled or max_rounds <= 0:
             return current
 
@@ -1673,7 +1819,7 @@ class ContentGenerator:
                     knowledge_context=knowledge_context,
                 ),
             )
-            improved_text = self.clean_editorial_text(improved or "")
+            improved_text = prefixed(self.clean_editorial_text(improved or ""))
             if improved_text:
                 current = improved_text
                 author = "moderator_revision"
@@ -1700,6 +1846,7 @@ class ContentGenerator:
                 provider=provider,
                 kind="editorial_review",
                 round=round_no,
+                schema=editor_verdict_schema(criteria),
                 system_prompt=EDITORIAL_REVIEW.system(edition),
                 user_prompt=EDITORIAL_REVIEW.build_user(
                     current,
@@ -1730,6 +1877,9 @@ class ContentGenerator:
             # outside it is not ready whatever the editor answered, and the
             # author gets the shortfall as an issue to fill with content
             # instead of the canned paragraph `enforce_body_length` would add.
+            # Python states it once; an editor's own remark about the length
+            # is kept for the moderator and no longer counts (`post-length-fit-v1`).
+            mark_length_remarks(verdict.issues)
             verdict.issues.extend(length_blockers(current, min_chars=min_chars, max_chars=max_chars))
             assign_issue_ids(verdict.issues, round_no)
             resolution = parse_issue_resolution(answer or "", [issue.id for issue in open_issues])
@@ -1773,6 +1923,7 @@ class ContentGenerator:
                     fact_check=check,
                     fact_check_complete=fact_check_complete,
                     text_sha256=text_sha(current),
+                    length_gap=length_gap(len(current), min_chars, max_chars),
                 )
             )
             chain.append(
@@ -1820,7 +1971,7 @@ class ContentGenerator:
                     knowledge_context=knowledge_context,
                 ),
             )
-            revised_text = self.clean_editorial_text(revised or "")
+            revised_text = prefixed(self.clean_editorial_text(revised or ""))
             if not revised_text:
                 record["error"] = str(record["error"]) or (
                     self._last_request_error or "author returned no revision"
@@ -1883,6 +2034,7 @@ class ContentGenerator:
             provider=provider,
             kind=kind,
             round=round_no,
+            schema=FACT_CHECK.schema,
             system_prompt=FACT_CHECK.system(edition),
             user_prompt=FACT_CHECK.build_user(
                 body,
@@ -1921,14 +2073,16 @@ class ContentGenerator:
             steps.append({"step": "headline_prefix", "changed": prefixed != text})
             text = prefixed
         before = len(self.clean_editorial_text(text))
-        text = self.enforce_body_length(text)
+        text, method = self.fit_body_length(text)
         after = len(text)
         action = "none" if after == before else ("trimmed" if after < before else "padded")
         if after < self.body_length.min_chars:
             # Still short after the one paragraph `enforce_body_length` adds: the
             # moderator reads it here rather than in a repeated paragraph.
             action = "short"
-        steps.append({"step": "length", "action": action, "before": before, "after": after})
+        steps.append(
+            {"step": "length", "action": action, "method": method, "before": before, "after": after}
+        )
         review = self.last_editorial_review
         if review.get("enabled"):
             review["post_loop"] = steps
@@ -2001,6 +2155,8 @@ class ContentGenerator:
                     digest=True,
                     # The author read every post whole; so does its fact-checker.
                     evidence=bodies,
+                    headline_prefix=WEEKLY_DIGEST_HEADER,
+                    fallback_title=fallback_title,
                 )
                 return self.finalize_reviewed_body(
                     reviewed,
@@ -2233,6 +2389,7 @@ class ContentGenerator:
                 provider=provider,
                 kind="messenger_editorial_review",
                 round=round_no,
+                schema=editor_verdict_schema(criteria),
                 system_prompt=MESSENGER_REVIEW.system(edition),
                 user_prompt=MESSENGER_REVIEW.build_user(
                     current,
@@ -2626,6 +2783,7 @@ class ContentGenerator:
         answer = self._complete_text(
             provider=provider,
             kind="source_titles_translation",
+            schema=SOURCE_TITLES.schema,
             system_prompt=SOURCE_TITLES.system(self.edition_for()),
             user_prompt=self._build_source_titles_prompt(titles),
         )
@@ -2634,7 +2792,7 @@ class ContentGenerator:
                 self._last_request_error or f"{provider} returned no source titles"
             )
             return {}
-        payload = self._parse_json_object(answer)
+        payload = parse_json_object(answer)
         raw = payload.get("titles") if isinstance(payload, dict) else None
         if not isinstance(raw, dict):
             self.last_source_titles_error = "source title response is not a JSON object"
@@ -2656,21 +2814,6 @@ class ContentGenerator:
 
     def _build_source_titles_prompt(self, titles: list[str]) -> str:
         return SOURCE_TITLES.build_user(titles=titles)
-
-    @staticmethod
-    def _parse_json_object(answer: str) -> dict[str, object]:
-        """Best-effort JSON object out of a model answer, bare or fenced in prose."""
-        try:
-            parsed = json.loads(answer)
-        except json.JSONDecodeError:
-            match = re.search(r"\{[\s\S]*\}", answer)
-            if not match:
-                return {}
-            try:
-                parsed = json.loads(match.group(0))
-            except json.JSONDecodeError:
-                return {}
-        return parsed if isinstance(parsed, dict) else {}
 
     def generate_image(
         self,
@@ -2842,16 +2985,23 @@ class ContentGenerator:
     }
 
     def enforce_body_length(self, body: str, *, language: str = "ru") -> str:
-        """Bring a body into the length range in force -- the safety net after the loop.
+        """Bring a body into the length range in force -- the safety net after the loop."""
+        return self.fit_body_length(body, language=language)[0]
+
+    def fit_body_length(self, body: str, *, language: str = "ru") -> tuple[str, str]:
+        """The body in the length range in force, and how it got there.
 
         The loop asks the author for the range and refuses a text outside it
         (`length_blockers`), so a reviewed post rarely gets here out of range.
-        What still does: whole sentences are cut from the end of a long text;
-        a short one gets the edition's fixed paragraph once, whole, never cut
-        mid-sentence. A text still short after that stays short -- the
-        protocol records it (`finalize_reviewed_body`) -- because repeating the
-        paragraph to fill a long range would publish the same lines a dozen
-        times. The English edition uses the English range (`app/body_length.py`).
+        What still does: a long text is cut by its structure -- sentences of
+        the longest paragraphs, then a whole meaning block, never the headline
+        or the closing block (`fit_to_max`, `post-length-fit-v1`); the method
+        names the last step it took. A short one gets the edition's fixed
+        paragraph once, whole, never cut mid-sentence (`padded`). A text still
+        short after that stays short -- the protocol records it
+        (`finalize_reviewed_body`) -- because repeating the paragraph to fill a
+        long range would publish the same lines a dozen times. The English
+        edition uses the English range (`app/body_length.py`).
         """
         text = self.clean_editorial_text(body)
         length = self.body_length
@@ -2859,25 +3009,22 @@ class ContentGenerator:
             length = en_body_length(length)
         min_chars, max_chars = length.min_chars, length.max_chars
         filler = self._LENGTH_FILLER.get(language, self._LENGTH_FILLER["ru"])
+        method = "none"
         # Once per text: a stored body that already carries the paragraph (a
         # review cycle runs this again) does not get a second copy. Its last
         # sentence is the mark -- `normalize_structure` may have moved the
         # paragraph's lead-in onto a line of its own, never inside a sentence.
         if len(text) < min_chars and filler.strip()[-60:] not in text:
             text = f"{text}{filler}"
+            method = "padded"
         if len(text) > max_chars:
-            trimmed = text[:max_chars].rstrip()
-            cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
-            if cut + 1 >= min(min_chars, max_chars):
-                text = trimmed[: cut + 1]
-            else:
-                text = f"{trimmed[: max_chars - 1].rstrip(',:; ')}…"
+            text, method = fit_to_max(text, max_chars, min_chars=min_chars)
         if len(text) > max_chars:
             raise ValueError(
                 f"generated post length {len(text)} is outside "
                 f"{min_chars}-{max_chars} characters"
             )
-        return text
+        return text, method
 
     @staticmethod
     def clean_editorial_text(body: str) -> str:
@@ -2901,7 +3048,7 @@ class ContentGenerator:
         text = re.sub(r"\n{3,}", "\n\n", text)
         return normalize_structure(text)
 
-    def _fallback_post_title(self, topic: str) -> str:
+    def fallback_post_title(self, topic: str) -> str:
         # The rubric is already the left-hand side of the headline, so the
         # fallback name must not repeat it: «ИИ в городской среде: Что меняется
         # в теме сегодня», not «… : Что меняется в теме «ИИ в городской среде»».
@@ -2992,12 +3139,13 @@ class ContentGenerator:
         the sources alone, exactly as before, and never fails the post.
         """
         if not self.settings.editorial_knowledge_enabled:
-            self.last_knowledge = {"enabled": False}
+            self.last_knowledge = {"enabled": False, "reason": REASON_DISABLED}
             return None
         edition = self._topic_edition(topic)
         answer = self._complete_text(
             provider=provider,
             kind="post_knowledge",
+            schema=POST_KNOWLEDGE.schema,
             system_prompt=POST_KNOWLEDGE.system(edition),
             user_prompt=POST_KNOWLEDGE.build_user(
                 items=items,
@@ -3008,15 +3156,21 @@ class ContentGenerator:
             ),
         )
         sheet = parse_knowledge(answer or "", items) if answer else None
-        error = ""
+        error = reason = ""
         if answer is None:
+            reason = REASON_NO_ANSWER
             error = self._last_completion_error or f"{provider} returned no knowledge sheet"
+        elif sheet is None and not parse_json_object(answer):
+            reason = REASON_UNPARSEABLE
+            error = "the knowledge sheet answer carried no readable JSON object"
         elif sheet is None:
+            reason = REASON_VETO
             error = "the knowledge sheet had nothing usable left after the veto"
         self.last_knowledge = {
             "enabled": True,
             "sheet": sheet.as_dict() if sheet is not None else None,
             "error": error,
+            "reason": reason,
         }
         return sheet
 
@@ -3253,6 +3407,7 @@ class ContentGenerator:
         answer = self._complete_text(
             provider=provider,
             kind="topic_selection",
+            schema=TOPIC_SELECTION.schema,
             system_prompt=TOPIC_SELECTION.system(),
             user_prompt=TOPIC_SELECTION.build_user(
                 topic_label=self.topic_label(topic),
@@ -3396,7 +3551,18 @@ class ContentGenerator:
         user_prompt: str,
         kind: str = "llm_completion",
         round: int = 0,
+        schema: Mapping[str, Any] | None = None,
     ) -> str | None:
+        """One chat call; `schema` is the JSON answer a parser will read (`structured-answers-v1`).
+
+        With a schema the provider is asked for JSON (`response_format_for`); a
+        provider that refuses the format with HTTP 400/422 gets the request
+        again without it, and this process does not send it the format again.
+        An answer no parser can read is asked for once more, with the model's
+        own answer and the reason in the conversation; the readable one wins,
+        otherwise the first is returned for the parser to refuse. Every
+        request is a ledger row with its attempt number.
+        """
         # Logged before the request so a call that dies on the wire still leaves
         # a trace; the answer is attached to the same entry afterwards.
         # The chat payload is identical for every text LLM. Only the URL, model
@@ -3411,6 +3577,12 @@ class ContentGenerator:
         )
         self._last_completion_error = None
         self._last_completion_blocked = False
+        structured = schema is not None and kind in JSON_CHAT_KINDS
+        response_format = (
+            response_format_for(self.settings, provider, schema)
+            if structured and provider not in self._refused_formats
+            else None
+        )
         payload = build_chat_payload(
             self.settings,
             provider,
@@ -3418,6 +3590,7 @@ class ContentGenerator:
             user_prompt,
             self.generation_profile,
             kind,
+            response_format=response_format,
         )
         timeout = chat_completion_timeout_seconds(
             self.settings,
@@ -3440,16 +3613,33 @@ class ContentGenerator:
             entry.response = f"(not called: unknown provider {provider!r})"
             self._last_completion_error = f"unknown provider {provider!r}"
             return None
+        attempt = 1
         response = self._post_chat(provider, payload, timeout)
+        if (
+            not response
+            and "response_format" in payload
+            and (self._last_request_error or "").startswith(_REFUSED_BODY_MARKERS)
+        ):
+            # The provider does not take the JSON mode (an older host, a schema
+            # it cannot read): the plain request still gets an answer.
+            self._record_chat_usage(entry, payload, None, attempt=attempt, error=self._last_request_error)
+            self._refused_formats.add(provider)
+            logger.warning(
+                "%s refused the JSON mode for %s (%s); sending without it from now on",
+                provider, kind, self._last_request_error,
+            )
+            payload = {key: value for key, value in payload.items() if key != "response_format"}
+            attempt += 1
+            response = self._post_chat(provider, payload, timeout)
         if not response:
             detail = self._last_request_error or "provider returned nothing"
-            self._record_chat_usage(entry, payload, None, attempt=1, error=detail)
+            self._record_chat_usage(entry, payload, None, attempt=attempt, error=detail)
             entry.response = f"(no answer: {detail})"
             self._last_completion_error = detail
             return None
         requested_max = _payload_max_tokens(payload)
         extract = extract_chat_completion(response, max_tokens=requested_max, provider=provider)
-        self._record_chat_usage(entry, payload, response, attempt=1, has_text=bool(extract.text))
+        self._record_chat_usage(entry, payload, response, attempt=attempt, has_text=bool(extract.text))
         if (
             extract.text is None
             and extract.finish_reason == "length"
@@ -3458,16 +3648,22 @@ class ContentGenerator:
         ):
             retry_payload = dict(payload)
             retry_payload.pop("max_tokens", None)
+            attempt += 1
             retry_response = self._post_chat(provider, retry_payload, timeout)
             if retry_response:
                 extract = extract_chat_completion(retry_response, max_tokens=None, provider=provider)
                 self._record_chat_usage(
-                    entry, retry_payload, retry_response, attempt=2, has_text=bool(extract.text)
+                    entry, retry_payload, retry_response, attempt=attempt, has_text=bool(extract.text)
                 )
             else:
                 self._record_chat_usage(
-                    entry, retry_payload, None, attempt=2, error=self._last_request_error
+                    entry, retry_payload, None, attempt=attempt, error=self._last_request_error
                 )
+        if extract.text and structured and not parse_json_object(extract.text):
+            repaired = self._repair_structured(entry, provider, payload, extract.text, timeout, attempt + 1)
+            if repaired:
+                entry.response = repaired
+                return repaired
         if extract.text:
             entry.response = extract.text
             return extract.text
@@ -3479,6 +3675,37 @@ class ContentGenerator:
             # The request came back refused, so the paths that report
             # `_last_request_error` name the filter instead of a bare "no text".
             self._last_request_error = detail
+        return None
+
+    def _repair_structured(
+        self,
+        entry: PromptLogEntry,
+        provider: str,
+        payload: dict[str, object],
+        answer: str,
+        timeout: int,
+        attempt: int,
+    ) -> str | None:
+        """The same request once more, with the unreadable answer and why; `None` unless now readable."""
+
+        messages = payload.get("messages")
+        conversation = list(messages) if isinstance(messages, list) else []
+        repair_payload = {
+            **payload,
+            "messages": [
+                *conversation,
+                {"role": "assistant", "content": answer},
+                {"role": "user", "content": repair_request("в нём нет ни одного разбираемого объекта")},
+            ],
+        }
+        response = self._post_chat(provider, repair_payload, timeout)
+        if not response:
+            self._record_chat_usage(entry, repair_payload, None, attempt=attempt, error=self._last_request_error)
+            return None
+        extract = extract_chat_completion(response, max_tokens=_payload_max_tokens(repair_payload), provider=provider)
+        self._record_chat_usage(entry, repair_payload, response, attempt=attempt, has_text=bool(extract.text))
+        if extract.text and parse_json_object(extract.text):
+            return extract.text
         return None
 
     def _build_image_prompt(

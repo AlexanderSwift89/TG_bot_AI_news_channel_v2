@@ -246,11 +246,16 @@ def test_topic_selection_prompt_names_language_and_asks_for_a_full_pool(provider
     assert "Не отбрасывай англоязычные" in captured["user"]
 
 
-def test_summary_prompt_asks_to_use_every_listed_source() -> None:
+def test_summary_prompt_lists_every_source_and_asks_for_one_thesis() -> None:
+    # The author reads every selected source but is no longer told to retell
+    # all of them: one thesis and the 2-3 stories that argue it
+    # (`post-thesis-analysis-v1`). The post still lists every source below it.
     generator = ContentGenerator(settings=_llm_settings("gigachat"))
     items = normalize_items(_bilingual_feed(ru=3, en=2))
     prompt = generator._build_summary_prompt(items, TOPIC)
-    assert "все 5 перечисленных ниже источников" in prompt
+    assert all(f"{index}. [" in prompt for index in range(1, 6))
+    assert "опирайся на все" not in prompt
+    assert "один главный тезис" in prompt
 
 
 def test_deepseek_and_gigachat_produce_the_same_sources_from_the_same_answers() -> None:

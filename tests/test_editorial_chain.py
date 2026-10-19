@@ -272,8 +272,12 @@ def test_the_steps_after_the_loop_are_recorded(settings: Settings) -> None:
 
     review = generator.last_editorial_review
     steps = {step["step"]: step for step in review["post_loop"]}
-    assert steps["headline_prefix"]["changed"] is True
+    # The rubric is put in the headline before the editor reads the version
+    # (`post-length-fit-v1`), so the step after the loop finds nothing to do.
+    assert steps["headline_prefix"]["changed"] is False
+    assert body.startswith("LLM и агенты: ")
     assert steps["length"]["action"] == "trimmed"
+    assert steps["length"]["method"] in {"sentences", "block", "conclusion", "cut"}
     assert steps["length"]["after"] == len(body) <= settings.post_body_max_chars
     assert review["published_text_sha256"] == text_sha(body)
 

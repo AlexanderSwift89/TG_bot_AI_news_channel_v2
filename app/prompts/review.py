@@ -17,7 +17,7 @@ from app.editorial_review import (
     normalize_moderator_notes,
 )
 from app.prompts.knowledge import render_knowledge_context
-from app.prompts.layout import render_structure_template
+from app.prompts.layout import render_block_budget, render_structure_template
 from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
 from app.prompts.spec import PromptSpec
 
@@ -202,7 +202,9 @@ def build_editor_prompt(
     return "\n".join(
         [
             f"Оцени готовность материала к публикации. Это {subject}. Тема: {topic_label}.",
-            f"Требуемый объём: {min_chars}–{max_chars} символов.",
+            f"Объём {min_chars}–{max_chars} символов задан владельцем. Длину текста меряет программа "
+            "(см. автоматические проверки) и сама передаст автору, сколько добавить или убрать: "
+            "замечаний о длине не пиши и оценку format за длину не снижай.",
             "",
             "Критерии (оценка от 1 до 5 по каждому):",
             *render_criteria(criteria),
@@ -338,6 +340,7 @@ def build_revision_prompt(
             "Требования, которые должны остаться выполненными:",
             *render_criteria(criteria),
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
+            render_block_budget(min_chars, max_chars),
             "- без мета-описаний процесса подготовки.",
             "",
             *render_structure_template(digest=digest, edition=edition, paragraphs_per_block=paragraphs_per_block),
@@ -390,6 +393,7 @@ def build_moderator_revision_prompt(
             "Требования, которые должны остаться выполненными:",
             *render_criteria(criteria),
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
+            render_block_budget(min_chars, max_chars),
             "- без мета-описаний процесса подготовки.",
             "",
             *render_structure_template(digest=digest, edition=edition, paragraphs_per_block=paragraphs_per_block),
@@ -443,6 +447,25 @@ EDITOR_VERDICT_SCHEMA: dict[str, Any] = {
     },
 }
 
+def editor_verdict_schema(criteria: tuple[QualityCriterion, ...]) -> dict[str, Any]:
+    """`EDITOR_VERDICT_SCHEMA` with a score per criterion of this rubric, every one required.
+
+    What the provider is given in JSON mode (`structured-answers-v1`). The
+    catalogue's schema leaves `scores` open because the rubric differs by
+    material; a strict schema with an open object lets the model return no
+    score at all, and a missing score is not counted against readiness.
+    """
+    keys = [criterion.key for criterion in criteria]
+    score = {"type": "integer", "minimum": 1, "maximum": 5}
+    properties = dict(EDITOR_VERDICT_SCHEMA["properties"])
+    properties["scores"] = {
+        "type": "object",
+        "properties": {key: dict(score) for key in keys},
+        "required": keys,
+    }
+    return {**EDITOR_VERDICT_SCHEMA, "properties": properties}
+
+
 # The answer `parse_fact_check_result` (`app/editorial_chain.py`) reads.
 FACT_CHECK_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -467,7 +490,7 @@ FACT_CHECK_SCHEMA: dict[str, Any] = {
 
 EDITORIAL_REVIEW = PromptSpec(
     name="editorial_review",
-    version=4,
+    version=7,
     system=editor_system,
     build_user=build_editor_prompt,
     schema=EDITOR_VERDICT_SCHEMA,
@@ -485,14 +508,14 @@ FACT_CHECK = PromptSpec(
 
 EDITORIAL_REVISION = PromptSpec(
     name="editorial_revision",
-    version=5,
+    version=8,
     system=revision_system,
     build_user=build_revision_prompt,
 )
 
 MODERATOR_REVISION = PromptSpec(
     name="moderator_revision",
-    version=4,
+    version=7,
     system=moderator_revision_system,
     build_user=build_moderator_revision_prompt,
 )

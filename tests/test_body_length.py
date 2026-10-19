@@ -246,7 +246,7 @@ def test_a_review_again_works_to_the_range_the_draft_was_written_to(
     monkeypatch.setattr(service.generator, "resolve_review_provider", lambda: "deepseek")
     seen: list[tuple[str, str]] = []
 
-    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0):
+    def fake_complete(provider, system_prompt, user_prompt, kind="llm_completion", round=0, **_):
         seen.append((kind, user_prompt))
         if kind == "editorial_review":
             return json.dumps({"verdict": "approve", "scores": {"grounding": 5}, "issues": [], "summary": "ok"})
@@ -259,7 +259,7 @@ def test_a_review_again_works_to_the_range_the_draft_was_written_to(
     service.review_draft_again(draft_id=draft_id, request_id="length-review", actor="moderator", rounds=1)
 
     editor = next(prompt for kind, prompt in seen if kind == "editorial_review")
-    assert "Требуемый объём: 2000–2600 символов." in editor
+    assert "Объём 2000–2600 символов задан владельцем." in editor
     body = _body(service, draft_id)
     assert len(body) <= 2600 and body.count("Дополнительный акцент редакции") <= 1
     # The extra cycle checks the draft against the source lines it was written

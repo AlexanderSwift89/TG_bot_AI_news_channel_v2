@@ -209,7 +209,7 @@ def test_the_switch_turns_the_sheet_off(settings: Settings) -> None:
     )
     _post(generator)
     assert "post_knowledge" not in _kinds(calls)
-    assert generator.last_knowledge == {"enabled": False}
+    assert generator.last_knowledge == {"enabled": False, "reason": "disabled"}
 
 
 def test_a_switched_off_sheet_leaves_its_reason_on_the_draft(settings: Settings, sample_raw_items, monkeypatch) -> None:
@@ -236,7 +236,7 @@ def test_a_switched_off_sheet_leaves_its_reason_on_the_draft(settings: Settings,
     monkeypatch.setattr(service.generator, "_complete_text", answer)
     draft = service.ingest_and_prepare(sample_raw_items)
 
-    assert json.loads(draft.metadata["knowledge_json"]) == {"enabled": False}
+    assert json.loads(draft.metadata["knowledge_json"]) == {"enabled": False, "reason": "disabled"}
 
 
 def test_a_sheet_survives_the_metadata_round_trip() -> None:

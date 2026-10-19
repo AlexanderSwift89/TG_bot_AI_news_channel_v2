@@ -15,10 +15,10 @@ from app.editorial_review import (
 )
 from app.models import NormalizedNewsItem
 from app.prompts.knowledge import render_knowledge_block
-from app.prompts.layout import render_structure_template
+from app.prompts.layout import render_block_budget, render_structure_template
 from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
 from app.prompts.spec import PromptSpec
-from app.prompts.voice import voice_for
+from app.prompts.voice import analysis_frame_for, voice_for
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.knowledge import KnowledgeSheet
@@ -88,11 +88,18 @@ def build_post_summary_prompt(
         f"- название рубрики в заголовке ровно один раз: «{topic_label}» "
         "после двоеточия не повторяй и не ставь перед ним другую рубрику "
         f"(«Технологии: {topic_label}» — ошибка);",
+        # One thesis instead of «all N sources» (`post-thesis-analysis-v1`): a
+        # retelling of every item, one per block, was what the brief asked for.
+        "- выбери один главный тезис дня и 2–3 сюжета из источников, которые его доказывают; "
+        "остальные источники — не больше чем подтверждение одной фразой, источник не по теме не "
+        "упоминай;",
+        "- заголовок формулирует тезис или вопрос, а не общее «что меняется»;",
+        analysis_frame_for(edition),
         "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
         "- конкретно и по делу, без воды;",
         f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-        f"- опирайся на все {len(items)} перечисленных ниже источников: только их "
-        "заголовки и краткие описания, не выдумывай факты.",
+        render_block_budget(min_chars, max_chars),
+        "- факты бери только из заголовков и кратких описаний источников ниже, не выдумывай.",
         # Generated Knowledge Prompting, step two: the sheet written from these
         # sources beside them (`app/knowledge.py`); nothing without a sheet.
         *render_knowledge_block(knowledge),
@@ -113,7 +120,7 @@ def build_post_summary_prompt(
 
 POST_SUMMARY = PromptSpec(
     name="post_summary",
-    version=4,
+    version=6,
     system=post_summary_system,
     build_user=build_post_summary_prompt,
 )
@@ -184,6 +191,7 @@ def build_weekly_digest_prompt(
         "из текстов постов ниже; не копируй слово «Заголовок»;",
         "- конкретно и по делу, без воды;",
         f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
+        render_block_budget(min_chars, max_chars),
         "- опирайся только на приведённые публикации, не выдумывай факты.",
         "",
         "Опубликованные посты недели:",
@@ -194,7 +202,7 @@ def build_weekly_digest_prompt(
 
 WEEKLY_DIGEST = PromptSpec(
     name="weekly_digest",
-    version=4,
+    version=5,
     system=digest_system,
     build_user=build_weekly_digest_prompt,
 )

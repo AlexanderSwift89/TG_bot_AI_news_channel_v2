@@ -35,6 +35,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 
 from app.editorial_review import (
+    FACT_CHECK_KEYS,
+    REVIEW_KEYS,
     ReviewCandidate,
     ReviewIssue,
     ReviewVerdict,
@@ -196,6 +198,37 @@ class FactCheckResult:
         }
 
 
+UNKNOWN_STATUS_NOTE = "статус не распознан:"
+
+# Stems of the Russian words a fact-checker answers with, in the order they are
+# tried: a negation («не подтверждено») before the word it negates.
+_STATUS_STEMS = (
+    ("не подтвержд", "unsupported"),
+    ("неподтвержд", "unsupported"),
+    ("нет в источник", "unsupported"),
+    ("отсутств", "unsupported"),
+    ("противореч", "contradicted"),
+    ("опроверг", "contradicted"),
+    ("не провер", "unverifiable"),
+    ("непровер", "unverifiable"),
+    ("нельзя провер", "unverifiable"),
+    ("не удалось провер", "unverifiable"),
+    ("подтвержд", "supported"),
+    ("фон", "background"),
+    ("контекст", "background"),
+    ("пояснен", "background"),
+)
+
+
+def normalize_claim_status(value: str) -> str | None:
+    """A claim status from its English word or a Russian one; `None` when it is neither."""
+
+    word = " ".join(str(value or "").split()).casefold()
+    if word in CLAIM_STATUSES:
+        return word
+    return next((status for stem, status in _STATUS_STEMS if word.startswith(stem)), None)
+
+
 def _source_index(value: object, evidence_count: int) -> int | None:
     try:
         index = int(str(value).strip())
@@ -214,11 +247,14 @@ def parse_fact_check_result(
     """Read a fact-checker answer back into a ledger.
 
     A claim's `source` is kept only when it names one of the sources the
-    checker was given. An unknown status is dropped, as it always was: it is
-    neither a confirmation nor a violation.
+    checker was given. A status in Russian is read (`normalize_claim_status`);
+    a status nobody can read makes the claim `unverifiable` with the word in
+    its note, so the moderator sees it -- it used to be dropped, and a ledger
+    of such claims read clean. A non-empty list none of whose entries can be
+    read is no check at all (`structured-answers-v1`).
     """
 
-    payload = parse_json_object(answer or "")
+    payload = parse_json_object(answer or "", aliases=FACT_CHECK_KEYS)
     raw_claims = payload.get("claims") if payload else None
     if not isinstance(raw_claims, list):
         return FactCheckResult(
@@ -232,10 +268,14 @@ def parse_fact_check_result(
         if not isinstance(entry, dict):
             continue
         text = str(entry.get("claim", "")).strip()
-        status = str(entry.get("status", "")).strip().lower()
-        if not text or status not in CLAIM_STATUSES:
+        if not text:
             continue
+        raw_status = " ".join(str(entry.get("status", "")).split())
+        status = normalize_claim_status(raw_status)
         note = str(entry.get("note", "")).strip()
+        if status is None:
+            status = "unverifiable"
+            note = f"{UNKNOWN_STATUS_NOTE} «{raw_status}»" + (f"; {note}" if note else "")
         if status == "background" and names_something(text):
             # A model cannot excuse a figure or a name by calling it context.
             status, note = "unsupported", BACKGROUND_VETO_NOTE
@@ -246,6 +286,13 @@ def parse_fact_check_result(
                 source=_source_index(entry.get("source"), evidence_count),
                 note=note,
             )
+        )
+    if raw_claims and not claims:
+        return FactCheckResult(
+            round=round_no,
+            text_sha256=text_sha256,
+            ok=False,
+            error=f"fact-checker returned {len(raw_claims)} claims none of which can be read",
         )
     raw_notes = payload.get("advisory_notes")
     notes = (
@@ -277,7 +324,7 @@ def parse_issue_resolution(answer: str, known_ids: Sequence[str]) -> dict[str, b
 
     if not known_ids:
         return {}
-    payload = parse_json_object(answer or "")
+    payload = parse_json_object(answer or "", aliases=REVIEW_KEYS)
     raw = payload.get("resolved_issues") if payload else None
     if not isinstance(raw, list):
         return {}
@@ -343,9 +390,15 @@ def protocol_claims(result: FactCheckResult | None) -> list[dict[str, object]]:
 
 
 def _count(candidate: ReviewCandidate, severity: str) -> int:
+    """Blocking issues of a severity, the length aside: `length_gap` weighs it by distance."""
+
     if candidate.verdict is None:
         return 0
-    return sum(1 for issue in candidate.verdict.issues if issue.severity == severity and not issue.advisory)
+    return sum(
+        1
+        for issue in candidate.verdict.issues
+        if issue.severity == severity and not issue.advisory and not issue.about_length
+    )
 
 
 def _average(candidate: ReviewCandidate) -> float:
@@ -359,9 +412,12 @@ def pick_best_checked(candidates: list[ReviewCandidate]) -> ReviewCandidate:
 
     A ready version wins. Otherwise a version whose fact-check came back
     readable beats one whose did not, and fewer claims the sources do not
-    carry beat a better editor score -- a false fact outranks style. Then the
-    rule of `pick_best`: fewer blockers, fewer majors, higher average, later
-    round.
+    carry beat a better editor score -- a false fact outranks style. Then
+    fewer blockers and fewer majors other than the length, then the version
+    nearer the range (`length_gap`, `post-length-fit-v1`), then a higher
+    average and the later round. The length used to count as two issues of
+    every version outside the range, so a revision 365 characters over lost
+    to the round before it 93 over whenever the editor scored it lower.
     """
 
     if not candidates:
@@ -379,6 +435,7 @@ def pick_best_checked(candidates: list[ReviewCandidate]) -> ReviewCandidate:
             fact_check_blockers(candidate),
             _count(candidate, "blocker"),
             _count(candidate, "major"),
+            candidate.length_gap,
             -_average(candidate),
             -candidate.round,
         ),

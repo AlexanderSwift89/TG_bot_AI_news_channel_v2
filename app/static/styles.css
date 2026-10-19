@@ -1071,11 +1071,6 @@ textarea:focus, .auth-input:focus {
   border-color: #f0bf72;
 }
 
-.review-badge.is-skipped {
-  color: var(--ink-soft);
-  background: transparent;
-}
-
 .review-meta {
   color: var(--ink-soft);
   font-size: 12px;

@@ -17,6 +17,7 @@ from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
+from app.knowledge import knowledge_record
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.policy_marks import material_marks, with_marks
 from app.service import AINewsService
@@ -338,6 +339,8 @@ class Serializers:
             "timezone": self.settings.timezone,
             "prompt_logs": parse_prompt_logs(metadata),
             "editorial_review": parse_editorial_review(metadata),
+            # The sheet the author wrote with, or why there was none (`structured-answers-v1`).
+            "knowledge": knowledge_record(metadata),
             "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
             "publication_visibility": visibility,
             "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,

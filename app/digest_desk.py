@@ -837,6 +837,8 @@ class DigestDesk:
                 entry_author="stored_text",
                 # The author read every post whole; so does its fact-checker.
                 evidence=[str(item["body_ru"]) for item in source_rows],
+                headline_prefix=WEEKLY_DIGEST_HEADER,
+                fallback_title=DIGEST_TITLE_FALLBACK,
             )
         review = self.generator.last_editorial_review
         merge_prompt_logs(metadata, self.generator.drain_prompt_logs())

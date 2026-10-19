@@ -15,8 +15,11 @@ before anyone reads it:
 
 - a fact must name a source the model was given, and every figure, quote and
   Latin name in it must stand in that source -- otherwise it is dropped;
-- context, explanations, implications and the thesis may not carry figures,
-  quotes or names at all: they explain, the sources state;
+  figures are compared by value («50 тыс.» is «50 000»);
+- context, explanations, implications and the reader's questions may not
+  carry figures, quotes or names at all: they explain, the sources state;
+- the thesis may name what the day's sources name, and nothing else
+  (`_grounded`, `post-thesis-analysis-v1`): it reaches the author alone;
 - every list is capped, every text clipped and cleaned of fence marks.
 
 What survives travels to the author (`render_knowledge_block`), the context
@@ -35,10 +38,17 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from app.editorial_review import parse_json_object
+from app.editorial_review import KNOWLEDGE_KEYS, parse_json_object
 from app.models import NormalizedNewsItem
 
-# `metadata_json` key of a post's sheet: `{"enabled", "sheet", "error"}`.
+# `metadata_json` key of a post's sheet: `{"enabled", "sheet", "error", "reason"}`.
+# `reason` says why a sheet is missing (`structured-answers-v1`): the switch is
+# off, the model gave no answer, its answer was not JSON, or nothing survived
+# the veto.
+REASON_DISABLED = "disabled"
+REASON_NO_ANSWER = "no_answer"
+REASON_UNPARSEABLE = "unparseable"
+REASON_VETO = "veto"
 KNOWLEDGE_METADATA_KEY = "knowledge_json"
 
 MAX_FACTS = 12
@@ -85,9 +95,35 @@ def _clip(text: str, limit: int) -> str:
     return f"{cut}…"
 
 
+# A number with the word of its scale after it: «50 тыс.», «1,5 млрд», «$1.5 billion», «70B».
+_SCALED_NUMBER = re.compile(r"(\d+(?:[.,]\d+)?)\s*([^\W\d_]+)?", re.UNICODE)
+# An English thousands separator: a comma before exactly three digits («50,000»);
+# a Russian decimal comma («1,5») has fewer.
+_THOUSANDS_COMMA = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+_SCALES: tuple[tuple[re.Pattern[str], float], ...] = (
+    (re.compile(r"^(?:тыс|тысяч|thousand|k$)", re.IGNORECASE), 1e3),
+    (re.compile(r"^(?:млн|миллион|million|mln$|m$)", re.IGNORECASE), 1e6),
+    (re.compile(r"^(?:млрд|миллиард|billion|bn$|b$)", re.IGNORECASE), 1e9),
+    (re.compile(r"^(?:трлн|триллион|trillion|tn$)", re.IGNORECASE), 1e12),
+)
+
+
 def _numbers(text: str) -> set[str]:
-    joined = _DIGIT_GROUP_SPACE.sub("", text)
-    return {match.group(0).replace(",", ".") for match in _NUMBER.finditer(joined)}
+    """The values a text states, so «50 тыс.», «50 000», «50,000» and «50k» are one number.
+
+    Compared by value (`post-thesis-analysis-v1`): the veto used to compare
+    digits as written, and a fact that said «50 тыс.» of a source that said
+    «50 000» was dropped as invented.
+    """
+
+    joined = _THOUSANDS_COMMA.sub("", _DIGIT_GROUP_SPACE.sub("", text))
+    values: set[str] = set()
+    for match in _SCALED_NUMBER.finditer(joined):
+        value = float(match.group(1).replace(",", "."))
+        word = match.group(2) or ""
+        factor = next((scale for pattern, scale in _SCALES if pattern.match(word)), 1.0)
+        values.add(f"{value * factor:g}")
+    return values
 
 
 def _quotes(text: str) -> list[str]:
@@ -205,6 +241,27 @@ class KnowledgeSheet:
         return sheet if sheet.facts or sheet.context else None
 
 
+def knowledge_record(metadata: Mapping[str, object] | None) -> dict[str, object] | None:
+    """The stored sheet record for the console: the sheet, or why there is none; `None` for older material."""
+
+    raw = (metadata or {}).get(KNOWLEDGE_METADATA_KEY)
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    sheet = payload.get("sheet")
+    return {
+        "enabled": bool(payload.get("enabled")),
+        "sheet": sheet if isinstance(sheet, dict) else None,
+        "error": str(payload.get("error") or ""),
+        "reason": str(payload.get("reason") or ("" if payload.get("enabled") else REASON_DISABLED)),
+    }
+
+
 def knowledge_from_metadata(metadata: Mapping[str, object] | None) -> KnowledgeSheet | None:
     """The sheet a stored post was written with; `None` for a post without one."""
 
@@ -233,6 +290,29 @@ def _fact_holds(fact: str, source_text: str) -> bool:
     return all(word.lower() in source_lower for word in _named_latin(fact))
 
 
+def _grounded(text: str, sources_text: str) -> bool:
+    """Every figure, quote and name of a sentence stands somewhere in the day's sources.
+
+    The thesis is checked this way rather than refused for naming anything
+    (`post-thesis-analysis-v1`): it goes to the author alone, and a thesis
+    about the day's news names the day's companies -- refused for that, the
+    sheet lost its thesis almost every time. Latin names are matched by
+    spelling (`_fact_holds`); a capitalised Cyrillic word after the first of
+    a sentence, by its stem, so «Сбера» finds «Сбер».
+    """
+
+    if not _fact_holds(text, sources_text):
+        return False
+    lower = sources_text.lower()
+    for sentence in _SENTENCE_BREAK.split(text):
+        for word in _WORD.findall(sentence)[1:]:
+            if not word[:1].isupper() or _is_acronym(word) or not ("А" <= word[:1] <= "Я" or word[:1] == "Ё"):
+                continue
+            if word.lower()[: max(4, len(word) - 2)] not in lower:
+                return False
+    return True
+
+
 def _strings(raw: object) -> list[str]:
     return [str(item) for item in raw] if isinstance(raw, list) else []
 
@@ -240,7 +320,7 @@ def _strings(raw: object) -> list[str]:
 def parse_knowledge(answer: str, items: Sequence[NormalizedNewsItem]) -> KnowledgeSheet | None:
     """Read the knowledge call's answer through the veto; `None` when nothing usable is left."""
 
-    payload = parse_json_object(answer or "")
+    payload = parse_json_object(answer or "", aliases=KNOWLEDGE_KEYS)
     if not payload:
         return None
     dropped: dict[str, int] = {}
@@ -308,7 +388,7 @@ def parse_knowledge(answer: str, items: Sequence[NormalizedNewsItem]) -> Knowled
         terms.append(KnowledgeTerm(term, _clip(explain, EXPLAIN_MAX_CHARS)))
 
     angle = _clean(payload.get("angle"))
-    if angle and names_something(angle):
+    if angle and not _grounded(angle, " ".join(_source_text(item) for item in items)):
         drop("angle")
         angle = ""
     angle = _clip(angle, ANGLE_MAX_CHARS)

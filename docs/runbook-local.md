@@ -787,7 +787,8 @@ stored value and returns to `RU_RATIO`/`EN_RATIO` from `.env`.
 The 1-99 band mirrors the `.env` bounds, where both ratios are strictly between 0 and 1:
 a post here is bilingual by definition and neither language can be switched off.
 
-Selection takes the best `round(ITEMS_PER_POST * share)` Russian items by `quality_score`
+Selection takes the first `round(ITEMS_PER_POST * share)` Russian items in the order of
+relevance -- the model's ranking, then the topic keywords (`source-relevance-order-v1`) --
 and fills the rest with English ones. When one language runs short the post is still
 completed to `ITEMS_PER_POST` from the other, and the reason -- requested versus
 available per language -- lands in `metadata_json.quota_fallback_reason` and in the daily
@@ -978,8 +979,8 @@ Notes:
 
 - The loop never fails a generation. An unreachable provider, an unreadable
   verdict and an empty revision all end it and keep the text that entered it; the
-  reason lands in `metadata_json.editorial_review_error` and the panel reports
-  that no review ran.
+  reason lands in `metadata_json.editorial_review_error` and the panel shows
+  «Сбой проверки» with it (`structured-answers-v1`).
 - An empty **decision history** on a new draft is not a failed review: the auto
   cycle writes its protocol to `metadata_json` and the prompt log, not to
   `moderation_events`. If the text network returned no body, the offline
