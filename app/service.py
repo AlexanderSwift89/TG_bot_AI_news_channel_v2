@@ -1169,9 +1169,10 @@ class AINewsService:
         }
         if self.generator.last_content_error:
             metadata["content_generation_error"] = self.generator.last_content_error
-        if self.generator.last_knowledge.get("enabled"):
+        if self.generator.last_knowledge:
             # The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`):
-            # a review of this draft hands its context on again.
+            # a review of this draft hands its context on again. A switched-off
+            # or failed sheet leaves its reason; the offline writer leaves nothing.
             metadata[KNOWLEDGE_METADATA_KEY] = json.dumps(self.generator.last_knowledge, ensure_ascii=False)
         if image_error:
             metadata["image_generation_error"] = image_error

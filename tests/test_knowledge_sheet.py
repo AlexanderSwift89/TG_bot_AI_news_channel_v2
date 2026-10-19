@@ -60,7 +60,7 @@ SHEET = {
     ],
     "implications": ["Журнал действий агента становится условием внедрения."],
     "angle": "Агенты выходят из пилотов туда, где их действия можно проверить.",
-    "questions": ["Сколько стоит внедрение?"],
+    "questions": ["Сколько стоит внедрение?", "Почему OpenAI потратила на это 5 млрд?"],  # the second names something
 }
 
 
@@ -75,7 +75,8 @@ def test_the_veto_keeps_what_the_sources_carry_and_drops_the_rest() -> None:
     assert sheet.context == ["Агент на базе LLM сам выбирает инструмент и шаг, а не только отвечает текстом."]
     assert [term.term for term in sheet.terms] == ["RAG"]
     assert sheet.angle.startswith("Агенты выходят из пилотов")
-    assert sheet.dropped == {"facts": 4, "context": 2, "terms": 1}
+    assert sheet.questions == ["Сколько стоит внедрение?"]
+    assert sheet.dropped == {"facts": 4, "context": 2, "terms": 1, "questions": 1}
 
 
 def test_one_sources_facts_stay_within_three_hundred_characters() -> None:
@@ -209,6 +210,33 @@ def test_the_switch_turns_the_sheet_off(settings: Settings) -> None:
     _post(generator)
     assert "post_knowledge" not in _kinds(calls)
     assert generator.last_knowledge == {"enabled": False}
+
+
+def test_a_switched_off_sheet_leaves_its_reason_on_the_draft(settings: Settings, sample_raw_items, monkeypatch) -> None:
+    from app.content_generation import ContentGenerator
+    from app.db import Database
+    from app.service import AINewsService
+
+    configured = settings.model_copy(
+        update={
+            "content_provider": "deepseek",
+            "deepseek_api_key": "k",
+            "editorial_review_enabled": False,
+            "editorial_knowledge_enabled": False,
+            "translation_required": False,
+        }
+    )
+    service = AINewsService(settings=configured, db=Database(":memory:"), generator=ContentGenerator(configured))
+
+    def answer(*, kind: str, **_kwargs: object) -> str | None:
+        if kind == "post_summary":
+            return _long_body("LLM и агенты: Агенты в работе")
+        return None
+
+    monkeypatch.setattr(service.generator, "_complete_text", answer)
+    draft = service.ingest_and_prepare(sample_raw_items)
+
+    assert json.loads(draft.metadata["knowledge_json"]) == {"enabled": False}
 
 
 def test_a_sheet_survives_the_metadata_round_trip() -> None:

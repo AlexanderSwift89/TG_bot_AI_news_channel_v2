@@ -316,7 +316,9 @@ def parse_knowledge(answer: str, items: Sequence[NormalizedNewsItem]) -> Knowled
     questions: list[str] = []
     for value in _strings(payload.get("questions")):
         text = _clean(value)
-        if not text or len(questions) >= MAX_QUESTIONS:
+        # A question can smuggle a figure or a name into the author's prompt as
+        # well as a statement can («Почему OpenAI потратила 5 млрд?»).
+        if not text or names_something(text) or len(questions) >= MAX_QUESTIONS:
             drop("questions")
             continue
         questions.append(_clip(text, QUESTION_MAX_CHARS))
