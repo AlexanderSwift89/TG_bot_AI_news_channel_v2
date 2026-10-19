@@ -11,7 +11,7 @@ package is the measurement (`docs/quality_lab.md`):
   retell one source, the spend;
 - `report.py` -- those metrics over a read-only copy of the production
   database: the baseline before a fix, the check after it;
-- `cases.py`, `build_cases.py`, `run.py`, `judge.py` -- the stand: a golden
+- `cases.py`, `build_cases.py`, `run.py`, `judge.py`, `costs.py` -- the stand: a golden
   set of real news days, the real `generate_post` over it with a recorded
   transport and a cost limit, and a blind pairwise judge.
 
@@ -28,7 +28,10 @@ from pathlib import Path
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parents[1]
 
-# `data/` is git-ignored: reports, recordings and generated texts stay local.
+# `data/` is git-ignored: reports, recordings, cases and generated texts stay
+# local -- feed excerpts and model answers never reach git.
 DEFAULT_DATA_ROOT = REPO_ROOT / "data" / "quality_lab"
-# The frozen golden set: news lines from public feeds, committed.
-CASES_DIR = PACKAGE_DIR / "cases"
+CASES_DIR = DEFAULT_DATA_ROOT / "cases"
+RECORDINGS_DIR = DEFAULT_DATA_ROOT / "recordings"
+RUNS_DIR = DEFAULT_DATA_ROOT / "runs"
+JOURNAL_PATH = DEFAULT_DATA_ROOT / "costs.jsonl"
