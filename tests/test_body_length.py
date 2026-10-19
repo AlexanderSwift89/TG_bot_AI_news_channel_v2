@@ -139,13 +139,17 @@ def test_the_range_in_force_is_scope_then_owner_then_env(settings: Settings) -> 
         assert generator.body_length.min_chars == 2000
 
 
-def test_padding_never_cuts_the_editions_paragraph(settings: Settings) -> None:
+def test_the_editions_paragraph_is_added_once_and_whole(settings: Settings) -> None:
     generator = ContentGenerator(settings)
     with generator.body_length_scope(BodyLength(2000, 2600, "override")):
         body = generator.enforce_body_length("Заголовок: тест\n\nКороткий текст поста.")
-    assert 2000 <= len(body) <= 2600
-    assert body.endswith(".")
-    assert "Дополнительный акцент редакции" in body
+        again = generator.enforce_body_length(body)
+    # One copy, ending on a full stop; a text still short stays short rather
+    # than repeating the paragraph to fill the range.
+    assert body.count("Дополнительный акцент редакции") == 1
+    assert body.endswith(".") and len(body) < 2000
+    # A body that already carries the paragraph gets no second copy.
+    assert again.count("Дополнительный акцент редакции") == 1
 
 
 # --- The owner's setting ---------------------------------------------------------------
@@ -199,11 +203,21 @@ def test_a_one_off_range_shapes_this_draft_and_is_not_saved(service: AINewsServi
     result = service.generate_daily_draft_now(now=_monday(service), body_length=(2000, 2600))
 
     draft_id = result["draft_id"]
-    assert 2000 <= len(_body(service, draft_id)) <= 2600
+    # The offline writer cannot fill 2000 characters; it gets the paragraph
+    # once and stays within the ceiling. The range itself is what this checks.
+    body = _body(service, draft_id)
+    assert len(body) <= 2600 and body.count("Дополнительный акцент редакции") <= 1
     frozen = json.loads(_metadata(service, draft_id)[BODY_LENGTH_METADATA_KEY])
     assert frozen == {"min_chars": 2000, "max_chars": 2600, "origin": "override"}
     assert service.editorial_for(service.admin_account_id).body_length_card()["is_custom"] is False
     assert service.generator.body_length.min_chars == 900, "the scope ends with the job"
+
+
+def test_a_regenerated_draft_keeps_where_its_range_came_from(service: AINewsService) -> None:
+    frozen = from_metadata({BODY_LENGTH_METADATA_KEY: json.dumps({"min_chars": 2000, "max_chars": 2600, "origin": "override"})})
+    assert frozen == BodyLength(2000, 2600, "override")
+    older = from_metadata({BODY_LENGTH_METADATA_KEY: json.dumps({"min_chars": 900, "max_chars": 1400})})
+    assert older is not None and older.origin == "frozen"
 
 
 def test_remember_saves_the_range_before_the_run(service: AINewsService) -> None:
@@ -246,7 +260,8 @@ def test_a_review_again_works_to_the_range_the_draft_was_written_to(
 
     editor = next(prompt for kind, prompt in seen if kind == "editorial_review")
     assert "Требуемый объём: 2000–2600 символов." in editor
-    assert 2000 <= len(_body(service, draft_id)) <= 2600
+    body = _body(service, draft_id)
+    assert len(body) <= 2600 and body.count("Дополнительный акцент редакции") <= 1
     # The extra cycle checks the draft against the source lines it was written
     # from, kept in its metadata -- not against the headlines alone.
     stored = json.loads(_metadata(service, draft_id)["source_digest_json"])
@@ -254,6 +269,21 @@ def test_a_review_again_works_to_the_range_the_draft_was_written_to(
     assert stored and all(line in check for line in stored)
     review = json.loads(_metadata(service, draft_id)["editorial_review_json"])
     assert review["evidence"] == "sources"
+
+
+# --- Console ------------------------------------------------------------------------------
+
+
+def test_untouched_desk_fields_send_no_range_before_any_check() -> None:
+    """The fields start from the range in force, which may be an operator's `.env`
+    pair outside the owner's bounds; checking them first would block the button."""
+
+    from tests import _frontend as fe
+
+    script = fe.script()
+    body = fe.function_body(script, "function generateLengthChoice(", "async function loadBodyLength(")
+    assert body.index("const changed") < body.index("readBodyLengthPair(generateMinCharsInput")
+    assert "if (!changed && !remember) return { ok: true, bodyLength: null, remember: false };" in body
 
 
 # --- HTTP ---------------------------------------------------------------------------------

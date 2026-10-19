@@ -1986,6 +1986,9 @@ function renderReviewChain(panel, review) {
     if (step.step === "length" && step.action === "padded") {
       text = t("review.chain.postPadded", { before: step.before, after: step.after });
     }
+    if (step.step === "length" && step.action === "short") {
+      text = t("review.chain.postShort", { before: step.before, after: step.after });
+    }
     if (!text) return;
     const line = document.createElement("div");
     line.className = "review-meta";
@@ -6868,14 +6871,18 @@ function generateLengthChoice() {
   if (!generateLengthPanel || generateLengthPanel.hidden || !bodyLength) {
     return { ok: true, bodyLength: null, remember: false };
   }
+  const remember = Boolean(generateRememberLength.checked);
+  // Untouched fields send nothing before anything is checked: they hold the
+  // range in force, which may be an operator's `.env` pair outside the bounds
+  // an owner may choose, and refusing the button for it would block the desk.
+  const changed = generateMinCharsInput.value.trim() !== String(bodyLength.min_chars)
+    || generateMaxCharsInput.value.trim() !== String(bodyLength.max_chars);
+  if (!changed && !remember) return { ok: true, bodyLength: null, remember: false };
   const pair = readBodyLengthPair(generateMinCharsInput, generateMaxCharsInput);
   if (!pair.ok) {
     generateLengthHint.textContent = bodyLengthInvalidText();
     return { ok: false };
   }
-  const remember = Boolean(generateRememberLength.checked);
-  const changed = pair.min !== bodyLength.min_chars || pair.max !== bodyLength.max_chars;
-  if (!changed && !remember) return { ok: true, bodyLength: null, remember: false };
   return { ok: true, bodyLength: { min_chars: pair.min, max_chars: pair.max }, remember };
 }
 

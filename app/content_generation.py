@@ -1924,6 +1924,10 @@ class ContentGenerator:
         text = self.enforce_body_length(text)
         after = len(text)
         action = "none" if after == before else ("trimmed" if after < before else "padded")
+        if after < self.body_length.min_chars:
+            # Still short after the one paragraph `enforce_body_length` adds: the
+            # moderator reads it here rather than in a repeated paragraph.
+            action = "short"
         steps.append({"step": "length", "action": action, "before": before, "after": after})
         review = self.last_editorial_review
         if review.get("enabled"):
@@ -2843,27 +2847,32 @@ class ContentGenerator:
         The loop asks the author for the range and refuses a text outside it
         (`length_blockers`), so a reviewed post rarely gets here out of range.
         What still does: whole sentences are cut from the end of a long text;
-        a short one gets the edition's fixed paragraph, whole, never cut
-        mid-sentence. The English edition uses the English range
-        (`app/body_length.py`).
+        a short one gets the edition's fixed paragraph once, whole, never cut
+        mid-sentence. A text still short after that stays short -- the
+        protocol records it (`finalize_reviewed_body`) -- because repeating the
+        paragraph to fill a long range would publish the same lines a dozen
+        times. The English edition uses the English range (`app/body_length.py`).
         """
         text = self.clean_editorial_text(body)
         length = self.body_length
         if language != "ru":
             length = en_body_length(length)
         min_chars, max_chars = length.min_chars, length.max_chars
-        if len(text) < min_chars:
-            filler = self._LENGTH_FILLER.get(language, self._LENGTH_FILLER["ru"])
-            while len(text) < min_chars:
-                text = f"{text}{filler}"
+        filler = self._LENGTH_FILLER.get(language, self._LENGTH_FILLER["ru"])
+        # Once per text: a stored body that already carries the paragraph (a
+        # review cycle runs this again) does not get a second copy. Its last
+        # sentence is the mark -- `normalize_structure` may have moved the
+        # paragraph's lead-in onto a line of its own, never inside a sentence.
+        if len(text) < min_chars and filler.strip()[-60:] not in text:
+            text = f"{text}{filler}"
         if len(text) > max_chars:
             trimmed = text[:max_chars].rstrip()
             cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
-            if cut + 1 >= min_chars:
+            if cut + 1 >= min(min_chars, max_chars):
                 text = trimmed[: cut + 1]
             else:
                 text = f"{trimmed[: max_chars - 1].rstrip(',:; ')}…"
-        if not min_chars <= len(text) <= max_chars:
+        if len(text) > max_chars:
             raise ValueError(
                 f"generated post length {len(text)} is outside "
                 f"{min_chars}-{max_chars} characters"

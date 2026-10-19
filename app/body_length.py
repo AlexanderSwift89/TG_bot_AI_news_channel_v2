@@ -131,10 +131,13 @@ def from_metadata(metadata: Mapping[str, object] | None) -> BodyLength | None:
     except (KeyError, TypeError, ValueError):
         return None
     # A frozen range is a record of what was used, `.env` pairs included: it is
-    # read back as written, not re-validated against the owner's bounds.
+    # read back as written, not re-validated against the owner's bounds, and it
+    # keeps where it first came from -- a regenerated draft frozen again still
+    # says `override` or `owner`, not that it was copied.
     if low <= 0 or high < low:
         return None
-    return BodyLength(low, high, ORIGIN_FROZEN)
+    origin = payload.get("origin")
+    return BodyLength(low, high, origin if isinstance(origin, str) and origin else ORIGIN_FROZEN)
 
 
 def metadata_value(length: BodyLength) -> str:
