@@ -856,6 +856,47 @@ def deterministic_checks(
     return checks
 
 
+def length_blockers(body: str, *, min_chars: int, max_chars: int) -> list[ReviewIssue]:
+    """The length range as an issue the editor cannot waive (`post-body-length-range-v1`).
+
+    The range is the owner's order. The editor is told the measured length
+    (`deterministic_checks`), but a model still approves a text a third short
+    now and then; this keeps such a version unready, so the author fills the
+    shortfall with content instead of `enforce_body_length` appending the
+    edition's fixed paragraph, and cuts an overrun himself instead of losing
+    the closing block to a trim.
+    """
+
+    length = len(body or "")
+    if length < min_chars:
+        return [
+            ReviewIssue(
+                criterion="format",
+                severity="major",
+                problem=f"длина {length} знаков — меньше нижней границы {min_chars}",
+                fix=(
+                    f"дописать не меньше {min_chars - length} знаков содержанием из источников: "
+                    "пример, контекст, следствие для практики — без воды и повторов"
+                ),
+                origin="python",
+            )
+        ]
+    if length > max_chars:
+        return [
+            ReviewIssue(
+                criterion="format",
+                severity="major",
+                problem=f"длина {length} знаков — больше верхней границы {max_chars}",
+                fix=(
+                    f"сократить не меньше чем на {length - max_chars} знаков, сохранив блок вывода: "
+                    "убрать повторы и второстепенные детали"
+                ),
+                origin="python",
+            )
+        ]
+    return []
+
+
 def normalize_moderator_notes(notes: str | None) -> str:
     """The moderator's recommendation as one clean block, or an empty string.
 

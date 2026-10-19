@@ -2103,6 +2103,38 @@ input.auth-input:disabled {
   width: 100%;
 }
 
+/* The one-off article length under «Сгенерировать сейчас»: collapsed, its
+   summary states the range in force (material guide §1.3). */
+.generate-length {
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+/* No global [hidden] rule in this sheet: say it here, or a display set on the
+   panel would keep it on screen while viewing another owner. */
+.generate-length[hidden] {
+  display: none;
+}
+
+.generate-length__summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--ink-soft);
+}
+
+.generate-length__body {
+  display: grid;
+  gap: 10px;
+}
+
+.generate-length__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
 .queue-actions-hint {
   margin: 10px 0 0;
   color: var(--ink-soft);

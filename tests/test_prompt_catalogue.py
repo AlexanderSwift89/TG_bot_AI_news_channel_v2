@@ -95,10 +95,24 @@ def _examples() -> dict[str, list[Example]]:
             ({}, {"topic_label": fixture.label_ru, "keywords": [], "limit": 6, "items": items}),
         ],
         "topic_selection_local": [({}, {"topic": fixture.topic, "limit": 6, "keywords": ["LLM", "агент"]})],
-        "post_summary": [({}, {**post, "items": items})],
+        "post_summary": [
+            ({}, {**post, "items": items}),
+            # A long range the owner chose: paragraphs per block (`app/body_length.py`).
+            ({}, {**post, "items": items, "min_chars": 4700, "max_chars": 5000, "paragraphs_per_block": 3}),
+        ],
         "post_summary_empty": [({}, {"topic_label": fixture.label_ru})],
         "weekly_digest": [
             ({}, {"bodies": list(fixture.digest_posts), "week_key": WEEK_KEY, "min_chars": 900, "max_chars": 1400}),
+            (
+                {},
+                {
+                    "bodies": list(fixture.digest_posts),
+                    "week_key": WEEK_KEY,
+                    "min_chars": 3000,
+                    "max_chars": 3600,
+                    "paragraphs_per_block": 2,
+                },
+            ),
         ],
         "editorial_review": [
             (
@@ -136,6 +150,19 @@ def _examples() -> dict[str, list[Example]]:
                     "previous_fact_check": ["рынок вырос втрое"],
                 },
             ),
+            (
+                {},
+                {
+                    **review,
+                    "body": fixture.post,
+                    "checks": CHECKS,
+                    "criteria": QUALITY_CRITERIA,
+                    "min_score": 4,
+                    "min_chars": 3000,
+                    "max_chars": 3600,
+                    "paragraphs_per_block": 2,
+                },
+            ),
         ],
         "fact_check": [
             ({}, {"body": fixture.post, "sources": SOURCES}),
@@ -164,10 +191,18 @@ def _examples() -> dict[str, list[Example]]:
                     "unverifiable_claims": ["окупаемость за квартал"],
                 },
             ),
+            (
+                {},
+                {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "paragraphs_per_block": 2},
+            ),
         ],
         "moderator_revision": [
             ({}, {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA}),
             ({}, {**review, "body": fixture.digest, "notes": MODERATOR_NOTES, "criteria": DIGEST_QUALITY_CRITERIA, "digest": True}),
+            (
+                {},
+                {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA, "paragraphs_per_block": 2},
+            ),
         ],
         "translation": [({}, {"body_ru": fixture.post, "min_chars": 900, "max_chars": 1400})],
         "source_titles_translation": [({}, {"titles": [item.title for item in items]})],

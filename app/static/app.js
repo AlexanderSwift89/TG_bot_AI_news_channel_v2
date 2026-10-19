@@ -311,6 +311,17 @@ function writePublishTime(value) {
 const quotaInput = document.getElementById("quotaInput");
 const saveQuotaBtn = document.getElementById("saveQuotaBtn");
 const resetQuotaBtn = document.getElementById("resetQuotaBtn");
+const bodyLengthMinInput = document.getElementById("bodyLengthMinInput");
+const bodyLengthMaxInput = document.getElementById("bodyLengthMaxInput");
+const saveBodyLengthBtn = document.getElementById("saveBodyLengthBtn");
+const resetBodyLengthBtn = document.getElementById("resetBodyLengthBtn");
+const bodyLengthHint = document.getElementById("bodyLengthHint");
+const generateLengthPanel = document.getElementById("generateLengthPanel");
+const generateLengthSummary = document.getElementById("generateLengthSummary");
+const generateMinCharsInput = document.getElementById("generateMinCharsInput");
+const generateMaxCharsInput = document.getElementById("generateMaxCharsInput");
+const generateRememberLength = document.getElementById("generateRememberLength");
+const generateLengthHint = document.getElementById("generateLengthHint");
 const quotaHint = document.getElementById("quotaHint");
 const topicsRows = document.getElementById("topicsRows");
 const topicsSchedule = document.getElementById("topicsSchedule");
@@ -517,12 +528,20 @@ let publishTimeSettings = null;
 let publishTimeSaveInFlight = false;
 let languageQuota = null;
 let quotaSaveInFlight = false;
+let bodyLength = null;
+let bodyLengthSaveInFlight = false;
 
 // Mirrors MIN_RU_PERCENT / MAX_RU_PERCENT in app/dedup.py, which in turn mirror the
 // `.env` bounds: a post here is bilingual by definition, so neither language can be
 // switched off. The server stays the authority; this only spares a refused request.
 const MIN_RU_PERCENT = 1;
 const MAX_RU_PERCENT = 99;
+// Mirrors MIN_BODY_CHARS_FLOOR / MAX_BODY_CHARS_CEILING / MIN_BODY_LENGTH_GAP in
+// app/body_length.py: the article length an owner may choose. The server stays
+// the authority; this only spares a refused request.
+const BODY_LENGTH_FLOOR = 600;
+const BODY_LENGTH_CEILING = 5000;
+const BODY_LENGTH_GAP = 300;
 let providerSaveInFlight = false;
 // Working copy of the topic plan the moderator is editing, and the provenance
 // of the revision it was loaded from. The copy is mutated in place by the row
@@ -1444,6 +1463,10 @@ function refreshExpansionStates() {
   }
   setExpansionState("opsPublishTimeState", firstSentence("publishTimeHint"));
   setExpansionState("opsQuotaState", firstSentence("quotaHint"));
+  setExpansionState(
+    "opsBodyLengthState",
+    bodyLength ? t("length.state", { min: bodyLength.min_chars, max: bodyLength.max_chars }) : "",
+  );
   setExpansionState("usageChartState", textOf("usageChartSummary"));
   setExpansionState("usageRatesState", textOf("usageFreshness") || t("panel.ratesFresh"));
   setExpansionState("deskProvidersState", textOf("presetActive"));
@@ -4633,6 +4656,9 @@ function rerenderForLanguage() {
   if (typeof renderLanguageQuota === "function") {
     renderLanguageQuota(languageQuota);
   }
+  if (typeof renderBodyLength === "function") {
+    renderBodyLength(bodyLength);
+  }
   if (typeof renderPublishTime === "function") {
     // The hint is composed in JS, so `applyStaticTranslations()` would leave the
     // element showing its markup default until the next reload.
@@ -6732,6 +6758,153 @@ async function resetPublishTime() {
     publishTimeSaveInFlight = false;
     await loadPublishTime();
     showToast(t("publishTime.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+// --- Article length «от и до» (`post-body-length-range-v1`) -------------------
+
+// Both fields as whole numbers inside the bounds and far enough apart; marks
+// the offending field. `{ok, min, max}`.
+function readBodyLengthPair(minInput, maxInput) {
+  const bounds = { min: BODY_LENGTH_FLOOR, max: BODY_LENGTH_CEILING };
+  const low = parseIntegerField(minInput.value, bounds);
+  const high = parseIntegerField(maxInput.value, bounds);
+  markFieldInvalid(minInput, !low.ok);
+  markFieldInvalid(maxInput, !high.ok);
+  if (!low.ok || !high.ok) return { ok: false };
+  if (high.value - low.value < BODY_LENGTH_GAP) {
+    markFieldInvalid(maxInput, true);
+    return { ok: false };
+  }
+  return { ok: true, min: low.value, max: high.value };
+}
+
+function bodyLengthInvalidText() {
+  return t("length.invalid", {
+    floor: BODY_LENGTH_FLOOR,
+    ceiling: BODY_LENGTH_CEILING,
+    gap: BODY_LENGTH_GAP,
+  });
+}
+
+function renderBodyLength(data) {
+  // The range is one owner's (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  bodyLength = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !bodyLengthSaveInFlight;
+  [bodyLengthMinInput, bodyLengthMaxInput, saveBodyLengthBtn, resetBodyLengthBtn].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  renderGenerateLength();
+  if (!bodyLength) {
+    bodyLengthMinInput.value = "";
+    bodyLengthMaxInput.value = "";
+    bodyLengthHint.textContent = !isModeratorAuthorized
+      ? t("length.authRequired")
+      : overview ? t("owner.singleOnly") : t("length.loadFailed");
+    return;
+  }
+  if (document.activeElement !== bodyLengthMinInput) bodyLengthMinInput.value = String(bodyLength.min_chars);
+  if (document.activeElement !== bodyLengthMaxInput) bodyLengthMaxInput.value = String(bodyLength.max_chars);
+  resetBodyLengthBtn.disabled = !editable || !bodyLength.is_custom;
+  const range = { min: bodyLength.min_chars, max: bodyLength.max_chars };
+  bodyLengthHint.textContent = bodyLength.is_custom
+    ? t("length.hintCustom", {
+        ...range,
+        actor: bodyLength.updated_by || "n/a",
+        stamp: formatPlanStamp(bodyLength.updated_at) || "n/a",
+      })
+    : t("length.hintEnv", range);
+}
+
+// The desk's one-off fields start from the owner's range every time it loads.
+// «Сгенерировать сейчас» writes the caller's own draft, so the one-off range is
+// offered only on the caller's own desk, never while viewing another owner.
+function renderGenerateLength() {
+  if (!generateLengthPanel) return;
+  generateLengthPanel.hidden = isAdmin && ownerScope !== OWNER_SCOPE_OWN;
+  if (!bodyLength) {
+    generateLengthSummary.textContent = t("length.generateTitle");
+    return;
+  }
+  generateLengthSummary.textContent = t("length.generateSummary", {
+    min: bodyLength.min_chars,
+    max: bodyLength.max_chars,
+  });
+  if (document.activeElement !== generateMinCharsInput) generateMinCharsInput.value = String(bodyLength.min_chars);
+  if (document.activeElement !== generateMaxCharsInput) generateMaxCharsInput.value = String(bodyLength.max_chars);
+  generateLengthHint.textContent = t("length.generateHint");
+}
+
+// What «Сгенерировать сейчас» sends: nothing when the fields hold the owner's
+// range and «Запомнить» is not ticked, so an untouched desk asks exactly as before.
+function generateLengthChoice() {
+  if (!generateLengthPanel || generateLengthPanel.hidden || !bodyLength) {
+    return { ok: true, bodyLength: null, remember: false };
+  }
+  const pair = readBodyLengthPair(generateMinCharsInput, generateMaxCharsInput);
+  if (!pair.ok) {
+    generateLengthHint.textContent = bodyLengthInvalidText();
+    return { ok: false };
+  }
+  const remember = Boolean(generateRememberLength.checked);
+  const changed = pair.min !== bodyLength.min_chars || pair.max !== bodyLength.max_chars;
+  if (!changed && !remember) return { ok: true, bodyLength: null, remember: false };
+  return { ok: true, bodyLength: { min_chars: pair.min, max_chars: pair.max }, remember };
+}
+
+async function loadBodyLength() {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
+    renderBodyLength(null);
+    return;
+  }
+  try {
+    renderBodyLength(await apiFetch("/api/moderation/body-length"));
+  } catch (error) {
+    renderBodyLength(null);
+    reportLoadFailure(error);
+  }
+}
+
+async function saveBodyLength() {
+  if (bodyLengthSaveInFlight || !bodyLength) return;
+  const pair = readBodyLengthPair(bodyLengthMinInput, bodyLengthMaxInput);
+  if (!pair.ok) {
+    bodyLengthHint.textContent = bodyLengthInvalidText();
+    return;
+  }
+  bodyLengthSaveInFlight = true;
+  renderBodyLength(bodyLength);
+  try {
+    const data = await apiFetch("/api/moderation/body-length", {
+      method: "POST",
+      body: JSON.stringify({ min_chars: pair.min, max_chars: pair.max }),
+    });
+    bodyLengthSaveInFlight = false;
+    renderBodyLength(data);
+    showToast(t("length.saved", { min: data.min_chars, max: data.max_chars }), "success");
+  } catch (error) {
+    bodyLengthSaveInFlight = false;
+    // Restore the stored range so the console never shows an unsaved value.
+    await loadBodyLength();
+    showToast(t("length.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+async function resetBodyLength() {
+  if (bodyLengthSaveInFlight) return;
+  bodyLengthSaveInFlight = true;
+  renderBodyLength(bodyLength);
+  try {
+    const data = await apiFetch("/api/moderation/body-length/reset", { method: "POST" });
+    bodyLengthSaveInFlight = false;
+    renderBodyLength(data);
+    showToast(t("length.resetDone", { min: data.min_chars, max: data.max_chars }), "success");
+  } catch (error) {
+    bodyLengthSaveInFlight = false;
+    await loadBodyLength();
+    showToast(t("length.saveFailed", { detail: error.message }), "error");
   }
 }
 
@@ -9045,22 +9218,37 @@ async function generateDraftNow(allowSkippedDay = false) {
     showToast(t("owner.singleOnly"), "info");
     return;
   }
+  const lengthChoice = generateLengthChoice();
+  if (!lengthChoice.ok) {
+    generateLengthPanel.open = true;
+    showToast(generateLengthHint.textContent, "error");
+    return;
+  }
   generationInFlight = true;
   setActionBusy(true);
   showToast(t("desk.generateStarted"), "info");
   try {
+    const payload = { allow_skipped_day: allowSkippedDay };
+    if (lengthChoice.bodyLength) {
+      payload.body_length = lengthChoice.bodyLength;
+      payload.remember_body_length = lengthChoice.remember;
+    }
     // The job has no key the console knows before it opens: the tracker
     // finds it in the active list by kind and follows it from there.
     const data = await trackJob(
       generateJobs, "generate", "",
       () => apiFetch("/api/moderation/generate", {
         method: "POST",
-        body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
+        body: JSON.stringify(payload),
       }),
       async (job) => { selectedDraftId = (job.result && job.result.draft_id) || selectedDraftId; },
       (data) => data.post_date,
     ) || {};
     selectedDraftId = data.draft_id || selectedDraftId;
+    if (lengthChoice.remember) {
+      generateRememberLength.checked = false;
+      await loadBodyLength();
+    }
     // The new draft is filed under today, so the desk follows it there rather
     // than leaving the moderator staring at the day they were browsing.
     await loadDeskDates();
@@ -12377,6 +12565,7 @@ async function signOut() {
   await loadTopicPlan();
   await loadPublishTime();
   await loadLanguageQuota();
+  await loadBodyLength();
   await loadPipeline();
   await loadSecurity();
   await loadUsage();
@@ -12526,6 +12715,11 @@ resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
 saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
 quotaInput.addEventListener("input", () => markFieldInvalid(quotaInput, false));
 resetQuotaBtn.addEventListener("click", () => resetLanguageQuota());
+saveBodyLengthBtn.addEventListener("click", () => saveBodyLength());
+resetBodyLengthBtn.addEventListener("click", () => resetBodyLength());
+[bodyLengthMinInput, bodyLengthMaxInput, generateMinCharsInput, generateMaxCharsInput].forEach((input) => {
+  input.addEventListener("input", () => markFieldInvalid(input, false));
+});
 addTopicBtn.addEventListener("click", () => addTopicRow());
 templateTopicsBtn.addEventListener("click", () => fillTopicsFromTemplate());
 saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
@@ -12735,6 +12929,7 @@ async function reloadOwnedViews() {
   await loadTopicPlan();
   await loadPublishTime();
   await loadLanguageQuota();
+  await loadBodyLength();
   await loadPipeline();
   await loadUsage();
   await loadBudget();

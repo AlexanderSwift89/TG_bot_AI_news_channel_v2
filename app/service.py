@@ -18,6 +18,9 @@ from app.auth_accounts import (
     reconcile_admin_email,
     reset_account_from_env,
 )
+from app.body_length import BODY_LENGTH_METADATA_KEY, normalize_body_length
+from app.body_length import ORIGIN_OVERRIDE as BODY_LENGTH_OVERRIDE
+from app.body_length import metadata_value as body_length_metadata
 from app.budget import BUDGET_FX_SETTING_KEY, BudgetExhausted, BudgetState, budget_state, ensure_budget
 from app.calendar_logic import (
     day_decision,
@@ -1130,6 +1133,11 @@ class AINewsService:
             # was actually built to -- otherwise a stored fallback reason would be
             # read against a quota that never produced it.
             "quota_ru_percent": str(editorial.ru_percent),
+            # The length range this text was written to, frozen like the quota:
+            # a review, a regeneration or a translation of this material keeps
+            # working to it after the owner changes their range
+            # (`post-body-length-range-v1`).
+            BODY_LENGTH_METADATA_KEY: body_length_metadata(self.generator.body_length),
             "feed_ru": str(sum(1 for item in normalized if item.language == "ru")),
             "feed_en": str(sum(1 for item in normalized if item.language == "en")),
             "pool_ru": str(sum(1 for item in candidate_pool if item.language == "ru")),
@@ -1502,6 +1510,8 @@ class AINewsService:
         allow_skipped_day: bool = False,
         actor: str | None = None,
         owner_account_id: str | None = None,
+        body_length: tuple[int, int] | None = None,
+        remember_body_length: bool = False,
     ) -> dict[str, str]:
         """Create the daily draft on moderator demand, without waiting for PUBLISH_TIME.
 
@@ -1513,10 +1523,20 @@ class AINewsService:
         `allow_skipped_day=True` is the moderator's explicit decision to also run on a day
         the calendar skips (Saturday). The scheduler still skips that day, so such a post
         is prepared and published manually. Sunday stays reserved for the digest.
+
+        `body_length` is a one-off length range for this run
+        (`post-body-length-range-v1`); with `remember_body_length` it is saved as
+        the owner's range first, so this run and every later one use it. It is
+        checked before anything is spent.
         """
         # The draft lands on the desk of whoever asked for it; a request with no
         # account behind it (the operations token) is the administrator's.
         owner = owner_account_id or self.admin_account_id
+        one_off = (
+            normalize_body_length(*body_length, origin=BODY_LENGTH_OVERRIDE)
+            if body_length is not None
+            else None
+        )
         # Before the day check too: on a Saturday the console would otherwise
         # ask to confirm an off-schedule post only to be refused for this. And
         # before the budget, the job and the sources: an empty plan costs nothing.
@@ -1530,7 +1550,15 @@ class AINewsService:
                 raise ValueError(f"daily post is not scheduled for {post_date}")
             manual_day = True
         previous_draft_id = self._existing_daily_draft(post_date, owner)
-        with self.owner_generation(owner), job_progress(
+        if one_off is not None and remember_body_length:
+            # Saved before the run: `owner_generation` then applies it like any
+            # owner setting, and the scope below has nothing left to hold.
+            self.editorial_for(owner).update_body_length(one_off.min_chars, one_off.max_chars, actor=actor)
+            one_off = None
+        # The scope is entered once around the whole job: the nested
+        # `owner_generation` inside `_create_daily_draft` re-applies the owner's
+        # settings, which a one-off range must survive.
+        with self.owner_generation(owner), self.generator.body_length_scope(one_off), job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,
             provider=self.generator.resolve_content_provider(),
             rounds=self.settings.editorial_review_max_rounds,

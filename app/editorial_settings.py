@@ -1,15 +1,15 @@
 """The moderator's settings: what the console changes and the generation reads.
 
-Publication time, language quota, generation providers, tuning presets and
-the weekly topic plan -- five things kept in a `SettingsStore`
+Publication time, language quota, article length range, generation providers,
+tuning presets and the weekly topic plan -- six things kept in a `SettingsStore`
 (`app/owner_settings.py`; today `runtime_settings`), each with its `.env` seed
 as the fallback, each restored at startup and after every save. Moved out of
 `AINewsService` as written: the most isolated of its domains, one table, no
 network, no material.
 
 This object holds the values; the generator is told them. `load()` reads
-every setting into a field and `apply_to()` pushes the four the generator
-needs -- providers, profile, topic catalogue, edition -- so the cards the
+every setting into a field and `apply_to()` pushes the five the generator
+needs -- providers, profile, topic catalogue, edition, length range -- so the cards the
 console shows are computed from what is stored here and never from the
 generator's state. That distinction is invisible with one owner and decisive
 with several: the generator carries whichever owner's selection was applied
@@ -24,6 +24,16 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from app.body_length import (
+    BODY_LENGTH_SETTING_KEY,
+    MAX_BODY_CHARS_CEILING,
+    MIN_BODY_CHARS_FLOOR,
+    MIN_BODY_LENGTH_GAP,
+    BodyLength,
+    env_body_length,
+    normalize_body_length,
+    parse_stored,
+)
 from app.calendar_logic import draft_generation_time, normalize_publish_time
 from app.config import Settings
 from app.content_generation import (
@@ -121,7 +131,7 @@ LANGUAGE_QUOTA_SETTING_KEY = "language_quota"
 
 
 class EditorialSettings:
-    """The five moderator settings, each restored from the store or its `.env` seed."""
+    """The moderator's settings, each restored from the store or its `.env` seed."""
 
     def __init__(
         self,
@@ -156,6 +166,8 @@ class EditorialSettings:
         # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
         self._content_provider: str | None = None
         self._image_provider: str | None = None
+        # The owner's article length range; `None` is "not saved", the `.env` pair.
+        self._body_length: BodyLength | None = None
 
     def load(self) -> None:
         """Restore every setting after a restart, in the order they depend on each other.
@@ -168,11 +180,12 @@ class EditorialSettings:
         self._apply_stored_generation_profile()
         self._apply_stored_topic_plan()
         self._apply_stored_publish_time()
+        self._apply_stored_body_length()
         self._apply_stored_daily_schedule()
         self._apply_stored_language_quota()
 
     def apply_to(self, generator: "ContentGenerator | None" = None) -> None:
-        """Tell the generator the four things it reads from here.
+        """Tell the generator the five things it reads from here.
 
         The one place this object reaches the generator. It runs at the start of
         every generation for this owner: the generator serves one owner at a
@@ -187,6 +200,7 @@ class EditorialSettings:
         )
         generator.set_generation_profile(self._generation_profile)
         generator.set_topic_catalogue(self._topic_plan)
+        generator.set_body_length(self._body_length)
         generator.set_edition(self._edition)
 
     @property
@@ -410,6 +424,59 @@ class EditorialSettings:
         self.store.delete(LANGUAGE_QUOTA_SETTING_KEY)
         self._apply_stored_language_quota()
         return self.language_quota()
+
+    # --- Article length range chosen by the owner --------------------------
+
+    def _apply_stored_body_length(self) -> None:
+        """Restore the owner's length range after a restart.
+
+        An unreadable or out-of-bounds stored value falls back to `.env` with a
+        warning rather than stopping the service: the range is a preference,
+        and the operator's pair is always a valid one.
+        """
+        stored = self.store.read(BODY_LENGTH_SETTING_KEY)
+        self._body_length = parse_stored(stored)
+        if stored is not None and self._body_length is None:
+            logger.warning("stored body length %r is unreadable; the .env range applies", stored)
+
+    @property
+    def body_length(self) -> BodyLength:
+        """The range this owner's generations write to: their own, else `.env`."""
+        return self._body_length or env_body_length(self.settings)
+
+    def body_length_card(self) -> dict[str, object]:
+        """Current range, where it came from, and the bounds the console enforces."""
+        row = self.store.row(BODY_LENGTH_SETTING_KEY)
+        current = self.body_length
+        env = env_body_length(self.settings)
+        return {
+            "min_chars": current.min_chars,
+            "max_chars": current.max_chars,
+            "env_min_chars": env.min_chars,
+            "env_max_chars": env.max_chars,
+            "is_custom": self._body_length is not None,
+            "updated_at": str(row["updated_at"]) if row is not None else None,
+            "updated_by": str(row["updated_by"] or "") if row is not None else None,
+            "floor": MIN_BODY_CHARS_FLOOR,
+            "ceiling": MAX_BODY_CHARS_CEILING,
+            "min_gap": MIN_BODY_LENGTH_GAP,
+        }
+
+    @synchronized
+    def update_body_length(self, min_chars: object, max_chars: object, actor: str | None = None) -> dict[str, object]:
+        """Persist the length range for every following generation of this owner."""
+        normalized = normalize_body_length(min_chars, max_chars)
+        self.store.write(BODY_LENGTH_SETTING_KEY, normalized.serialize(), actor)
+        self._apply_stored_body_length()
+        return self.body_length_card()
+
+    @synchronized
+    def reset_body_length(self, actor: str | None = None) -> dict[str, object]:
+        """Drop the owner's range and fall back to `POST_BODY_MIN_CHARS`/`POST_BODY_MAX_CHARS`."""
+        _ = actor
+        self.store.delete(BODY_LENGTH_SETTING_KEY)
+        self._apply_stored_body_length()
+        return self.body_length_card()
 
     # --- Generation providers selected by the moderator -------------------
 

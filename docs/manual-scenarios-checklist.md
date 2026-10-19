@@ -161,7 +161,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      CHILD_ID=$(python -c "import json,sys; print(json.load(sys.stdin)['effective_draft_id'])" <<<"$REGEN_JSON")
      python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); print(c.execute('select parent_draft_id,body_ru,image_url,source_links_json,moderation_deadline_at from post_drafts where draft_id=?',(sys.argv[1],)).fetchone()); c.close()" "$CHILD_ID"
      ```
-  2. Verify the child is `awaiting_moderation`, has a new 900–1400 character body and a non-empty image, while the parent becomes `superseded`.
+  2. Verify the child is `awaiting_moderation`, has a new body within the parent's length range (900–1400 by default) and a non-empty image, while the parent becomes `superseded`.
   3. Simulate image-provider failure and verify the parent keeps its previous working state.
   4. Repeat regeneration more than `MAX_REGENERATE_ATTEMPTS`; no attempt limit should block the moderator.
 
@@ -285,7 +285,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] article review, source footer, and LLM image-prompt chain
   1. Publish a post produced from at least two source articles.
-  2. Verify `body_ru` is a coherent 900–1400 character review of source facts and trends.
+  2. Verify `body_ru` is a coherent review of source facts and trends within the length range in force (900–1400 by default; set another under Release control → «Объём статьи» and verify the next draft follows it, while «Сгенерировать сейчас» with the «Объём статьи» fields changed shapes that one draft only, unless «Запомнить» is ticked).
   3. Verify every source is `{title, url}`, the list has no duplicate URLs or titles, and each item is rendered as a numbered article-title hyperlink under `Статьи-источники`. If there are more than three sources, only the first three are visible until the «Ещё N источников» control is expanded; the API payload still contains the full list.
   4. Verify neither API payload nor rendered text contains model Markdown markers such as `**text**`, `__text__`, headings prefixed with `#`, or backticks; paragraphs and short subheadings remain readable.
   5. Capture provider requests or test doubles proving two separate text-LLM calls: source articles → `body_ru`, then `body_ru` + dedicated image system prompt → `image_prompt`.
@@ -417,7 +417,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] bilingual RU/EN publication and interface
   1. With `CONTENT_PROVIDER=deepseek|gigachat` and `TRANSLATION_REQUIRED=true`, generate a draft and capture the provider request proving a third text call: the finished `body_ru` plus the localisation system prompt → `body_en`. The offline local provider does not prove this step.
-  2. Verify `body_en` is a faithful English edition of `body_ru` — same facts, figures and closing block — and that it is 900–1400 characters with no Markdown markers.
+  2. Verify `body_en` is a faithful English edition of `body_ru` — same facts, figures and closing block — and that it fits the English range of the post (the Russian range with a floor a fifth lower) with no Markdown markers.
   3. Approve and publish. Verify `GET /api/public/posts/latest` returns `body_ru`, `body_en`, `title_ru` and `title_en`, and that `published_posts.body_en` equals the draft value.
   4. In the browser, switch `RU | EN` in the top bar. Verify the interface labels, the dates, the source pluralisation and the publication text all change, that no network request is repeated, and that the choice survives a page reload.
   5. Open `/en/` directly and verify the page starts in English. In the built artifact (`python scripts/build_frontend.py --api-base-url ... --output-dir dist/frontend`) verify `dist/frontend/en/index.html` has `lang="en"`, an `/en/` canonical, the reciprocal `hreflang` pair, and that `sitemap.xml` lists both locales.

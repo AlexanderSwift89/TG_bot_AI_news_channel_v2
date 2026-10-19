@@ -12,6 +12,12 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
+from app.body_length import (
+    BodyLength,
+    block_paragraphs,
+    en_body_length,
+    env_body_length,
+)
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
 from app.edition import AI_EDITION, NEWS_EDITION, Edition, rubric_edition
@@ -33,6 +39,7 @@ from app.editorial_review import (
     criteria_for,
     deterministic_checks,
     is_ready,
+    length_blockers,
     messenger_blockers,
     messenger_criteria,
     messenger_deterministic_checks,
@@ -195,6 +202,26 @@ STRUCTURED_CHAT_KINDS = frozenset(
     }
 )
 CHAT_COMPLETION_TIMEOUT_SECONDS = 40
+
+# Calls that read or write the whole article. A longer range an owner chose
+# (`app/body_length.py`) means a longer answer, so their budget grows with it:
+# the historic 40 seconds were sized for 1400 characters, and a 5000-character
+# translation on that budget would time out and leave the post without its
+# English edition.
+LENGTH_SENSITIVE_KINDS = frozenset(
+    {
+        "post_summary",
+        "weekly_digest",
+        "editorial_review",
+        "editorial_fact_check",
+        "editorial_revision",
+        "moderator_revision",
+        "post_translation",
+        "digest_translation",
+    }
+)
+LENGTH_BASELINE_CHARS = 1400
+LENGTH_SECONDS_PER_THOUSAND = 15
 
 # Display names of the networks, for the editors: the console's credit line and
 # the API field `generated_by`. Readers are not shown them -- every public copy
@@ -744,6 +771,7 @@ def chat_completion_timeout_seconds(
     preset: GenerationPreset,
     kind: str,
     provider: str = "",
+    max_body_chars: int = 0,
 ) -> int:
     """How long a chat call may wait.
 
@@ -753,13 +781,22 @@ def chat_completion_timeout_seconds(
     its own budget, `llm_thinking_timeout_seconds`. Checking only an explicit
     `thinking=enabled` left the default-on case on 40s, which aborted the body
     and skipped editorial review.
+
+    `max_body_chars` is the upper bound of the article's length range: a call
+    of `LENGTH_SENSITIVE_KINDS` gets 15 more seconds per thousand characters
+    above 1400, never more than the thinking budget.
     """
+    extra = 0
+    if kind in LENGTH_SENSITIVE_KINDS and max_body_chars > LENGTH_BASELINE_CHARS:
+        thousands = -(-(max_body_chars - LENGTH_BASELINE_CHARS) // 1000)
+        extra = thousands * LENGTH_SECONDS_PER_THOUSAND
+    ceiling = max(CHAT_COMPLETION_TIMEOUT_SECONDS, int(settings.llm_thinking_timeout_seconds))
     if uses_standard_sampling(kind):
-        return CHAT_COMPLETION_TIMEOUT_SECONDS
+        return min(CHAT_COMPLETION_TIMEOUT_SECONDS + extra, ceiling)
     network = provider or preset.content_provider
     if thinking_on_for_call(preset, network):
         return int(settings.llm_thinking_timeout_seconds)
-    return CHAT_COMPLETION_TIMEOUT_SECONDS
+    return min(CHAT_COMPLETION_TIMEOUT_SECONDS + extra, ceiling)
 
 
 def generated_by_label(content_provider: str | None, image_provider: str | None) -> str:
@@ -1039,6 +1076,13 @@ class ContentGenerator:
         # settings; a bare generator -- scripts, the lab, the tests -- speaks for
         # the administrator, as it always has.
         self.edition: Edition | None = AI_EDITION
+        # The article's length range (`app/body_length.py`): the owner's saved
+        # one, told by `EditorialSettings.apply_to`, and a one-off or frozen
+        # range scoped to one job (`body_length_scope`), which `apply_to` never
+        # touches -- a nested `owner_generation` re-applies the owner's settings
+        # in the middle of a job, and a plain override would be wiped by it.
+        self._owner_body_length: BodyLength | None = None
+        self._body_length_scope: BodyLength | None = None
         # Provider that actually produced the last text/cover, recorded in draft
         # metadata and shown in the public subtitle.
         self.last_content_provider: str | None = None
@@ -1092,6 +1136,31 @@ class ContentGenerator:
     def set_edition(self, edition: Edition | None) -> None:
         """Apply the owner's edition; `None` -- the prompts name the rubric instead."""
         self.edition = edition
+
+    def set_body_length(self, length: BodyLength | None) -> None:
+        """Apply the owner's saved length range; `None` -- the `.env` range."""
+        self._owner_body_length = length
+
+    @property
+    def body_length(self) -> BodyLength:
+        """The range in force: a scoped one-off or frozen range, the owner's, then `.env`."""
+        return self._body_length_scope or self._owner_body_length or env_body_length(self.settings)
+
+    @contextmanager
+    def body_length_scope(self, length: BodyLength | None) -> Iterator[BodyLength]:
+        """Hold one range for a block: a one-off from the console, or a material's frozen one.
+
+        `None` holds nothing and the owner's range answers. The previous scope
+        is restored on the way out, also after an error, so a one-off range
+        never outlives the job it was given for.
+        """
+        previous = self._body_length_scope
+        if length is not None:
+            self._body_length_scope = length
+        try:
+            yield self.body_length
+        finally:
+            self._body_length_scope = previous
 
     def edition_for(self, label_ru: str = "", label_en: str = "") -> Edition:
         """The edition a prompt about material under this rubric speaks for.
@@ -1515,6 +1584,7 @@ class ContentGenerator:
             "published_round": 0,
             "chain": [],
             "claims": [],
+            "body_length": self.body_length.as_dict(),
         }
         self.last_editorial_review = record
 
@@ -1534,8 +1604,9 @@ class ContentGenerator:
 
         edition = self._topic_edition(topic)
         criteria = criteria_for(digest=digest, edition=edition)
-        min_chars = self.settings.post_body_min_chars
-        max_chars = self.settings.post_body_max_chars
+        length = self.body_length
+        min_chars, max_chars = length.min_chars, length.max_chars
+        paragraphs = block_paragraphs(length)
         min_score = self.settings.editorial_review_min_score
         label = self._prompt_label(topic, edition)
         notes = normalize_moderator_notes(moderator_notes)
@@ -1566,6 +1637,7 @@ class ContentGenerator:
                     max_chars=max_chars,
                     digest=digest,
                     edition=edition,
+                    paragraphs_per_block=paragraphs,
                 ),
             )
             improved_text = self.clean_editorial_text(improved or "")
@@ -1610,6 +1682,7 @@ class ContentGenerator:
                     edition=edition,
                     previous_issues=open_issues,
                     previous_fact_check=previous_blockers,
+                    paragraphs_per_block=paragraphs,
                 ),
             )
             verdict = parse_review(answer or "", criteria=criteria)
@@ -1620,6 +1693,11 @@ class ContentGenerator:
                 break
 
             record["rounds"] = round_no
+            # The range is the owner's order, not the editor's opinion: a text
+            # outside it is not ready whatever the editor answered, and the
+            # author gets the shortfall as an issue to fill with content
+            # instead of the canned paragraph `enforce_body_length` would add.
+            verdict.issues.extend(length_blockers(current, min_chars=min_chars, max_chars=max_chars))
             assign_issue_ids(verdict.issues, round_no)
             resolution = parse_issue_resolution(answer or "", [issue.id for issue in open_issues])
             editor_ready = is_ready(verdict, min_score=min_score)
@@ -1702,6 +1780,7 @@ class ContentGenerator:
                     edition=edition,
                     verified_claims=verified,
                     unverifiable_claims=unverifiable,
+                    paragraphs_per_block=paragraphs,
                 ),
             )
             revised_text = self.clean_editorial_text(revised or "")
@@ -1903,9 +1982,10 @@ class ContentGenerator:
         return WEEKLY_DIGEST.build_user(
             bodies=bodies,
             week_key=week_key,
-            min_chars=self.settings.post_body_min_chars,
-            max_chars=self.settings.post_body_max_chars,
+            min_chars=self.body_length.min_chars,
+            max_chars=self.body_length.max_chars,
             edition=self._topic_edition(WEEKLY_DIGEST_TOPIC),
+            paragraphs_per_block=block_paragraphs(self.body_length),
         )
 
     def adapt_for_surface(
@@ -2388,10 +2468,11 @@ class ContentGenerator:
         return ensure_prefixed_headline(text, prefix, fallback_title=prefix.rstrip(":"))
 
     def _build_translation_prompt(self, body_ru: str, edition: Edition | None = None) -> str:
+        english = en_body_length(self.body_length)
         return TRANSLATION.build_user(
             body_ru=body_ru,
-            min_chars=self.settings.post_body_min_chars,
-            max_chars=self.settings.post_body_max_chars,
+            min_chars=english.min_chars,
+            max_chars=english.max_chars,
             edition=edition or self.edition_for(),
         )
 
@@ -2716,18 +2797,24 @@ class ContentGenerator:
     }
 
     def enforce_body_length(self, body: str, *, language: str = "ru") -> str:
+        """Bring a body into the length range in force -- the safety net after the loop.
+
+        The loop asks the author for the range and refuses a text outside it
+        (`length_blockers`), so a reviewed post rarely gets here out of range.
+        What still does: whole sentences are cut from the end of a long text;
+        a short one gets the edition's fixed paragraph, whole, never cut
+        mid-sentence. The English edition uses the English range
+        (`app/body_length.py`).
+        """
         text = self.clean_editorial_text(body)
-        min_chars = self.settings.post_body_min_chars
-        max_chars = self.settings.post_body_max_chars
+        length = self.body_length
+        if language != "ru":
+            length = en_body_length(length)
+        min_chars, max_chars = length.min_chars, length.max_chars
         if len(text) < min_chars:
             filler = self._LENGTH_FILLER.get(language, self._LENGTH_FILLER["ru"])
             while len(text) < min_chars:
                 text = f"{text}{filler}"
-                if len(text) >= min_chars:
-                    break
-            text = text[:min_chars].rstrip()
-            if not text.endswith((".", "!", "?")):
-                text = f"{text}."
         if len(text) > max_chars:
             trimmed = text[:max_chars].rstrip()
             cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
@@ -3197,8 +3284,9 @@ class ContentGenerator:
         return POST_SUMMARY.build_user(
             items=items,
             topic_label=self.topic_label(topic),
-            min_chars=self.settings.post_body_min_chars,
-            max_chars=self.settings.post_body_max_chars,
+            min_chars=self.body_length.min_chars,
+            max_chars=self.body_length.max_chars,
+            paragraphs_per_block=block_paragraphs(self.body_length),
             edition=self._topic_edition(topic),
         )
 
@@ -3237,6 +3325,7 @@ class ContentGenerator:
             effective_text_preset(self.generation_profile, self.settings),
             kind,
             provider,
+            max_body_chars=self.body_length.max_chars,
         )
         if provider == "deepseek":
             if not self.settings.deepseek_api_key:

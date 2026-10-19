@@ -164,6 +164,7 @@ def build_editor_prompt(
     edition: Edition = AI_EDITION,
     previous_issues: Sequence[ReviewIssue] = (),
     previous_fact_check: Sequence[str] = (),
+    paragraphs_per_block: int = 1,
 ) -> str:
     """The editor's prompt; a later round also carries what the last round handed on.
 
@@ -202,7 +203,7 @@ def build_editor_prompt(
             "Критерии (оценка от 1 до 5 по каждому):",
             *render_criteria(criteria),
             "",
-            *render_structure_template(digest=digest, edition=edition),
+            *render_structure_template(digest=digest, edition=edition, paragraphs_per_block=paragraphs_per_block),
             "",
             "Автоматические проверки (считаны программой, они верны — не оспаривай их):",
             *[f"- {check}" for check in checks],
@@ -291,6 +292,7 @@ def build_revision_prompt(
     edition: Edition = AI_EDITION,
     verified_claims: Sequence[str] = (),
     unverifiable_claims: Sequence[str] = (),
+    paragraphs_per_block: int = 1,
 ) -> str:
     """The author's revision: the editor's and the fact-checker's output as its input.
 
@@ -331,7 +333,7 @@ def build_revision_prompt(
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
             "- без мета-описаний процесса подготовки.",
             "",
-            *render_structure_template(digest=digest, edition=edition),
+            *render_structure_template(digest=digest, edition=edition, paragraphs_per_block=paragraphs_per_block),
             "",
             "Источники (единственный допустимый источник фактов):",
             *render_sources(sources),
@@ -356,6 +358,7 @@ def build_moderator_revision_prompt(
     max_chars: int,
     digest: bool = False,
     edition: Edition = AI_EDITION,
+    paragraphs_per_block: int = 1,
 ) -> str:
     """The author's first pass, driven by the moderator instead of the editor.
 
@@ -380,7 +383,7 @@ def build_moderator_revision_prompt(
             f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
             "- без мета-описаний процесса подготовки.",
             "",
-            *render_structure_template(digest=digest, edition=edition),
+            *render_structure_template(digest=digest, edition=edition, paragraphs_per_block=paragraphs_per_block),
             "",
             "Источники (единственный допустимый источник фактов):",
             *render_sources(sources),
@@ -454,7 +457,7 @@ FACT_CHECK_SCHEMA: dict[str, Any] = {
 
 EDITORIAL_REVIEW = PromptSpec(
     name="editorial_review",
-    version=3,
+    version=4,
     system=editor_system,
     build_user=build_editor_prompt,
     schema=EDITOR_VERDICT_SCHEMA,
@@ -472,14 +475,14 @@ FACT_CHECK = PromptSpec(
 
 EDITORIAL_REVISION = PromptSpec(
     name="editorial_revision",
-    version=3,
+    version=4,
     system=revision_system,
     build_user=build_revision_prompt,
 )
 
 MODERATOR_REVISION = PromptSpec(
     name="moderator_revision",
-    version=2,
+    version=3,
     system=moderator_revision_system,
     build_user=build_moderator_revision_prompt,
 )

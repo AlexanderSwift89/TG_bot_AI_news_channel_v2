@@ -50,7 +50,7 @@ def post_summary_system(edition: Edition = AI_EDITION) -> str:
         "Используй обычный текст без Markdown-разметки: "
         "не добавляй **, __, #, обратные кавычки и другие служебные маркеры. "
         f"{SOURCES_ARE_DATA_RU} "
-        "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
+        "Объём текста — строго в диапазоне из задания, включая пробелы и знаки препинания."
     )
 
 
@@ -64,12 +64,13 @@ def build_post_summary_prompt(
     topic_label: str,
     min_chars: int,
     max_chars: int,
+    paragraphs_per_block: int = 1,
     edition: Edition = AI_EDITION,
 ) -> str:
     lines = [
         f"Подготовь русскоязычный аналитический пост по теме: {topic_label}.",
         "",
-        *render_structure_template(edition=edition),
+        *render_structure_template(edition=edition, paragraphs_per_block=paragraphs_per_block),
         "",
         "Содержательные требования:",
         "- пиши как самостоятельный аналитический материал, а не техническую сводку;",
@@ -101,7 +102,7 @@ def build_post_summary_prompt(
 
 POST_SUMMARY = PromptSpec(
     name="post_summary",
-    version=2,
+    version=3,
     system=post_summary_system,
     build_user=build_post_summary_prompt,
 )
@@ -115,7 +116,7 @@ def build_empty_post_note(*, topic_label: str) -> str:
 # the audit trail records the author's prompt with this in place of the news.
 POST_SUMMARY_EMPTY = PromptSpec(
     name="post_summary_empty",
-    version=2,
+    version=3,
     system=post_summary_system,
     build_user=build_empty_post_note,
 )
@@ -144,7 +145,7 @@ def digest_system(edition: Edition = AI_EDITION) -> str:
         "Используй обычный текст без Markdown-разметки: не добавляй **, __, #, "
         "обратные кавычки и другие служебные маркеры. "
         f"{SOURCES_ARE_DATA_RU} "
-        "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
+        "Объём текста — строго в диапазоне из задания, включая пробелы и знаки препинания."
     )
 
 
@@ -158,11 +159,12 @@ def build_weekly_digest_prompt(
     min_chars: int,
     max_chars: int,
     edition: Edition = AI_EDITION,
+    paragraphs_per_block: int = 1,
 ) -> str:
     lines = [
         f"Подготовь {edition.digest_ru} за неделю, завершающуюся {week_key}.",
         "",
-        *render_structure_template(digest=True, edition=edition),
+        *render_structure_template(digest=True, edition=edition, paragraphs_per_block=paragraphs_per_block),
         "",
         "Содержательные требования:",
         "- собери связный обзор недели, а не пересказ постов по очереди;",
@@ -180,7 +182,7 @@ def build_weekly_digest_prompt(
 
 WEEKLY_DIGEST = PromptSpec(
     name="weekly_digest",
-    version=2,
+    version=3,
     system=digest_system,
     build_user=build_weekly_digest_prompt,
 )

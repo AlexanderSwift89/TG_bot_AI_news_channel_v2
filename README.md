@@ -280,7 +280,7 @@ whether the deployed console shows the Yandex button — is collected in
 5. Multi-agent editorial review of the generated body (see "Editorial review" below): an
    editor agent scores it against explicit quality criteria and the author agent revises,
    for at most `EDITORIAL_REVIEW_MAX_ROUNDS` exchanges.
-6. `body_ru` is cleaned of model Markdown artifacts, its block layout is restored by `normalize_structure()`, and it is enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
+6. `body_ru` is cleaned of model Markdown artifacts, its block layout is restored by `normalize_structure()`, and it is brought into the length range it was written to -- the owner's, a one-off one from "Generate now", else `POST_BODY_MIN_CHARS`–`POST_BODY_MAX_CHARS` (900–1400 by default; `openspec/changes/post-body-length-range-v1`); the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
 7. English edition of the approved `body_ru` through one extra call to the
    selected text provider; it is mandatory unless `TRANSLATION_REQUIRED=false`.
    The headlines of non-English sources are translated in one batched call and
