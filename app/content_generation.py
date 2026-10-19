@@ -40,6 +40,7 @@ from app.editorial_review import (
     deterministic_checks,
     is_ready,
     length_blockers,
+    looks_like_headline,
     messenger_blockers,
     messenger_criteria,
     messenger_deterministic_checks,
@@ -546,6 +547,53 @@ def _headline_from_lead(body: str) -> str:
     return ""
 
 
+def _orphaned_title(rest: str, prefix: str) -> tuple[str, str]:
+    """The title the old split cut off the rubric, and the body without it.
+
+    Before `headline-title-case-v1` the first line «Рубрика: название» with a
+    lowercase title was split as a glued subheading: the rubric stayed alone on
+    the first line and the title became a block of its own. Such a block is one
+    line, one sentence and no subheading; it fits the headline beside the
+    prefix (`looks_like_headline`). A lead paragraph ends with a full stop, so
+    it never qualifies. Returns `("", rest)` when the next block is not one.
+    """
+    blocks = re.split(r"\n{2,}", rest.strip(), maxsplit=1)
+    candidate = blocks[0].strip() if blocks else ""
+    budget = HEADLINE_MAX_CHARS - len(prefix) - 1
+    if (
+        not candidate
+        or "\n" in candidate
+        or len(candidate) > budget
+        or len(blocks) < 2
+        or not looks_like_headline(candidate)
+    ):
+        return "", rest
+    return candidate, blocks[1]
+
+
+def restore_orphaned_title(body: str, prefix: str, *, fallback_title: str = "") -> str:
+    """The repair of `ensure_prefixed_headline` for an orphaned title, and nothing else.
+
+    A stored draft is the moderator's text: an extra review cycle must not
+    rewrite a first line they chose. Only the shape the old split left -- the
+    rubric with nothing or the fallback name after it, the title as the next
+    block (`_orphaned_title`) -- is joined back; any other body comes back as
+    it was.
+    """
+    marker = headline_prefix(prefix)
+    text = (body or "").strip()
+    first, _, rest = text.partition("\n")
+    if not marker or not first.strip().startswith(marker):
+        return body
+    title = _strip_headline_prefixes(first, marker)
+    if title and _headline_key(title) != _headline_key(fallback_title):
+        return body
+    orphan, remainder = _orphaned_title(rest, marker)
+    if not orphan:
+        return body
+    return f"{_fit_prefixed_headline(marker, orphan)}\n\n{remainder.strip()}"
+
+
 def _headline_line(prefix: str, label: str, title: str) -> str:
     """`{prefix} {title}`, or the rubric alone when the title is only the rubric.
 
@@ -587,6 +635,10 @@ def ensure_prefixed_headline(
     means it wrote a first line and filled it with the rubric, so the opening
     sentence of the same body is closer to the material than a fallback that
     would name the rubric a second time.
+
+    A bare rubric -- or the fallback a body stored before
+    `headline-title-case-v1` already carries -- followed by a one-line title
+    block takes that title back (`_orphaned_title`).
     """
     prefix = headline_prefix(prefix)
     label = prefix.rstrip(":")
@@ -597,6 +649,10 @@ def ensure_prefixed_headline(
     first, _, rest = text.partition("\n")
     title = _strip_headline_prefixes(first, prefix)
     generic = title.casefold().strip("<>. ")
+    if not title or _headline_key(title) == _headline_key(fallback):
+        orphan, remainder = _orphaned_title(rest, prefix)
+        if orphan:
+            title, rest = orphan, remainder
     if not title or generic in _GENERIC_HEADLINES:
         title = fallback
     else:
@@ -1498,7 +1554,7 @@ class ContentGenerator:
                 body = self.finalize_reviewed_body(
                     reviewed,
                     prefix=self.topic_label(topic),
-                    fallback_title=self._fallback_post_title(topic),
+                    fallback_title=self.fallback_post_title(topic),
                 )
                 return body, self._source_links_from_items(items)
             # The selected network was asked and did not answer. The offline
@@ -1511,7 +1567,7 @@ class ContentGenerator:
         body = ensure_prefixed_headline(
             body,
             self.topic_label(topic),
-            fallback_title=self._fallback_post_title(topic),
+            fallback_title=self.fallback_post_title(topic),
         )
         return self.enforce_body_length(body), links
 
@@ -2901,7 +2957,7 @@ class ContentGenerator:
         text = re.sub(r"\n{3,}", "\n\n", text)
         return normalize_structure(text)
 
-    def _fallback_post_title(self, topic: str) -> str:
+    def fallback_post_title(self, topic: str) -> str:
         # The rubric is already the left-hand side of the headline, so the
         # fallback name must not repeat it: «ИИ в городской среде: Что меняется
         # в теме сегодня», not «… : Что меняется в теме «ИИ в городской среде»».

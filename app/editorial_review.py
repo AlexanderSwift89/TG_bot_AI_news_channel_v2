@@ -693,7 +693,31 @@ def _split_inline_heading(line: str) -> tuple[str, str]:
     return heading, match.group(2).strip()
 
 
-def _normalize_block(block: str, *, preserve_capital_headline: bool = False) -> list[str]:
+# A sentence boundary inside a line: what a headline never has.
+_SENTENCE_INSIDE = re.compile(r"[.!?…][ \t]+\S")
+
+
+def looks_like_headline(line: str) -> bool:
+    """One sentence within the headline budget, without a full stop at its end.
+
+    The first line «Рубрика: название» matches the glued-subheading pattern.
+    It used to be kept whole only when the title opened with a capital, but a
+    model writes «LLM и агенты: контроль и ответственность …» as often: the
+    split left the rubric alone on the first line, `ensure_prefixed_headline`
+    put the fallback title there and the real title became a paragraph of its
+    own (`headline-title-case-v1`). A glued paragraph ends with a full stop or
+    carries a second sentence, so it is still split.
+    """
+    text = line.strip()
+    return (
+        bool(text)
+        and len(text) <= HEADLINE_MAX_CHARS
+        and not text.endswith((".", "!", "…", ",", ";", ":"))
+        and not _SENTENCE_INSIDE.search(text)
+    )
+
+
+def _normalize_block(block: str, *, preserve_headline: bool = False) -> list[str]:
     result: list[str] = []
     sentences: list[str] = []
 
@@ -719,20 +743,17 @@ def _normalize_block(block: str, *, preserve_capital_headline: bool = False) -> 
             continue
         heading, remainder = _split_inline_heading(line)
         if heading:
-            if (
-                preserve_capital_headline
-                and remainder[:1].isupper()
-            ):
+            if preserve_headline and (looks_like_headline(line) or remainder[:1].isupper()):
                 sentences.append(line)
-                preserve_capital_headline = False
+                preserve_headline = False
                 continue
             flush()
             result.append(heading)
             sentences.append(remainder)
-            preserve_capital_headline = False
+            preserve_headline = False
             continue
         sentences.append(line)
-        preserve_capital_headline = False
+        preserve_headline = False
     flush()
     return [item for item in result if item]
 
@@ -757,12 +778,10 @@ def normalize_structure(text: str) -> str:
     blocks: list[str] = []
     for index, raw_block in enumerate(re.split(r"\n{2,}", source)):
         # A topic-prefixed headline ("LLM и агенты: Оркестраторы …") matches the
-        # glued-subheading regex. Keep the first block intact when the remainder
-        # starts with a capital — that is a title, not a paragraph glued to a
-        # subheading (those continue in lowercase).
-        blocks.extend(
-            _normalize_block(raw_block, preserve_capital_headline=index == 0)
-        )
+        # glued-subheading regex. The first line of the first block stays whole
+        # when it is shaped like a headline, in either case, or when the
+        # remainder opens with a capital (`looks_like_headline`).
+        blocks.extend(_normalize_block(raw_block, preserve_headline=index == 0))
     return "\n\n".join(blocks)
 
 

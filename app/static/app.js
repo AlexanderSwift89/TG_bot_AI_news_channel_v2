@@ -1593,6 +1593,17 @@ const CONCLUSION_AFTER_SENTENCE =
 const CONCLUSION_AT_LINE_START =
   /^(Что (?:это|всё это) значит(?: для [а-яё]+)?)[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])/gm;
 const INLINE_HEADING = /^([^.!?:\n]{8,69}:)[ \t]+(\S[^\n]{40,})$/;
+const DISPLAY_HEADLINE_MAX = 120;
+const SENTENCE_INSIDE = /[.!?…][ \t]+\S/;
+
+// Mirrors `looks_like_headline()`: one sentence within the headline budget and
+// no full stop at its end, so «LLM и агенты: контроль и …» stays the headline
+// in either case (`headline-title-case-v1`).
+function looksLikeDisplayHeadline(line) {
+  const value = line.trim();
+  return Boolean(value) && value.length <= DISPLAY_HEADLINE_MAX
+    && !/[.!…,;:]$/.test(value) && !SENTENCE_INSIDE.test(value);
+}
 
 function isDisplaySubheading(line) {
   const value = line.trim();
@@ -1634,7 +1645,8 @@ function normalizeDisplayStructure(text) {
       const inline = line.match(INLINE_HEADING);
       if (inline && inline[1].replace(/:$/, "").includes(" ")) {
         const remainder = inline[2].trim();
-        const keepHeadline = blockIndex === 0 && remainder && remainder[0] === remainder[0].toUpperCase();
+        const keepHeadline = blockIndex === 0
+          && (looksLikeDisplayHeadline(line) || (remainder && remainder[0] === remainder[0].toUpperCase()));
         if (!keepHeadline) {
           flush();
           blocks.push(inline[1].trim());
