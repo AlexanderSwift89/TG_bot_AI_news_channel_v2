@@ -73,6 +73,7 @@ from app.job_progress import (
     report_stage,
     set_result,
 )
+from app.knowledge import KNOWLEDGE_METADATA_KEY
 from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normalize_source_links are re-exported
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_DIGEST,
@@ -1165,6 +1166,10 @@ class AINewsService:
         }
         if self.generator.last_content_error:
             metadata["content_generation_error"] = self.generator.last_content_error
+        if self.generator.last_knowledge.get("enabled"):
+            # The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`):
+            # a review of this draft hands its context on again.
+            metadata[KNOWLEDGE_METADATA_KEY] = json.dumps(self.generator.last_knowledge, ensure_ascii=False)
         if image_error:
             metadata["image_generation_error"] = image_error
         if translation_error:

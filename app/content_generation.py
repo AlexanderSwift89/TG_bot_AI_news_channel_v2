@@ -69,6 +69,7 @@ from app.http_client import (
     short_error,
 )
 from app.job_progress import report_prompt
+from app.knowledge import KnowledgeSheet, parse_knowledge
 from app.models import NormalizedNewsItem, SourceLink
 from app.prompts import (
     DZEN_ADAPT,
@@ -81,6 +82,7 @@ from app.prompts import (
     MESSENGER_REVIEW,
     MESSENGER_REVISION,
     MODERATOR_REVISION,
+    POST_KNOWLEDGE,
     POST_SUMMARY,
     POST_SUMMARY_EMPTY,
     SOURCE_TITLES,
@@ -193,6 +195,7 @@ STRUCTURED_CHAT_KINDS = frozenset(
     {
         "editorial_review",
         "editorial_fact_check",
+        "post_knowledge",
         "messenger_editorial_review",
         "messenger_editorial_fact_check",
         "topic_selection",
@@ -211,6 +214,7 @@ CHAT_COMPLETION_TIMEOUT_SECONDS = 40
 LENGTH_SENSITIVE_KINDS = frozenset(
     {
         "post_summary",
+        "post_knowledge",
         "weekly_digest",
         "editorial_review",
         "editorial_fact_check",
@@ -1106,6 +1110,10 @@ class ContentGenerator:
         # Protocol of the last author/editor review, persisted into draft
         # metadata and rendered as the quality panel in the Editorial desk.
         self.last_editorial_review: dict[str, object] = {}
+        # The knowledge sheet of the last post (`app/knowledge.py`): whether it
+        # ran, what survived the veto, why it failed. Persisted as
+        # `metadata_json.knowledge_json` and read back by a review of the draft.
+        self.last_knowledge: dict[str, object] = {}
 
     def set_provider_overrides(
         self,
@@ -1458,6 +1466,7 @@ class ContentGenerator:
         self.last_content_provider = "local"
         self.last_content_error = None
         self.last_editorial_review = {}
+        self.last_knowledge = {}
         if not items:
             body = (
                 f"{self.topic_label(topic)}: Что происходит в теме?\n\n"
@@ -1475,10 +1484,11 @@ class ContentGenerator:
         provider = self.resolve_content_provider()
         sources = self._source_digest(items)
         if provider in LLM_TEXT_PROVIDERS:
-            text = self._generate_via_llm(items=items, topic=topic, provider=provider)
+            knowledge = self._generate_knowledge(items=items, topic=topic, provider=provider)
+            text = self._generate_via_llm(items=items, topic=topic, provider=provider, knowledge=knowledge)
             if text:
                 self.last_content_provider = provider
-                reviewed = self.run_editorial_review(text, topic=topic, sources=sources)
+                reviewed = self.run_editorial_review(text, topic=topic, sources=sources, knowledge=knowledge)
                 body = self.finalize_reviewed_body(
                     reviewed,
                     prefix=self.topic_label(topic),
@@ -1509,6 +1519,7 @@ class ContentGenerator:
         max_rounds: int | None = None,
         moderator_notes: str | None = None,
         entry_author: str | None = None,
+        knowledge: KnowledgeSheet | None = None,
     ) -> str:
         """Author → editor → fact-checker round trips over a body.
 
@@ -1585,6 +1596,7 @@ class ContentGenerator:
             "chain": [],
             "claims": [],
             "body_length": self.body_length.as_dict(),
+            "knowledge": knowledge.summary() if knowledge is not None else None,
         }
         self.last_editorial_review = record
 
@@ -1620,6 +1632,9 @@ class ContentGenerator:
         # and the ledger of the last version the fact-checker read.
         open_issues: list[ReviewIssue] = []
         last_check: FactCheckResult | None = None
+        # The sheet's context reaches the reviser and the fact-checker as the
+        # edition's explanation; its facts never do (`app/knowledge.py`).
+        knowledge_context = list(knowledge.context) if knowledge is not None else []
 
         if notes:
             improved = self._complete_text(
@@ -1638,6 +1653,7 @@ class ContentGenerator:
                     digest=digest,
                     edition=edition,
                     paragraphs_per_block=paragraphs,
+                    knowledge_context=knowledge_context,
                 ),
             )
             improved_text = self.clean_editorial_text(improved or "")
@@ -1713,6 +1729,7 @@ class ContentGenerator:
                     editor_issues=[issue for issue in verdict.issues if issue.criterion == "grounding"],
                     previous_blockers=previous_blockers,
                     previous=last_check,
+                    background=knowledge_context,
                 )
                 record["fact_check_ran"] = True
                 if not check.reused:
@@ -1781,6 +1798,7 @@ class ContentGenerator:
                     verified_claims=verified,
                     unverifiable_claims=unverifiable,
                     paragraphs_per_block=paragraphs,
+                    knowledge_context=knowledge_context,
                 ),
             )
             revised_text = self.clean_editorial_text(revised or "")
@@ -1829,6 +1847,7 @@ class ContentGenerator:
         editor_issues: list[ReviewIssue] | None = None,
         previous_blockers: list[str] | None = None,
         previous: FactCheckResult | None = None,
+        background: list[str] | None = None,
     ) -> FactCheckResult:
         """The fact-check of one version, with the editor's doubts as hints.
 
@@ -1851,6 +1870,7 @@ class ContentGenerator:
                 sources=sources,
                 editor_issues=editor_issues or [],
                 previous_blockers=previous_blockers or [],
+                background=background or [],
             ),
         )
         result = parse_fact_check_result(
@@ -2928,13 +2948,56 @@ class ContentGenerator:
         """Provider for the next cover: moderator choice, then `.env`, then auto."""
         return resolve_image_provider_for(self.image_provider_override, self.settings)
 
+    def _generate_knowledge(
+        self,
+        items: list[NormalizedNewsItem],
+        topic: str,
+        provider: str,
+    ) -> KnowledgeSheet | None:
+        """Generated Knowledge Prompting, step one: the knowledge sheet before the author.
+
+        One structured call; its answer goes through the veto of
+        `app/knowledge.py`. Any failure -- the switch is off, the provider is
+        silent, nothing survives the veto -- leaves the author to write from
+        the sources alone, exactly as before, and never fails the post.
+        """
+        if not self.settings.editorial_knowledge_enabled:
+            self.last_knowledge = {"enabled": False}
+            return None
+        edition = self._topic_edition(topic)
+        answer = self._complete_text(
+            provider=provider,
+            kind="post_knowledge",
+            system_prompt=POST_KNOWLEDGE.system(edition),
+            user_prompt=POST_KNOWLEDGE.build_user(
+                items=items,
+                topic_label=self.topic_label(topic),
+                min_chars=self.body_length.min_chars,
+                max_chars=self.body_length.max_chars,
+                edition=edition,
+            ),
+        )
+        sheet = parse_knowledge(answer or "", items) if answer else None
+        error = ""
+        if answer is None:
+            error = self._last_completion_error or f"{provider} returned no knowledge sheet"
+        elif sheet is None:
+            error = "the knowledge sheet had nothing usable left after the veto"
+        self.last_knowledge = {
+            "enabled": True,
+            "sheet": sheet.as_dict() if sheet is not None else None,
+            "error": error,
+        }
+        return sheet
+
     def _generate_via_llm(
         self,
         items: list[NormalizedNewsItem],
         topic: str,
         provider: str,
+        knowledge: KnowledgeSheet | None = None,
     ) -> str | None:
-        prompt = self._build_summary_prompt(items=items, topic=topic)
+        prompt = self._build_summary_prompt(items=items, topic=topic, knowledge=knowledge)
         return self._complete_text(
             provider=provider,
             kind="post_summary",
@@ -3280,13 +3343,19 @@ class ContentGenerator:
         )
         return pool[:limit]
 
-    def _build_summary_prompt(self, items: list[NormalizedNewsItem], topic: str) -> str:
+    def _build_summary_prompt(
+        self,
+        items: list[NormalizedNewsItem],
+        topic: str,
+        knowledge: KnowledgeSheet | None = None,
+    ) -> str:
         return POST_SUMMARY.build_user(
             items=items,
             topic_label=self.topic_label(topic),
             min_chars=self.body_length.min_chars,
             max_chars=self.body_length.max_chars,
             paragraphs_per_block=block_paragraphs(self.body_length),
+            knowledge=knowledge,
             edition=self._topic_edition(topic),
         )
 

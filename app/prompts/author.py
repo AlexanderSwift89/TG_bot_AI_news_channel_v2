@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from app.edition import AI_EDITION, Edition
 from app.editorial_review import (
@@ -13,9 +14,14 @@ from app.editorial_review import (
     SUBHEADING_MAX_CHARS,
 )
 from app.models import NormalizedNewsItem
+from app.prompts.knowledge import render_knowledge_block
 from app.prompts.layout import render_structure_template
 from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
 from app.prompts.spec import PromptSpec
+from app.prompts.voice import voice_for
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.knowledge import KnowledgeSheet
 
 
 # The layout is spelled out as a skeleton rather than described, and the
@@ -29,6 +35,7 @@ def post_summary_system(edition: Edition = AI_EDITION) -> str:
         f"Ты аналитический редактор {edition.outlet_ru}. Пиши самостоятельный аналитический материал "
         "на русском языке. Без мета-описаний процесса («тема дня», «ниже обзор», "
         "«собрано из источников»). "
+        f"{voice_for(edition)} "
         "Первая строка — заголовок вида «<название рубрики>: <факт или вопрос>»: "
         "название рубрики копируй дословно из задания, не пиши слова «Тема дня» и "
         "«Заголовок». Название рубрики встречается в заголовке ровно один раз: "
@@ -65,6 +72,7 @@ def build_post_summary_prompt(
     min_chars: int,
     max_chars: int,
     paragraphs_per_block: int = 1,
+    knowledge: KnowledgeSheet | None = None,
     edition: Edition = AI_EDITION,
 ) -> str:
     lines = [
@@ -85,6 +93,9 @@ def build_post_summary_prompt(
         f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
         f"- опирайся на все {len(items)} перечисленных ниже источников: только их "
         "заголовки и краткие описания, не выдумывай факты.",
+        # Generated Knowledge Prompting, step two: the sheet written from these
+        # sources beside them (`app/knowledge.py`); nothing without a sheet.
+        *render_knowledge_block(knowledge),
         "",
         "Новости:",
     ]
@@ -102,7 +113,7 @@ def build_post_summary_prompt(
 
 POST_SUMMARY = PromptSpec(
     name="post_summary",
-    version=3,
+    version=4,
     system=post_summary_system,
     build_user=build_post_summary_prompt,
 )
@@ -116,7 +127,7 @@ def build_empty_post_note(*, topic_label: str) -> str:
 # the audit trail records the author's prompt with this in place of the news.
 POST_SUMMARY_EMPTY = PromptSpec(
     name="post_summary_empty",
-    version=3,
+    version=4,
     system=post_summary_system,
     build_user=build_empty_post_note,
 )
@@ -125,6 +136,7 @@ POST_SUMMARY_EMPTY = PromptSpec(
 def digest_system(edition: Edition = AI_EDITION) -> str:
     return (
         f"Ты выпускающий редактор {edition.outlet_ru} и готовишь недельный дайджест. "
+        f"{voice_for(edition)} "
         "На вход даны опубликованные посты недели. Собери из них один связный "
         "обзор на русском языке: что было главным на неделе, какие сюжеты "
         "повторялись, какие выводы можно сделать. Не пересказывай посты по "
@@ -182,7 +194,7 @@ def build_weekly_digest_prompt(
 
 WEEKLY_DIGEST = PromptSpec(
     name="weekly_digest",
-    version=3,
+    version=4,
     system=digest_system,
     build_user=build_weekly_digest_prompt,
 )

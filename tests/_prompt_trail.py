@@ -413,12 +413,30 @@ MESSENGER_FACT_CHECK_CLEAN = json.dumps(
 )
 
 
+def knowledge_sheet(fixture: TrailFixture) -> str:
+    """The researcher's sheet for a fixture: a fact its first source carries, plain context."""
+
+    first = fixture.items[0]
+    return json.dumps(
+        {
+            "facts": [{"source": 1, "fact": first.summary}],
+            "context": ["Тема дня объясняется через то, как меняется ежедневная работа команд."],
+            "terms": [{"term": "пилот", "explain": "проба на части процесса до полного внедрения"}],
+            "implications": ["Решение о внедрении принимают по измеримому результату."],
+            "angle": "Новое приживается там, где результат можно измерить.",
+            "questions": ["Что меняется для тех, кто внедряет?"],
+        },
+        ensure_ascii=False,
+    )
+
+
 def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
     """The model's answers per scenario, per kind, in the order they are asked for."""
 
     return {
         "post_day": {
             "topic_selection": ['{"selected_indices": [1, 2, 3, 4]}'],
+            "post_knowledge": [knowledge_sheet(fixture)],
             "post_summary": [fixture.post],
             "editorial_review": [REVISE_GROUNDING, APPROVE],
             "editorial_fact_check": [FACT_CHECK, FACT_CHECK_CLEAN],

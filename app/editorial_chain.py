@@ -40,13 +40,18 @@ from app.editorial_review import (
     ReviewVerdict,
     parse_json_object,
 )
+from app.knowledge import names_something
 
 # The shape of `editorial_review_json`: 2 adds the chain, the ledger of the
 # published version and the steps after the loop. A protocol without the key
 # was written by the round-1-only loop.
 CHAIN_PROTOCOL_VERSION = 2
 
-CLAIM_STATUSES = ("supported", "unsupported", "contradicted", "unverifiable")
+# `background` is an explanation of how a technology works or what a term
+# means, with nothing in it a source would have to carry
+# (`post-knowledge-sheet-v1`): it neither blocks nor counts as supported.
+CLAIM_STATUSES = ("supported", "unsupported", "contradicted", "unverifiable", "background")
+BACKGROUND_VETO_NOTE = "пояснение с конкретикой (цифра, цитата или название) — ему нужен источник"
 BLOCKING_CLAIM_STATUSES = frozenset({"unsupported", "contradicted"})
 
 # What the protocol in `metadata_json` keeps of a ledger. The texts are the
@@ -210,12 +215,16 @@ def parse_fact_check_result(
         status = str(entry.get("status", "")).strip().lower()
         if not text or status not in CLAIM_STATUSES:
             continue
+        note = str(entry.get("note", "")).strip()
+        if status == "background" and names_something(text):
+            # A model cannot excuse a figure or a name by calling it context.
+            status, note = "unsupported", BACKGROUND_VETO_NOTE
         claims.append(
             Claim(
                 text=text,
                 status=status,
                 source=_source_index(entry.get("source"), evidence_count),
-                note=str(entry.get("note", "")).strip(),
+                note=note,
             )
         )
     raw_notes = payload.get("advisory_notes")

@@ -16,6 +16,7 @@ from app.editorial_review import (
     ReviewIssue,
     normalize_moderator_notes,
 )
+from app.prompts.knowledge import render_knowledge_context
 from app.prompts.layout import render_structure_template
 from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
 from app.prompts.spec import PromptSpec
@@ -58,6 +59,9 @@ def fact_check_system(edition: Edition = AI_EDITION) -> str:
         "утверждение только источник, и его номер ты указываешь в поле source. "
         "Не больше 20 утверждений; в первую очередь — числа, даты, названия компаний и "
         "продуктов, цитаты и заявления о запусках и результатах. "
+        "Общее пояснение того, как устроена технология или что значит термин, — без цифр, дат, "
+        "цитат, названий компаний, продуктов и имён — помечай background: источника оно не требует. "
+        "Всё конкретное проверяй только по источникам. "
         f"{SOURCES_ARE_DATA_RU} "
         "Отвечай только JSON без пояснений и без Markdown."
     )
@@ -236,6 +240,7 @@ def build_fact_check_prompt(
     sources: list[str],
     editor_issues: Sequence[ReviewIssue] = (),
     previous_blockers: Sequence[str] = (),
+    background: Sequence[str] = (),
 ) -> str:
     """The fact-checker's prompt; the editor's doubts and the last violations are hints.
 
@@ -264,13 +269,14 @@ def build_fact_check_prompt(
             "Источники:",
             *render_sources(sources),
             *hints,
+            *render_knowledge_context(background, reader="fact_check"),
             "",
             "Проверяемый текст:",
             body,
             "",
             "Формат ответа — только JSON:",
             '{"claims": [{"claim": "<утверждение из текста>",'
-            ' "status": "supported|unsupported|contradicted|unverifiable",'
+            ' "status": "supported|unsupported|contradicted|unverifiable|background",'
             ' "source": "<номер подтверждающего источника или пусто>", "note": "<пояснение>"}],',
             ' "advisory_notes": ["<сомнение по твоим собственным знаниям, которое источники'
             ' не подтверждают и не опровергают>"]}',
@@ -293,6 +299,7 @@ def build_revision_prompt(
     verified_claims: Sequence[str] = (),
     unverifiable_claims: Sequence[str] = (),
     paragraphs_per_block: int = 1,
+    knowledge_context: Sequence[str] = (),
 ) -> str:
     """The author's revision: the editor's and the fact-checker's output as its input.
 
@@ -337,6 +344,7 @@ def build_revision_prompt(
             "",
             "Источники (единственный допустимый источник фактов):",
             *render_sources(sources),
+            *render_knowledge_context(knowledge_context, reader="author"),
             *render_moderator_notes(moderator_notes, binding=True),
             "",
             "Текущая версия текста:",
@@ -359,6 +367,7 @@ def build_moderator_revision_prompt(
     digest: bool = False,
     edition: Edition = AI_EDITION,
     paragraphs_per_block: int = 1,
+    knowledge_context: Sequence[str] = (),
 ) -> str:
     """The author's first pass, driven by the moderator instead of the editor.
 
@@ -387,6 +396,7 @@ def build_moderator_revision_prompt(
             "",
             "Источники (единственный допустимый источник фактов):",
             *render_sources(sources),
+            *render_knowledge_context(knowledge_context, reader="author"),
             "",
             "Текущая версия текста:",
             body,
@@ -445,7 +455,7 @@ FACT_CHECK_SCHEMA: dict[str, Any] = {
                 "required": ["claim", "status"],
                 "properties": {
                     "claim": {"type": "string"},
-                    "status": {"enum": ["supported", "unsupported", "contradicted", "unverifiable"]},
+                    "status": {"enum": ["supported", "unsupported", "contradicted", "unverifiable", "background"]},
                     "source": {"type": ["integer", "string"]},
                     "note": {"type": "string"},
                 },
@@ -467,7 +477,7 @@ EDITORIAL_REVIEW = PromptSpec(
 # sources differ, the prompt does not.
 FACT_CHECK = PromptSpec(
     name="fact_check",
-    version=3,
+    version=4,
     system=fact_check_system,
     build_user=build_fact_check_prompt,
     schema=FACT_CHECK_SCHEMA,
@@ -475,14 +485,14 @@ FACT_CHECK = PromptSpec(
 
 EDITORIAL_REVISION = PromptSpec(
     name="editorial_revision",
-    version=4,
+    version=5,
     system=revision_system,
     build_user=build_revision_prompt,
 )
 
 MODERATOR_REVISION = PromptSpec(
     name="moderator_revision",
-    version=3,
+    version=4,
     system=moderator_revision_system,
     build_user=build_moderator_revision_prompt,
 )

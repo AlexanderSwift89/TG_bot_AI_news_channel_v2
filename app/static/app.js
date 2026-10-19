@@ -1884,6 +1884,7 @@ function claimCounts(counts) {
     unsupported: Number(source.unsupported || 0),
     contradicted: Number(source.contradicted || 0),
     unverifiable: Number(source.unverifiable || 0),
+    background: Number(source.background || 0),
   };
 }
 
@@ -1951,6 +1952,23 @@ function renderReviewChain(panel, review) {
   }
   panel.appendChild(outcome);
 
+  // The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`).
+  const knowledge = review.knowledge && typeof review.knowledge === "object" ? review.knowledge : null;
+  if (knowledge) {
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    const numbers = {
+      facts: knowledge.facts || 0,
+      context: knowledge.context || 0,
+      terms: knowledge.terms || 0,
+      dropped: knowledge.dropped || 0,
+    };
+    line.textContent = knowledge.angle
+      ? t("review.knowledge", { ...numbers, angle: knowledge.angle })
+      : t("review.knowledgeNoAngle", numbers);
+    panel.appendChild(line);
+  }
+
   const steps = Array.isArray(review.post_loop) ? review.post_loop : [];
   steps.forEach((step) => {
     let text = "";
@@ -1970,7 +1988,7 @@ function renderReviewChain(panel, review) {
 
   const claims = Array.isArray(review.claims) ? review.claims : [];
   if (!claims.length) return;
-  const counts = { supported: 0, unsupported: 0, contradicted: 0, unverifiable: 0 };
+  const counts = { supported: 0, unsupported: 0, contradicted: 0, unverifiable: 0, background: 0 };
   claims.forEach((claim) => {
     if (claim.status in counts) counts[claim.status] += 1;
   });

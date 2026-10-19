@@ -276,9 +276,10 @@ whether the deployed console shows the Yandex button — is collected in
 1. Ingestion and normalization of source news.
 2. LLM-first thematic selection for the day topic (with keyword fallback).
 3. Deduplication and quota-aware selection.
-4. RU article generation as one coherent summary/review of the selected source articles, not a link list, laid out according to the structure contract (see "Post structure" below).
+4. RU article generation as one coherent summary/review of the selected source articles, not a link list, laid out according to the structure contract (see "Post structure" below). Before the author writes, a knowledge sheet is generated from the sources (Generated Knowledge Prompting: facts with their source number, context, terms, implications, a thesis, the reader's questions), checked by Python against the sources and handed to the author beside them; the AI edition's author writes in a tech blogger's voice (`openspec/changes/post-knowledge-sheet-v1`, `EDITORIAL_KNOWLEDGE_ENABLED`).
 5. Multi-agent editorial review of the generated body (see "Editorial review" below): an
-   editor agent scores it against explicit quality criteria and the author agent revises,
+   editor agent scores it against explicit quality criteria, the fact-checker checks every
+   version against the sources, and the author agent revises with both agents' output,
    for at most `EDITORIAL_REVIEW_MAX_ROUNDS` exchanges.
 6. `body_ru` is cleaned of model Markdown artifacts, its block layout is restored by `normalize_structure()`, and it is brought into the length range it was written to -- the owner's, a one-off one from "Generate now", else `POST_BODY_MIN_CHARS`–`POST_BODY_MAX_CHARS` (900–1400 by default; `openspec/changes/post-body-length-range-v1`); the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
 7. English edition of the approved `body_ru` through one extra call to the

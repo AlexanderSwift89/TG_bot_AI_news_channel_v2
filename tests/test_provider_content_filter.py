@@ -170,7 +170,9 @@ def test_a_filtered_completion_is_no_answer_whatever_its_content(provider, reaso
 def test_a_filtered_post_body_falls_back_to_the_template_and_names_the_filter(
     settings, monkeypatch, provider, reason, label
 ) -> None:
-    generator = ContentGenerator(settings=live(settings, provider))
+    # The author's call alone: the knowledge sheet before it is its own call,
+    # whose failure leaves the author writing from the sources (tests/test_knowledge_sheet.py).
+    generator = ContentGenerator(settings=live(settings, provider, editorial_knowledge_enabled=False))
     content = CANNED_REFUSAL if provider == "gigachat" else PARTIAL_RU
     chat = install(monkeypatch, FakeChat(default=filtered_reply(reason, content)))
 

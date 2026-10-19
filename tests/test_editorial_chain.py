@@ -322,7 +322,14 @@ def test_the_ledger_reads_source_numbers_and_refuses_an_unreadable_answer() -> N
     assert result.ok
     assert [claim.source for claim in result.claims] == [1, None, None]
     assert [claim.text for claim in result.blockers] == ["рынок вырос втрое"]
-    assert result.counts() == {"supported": 1, "unsupported": 1, "contradicted": 0, "unverifiable": 1}
+    assert result.counts() == {
+        "supported": 1,
+        "unsupported": 1,
+        "contradicted": 0,
+        "unverifiable": 1,
+        # An explanation without facts (`post-knowledge-sheet-v1`).
+        "background": 0,
+    }
     # A source number outside the list the checker was given is not a source.
     outside = parse_fact_check_result(
         '{"claims": [{"claim": "x", "status": "supported", "source": "7"}], "advisory_notes": []}',

@@ -338,8 +338,10 @@ def test_yandexart_uses_a_separate_llm_image_prompt_call(monkeypatch, sample_raw
         yandex_art_api_key="yandex-test-key",
         yandex_art_folder_id="folder-id",
         # This test counts the calls of the image path; the editorial review is
-        # exercised in tests/test_editorial_review.py.
+        # exercised in tests/test_editorial_review.py, the knowledge sheet in
+        # tests/test_knowledge_sheet.py.
         editorial_review_enabled=False,
+        editorial_knowledge_enabled=False,
     )
     generator = ContentGenerator(settings)
     calls: list[dict[str, str]] = []

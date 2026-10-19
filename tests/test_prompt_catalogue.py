@@ -43,6 +43,7 @@ from app.editorial_review import (
     criteria_for,
     messenger_criteria,
 )
+from app.knowledge import KnowledgeFact, KnowledgeSheet, KnowledgeTerm
 from app.prompts import CATALOGUE, PromptSpec
 from tests._prompt_trail import (
     AI_FIXTURE,
@@ -68,6 +69,16 @@ ISSUES = [
     ReviewIssue(criterion="grounding", severity="blocker", problem="цифры нет в источниках", fix="опереться на источник"),
     ReviewIssue(criterion="language", severity="minor", problem="калька с английского", advisory=True),
 ]
+# A knowledge sheet as the veto leaves it (`app/knowledge.py`).
+KNOWLEDGE = KnowledgeSheet(
+    facts=[KnowledgeFact(1, "Агенты закрывают 40% обращений без оператора")],
+    context=["Агент на базе LLM сам выбирает инструмент и шаг, а не только отвечает текстом."],
+    terms=[KnowledgeTerm("RAG", "поиск по своей базе перед ответом модели")],
+    implications=["Журнал действий агента становится условием внедрения."],
+    angle="Агенты выходят из пилотов туда, где их действия можно проверить.",
+    questions=["Сколько стоит сопровождение агента?"],
+)
+
 # What a round of the chain hands the next one (`app/editorial_chain.py`).
 CHAIN_ISSUES = [
     ReviewIssue(criterion="specificity", severity="major", problem="вывод повторяет ввод", fix="новый вывод", id="r1-e1"),
@@ -95,8 +106,10 @@ def _examples() -> dict[str, list[Example]]:
             ({}, {"topic_label": fixture.label_ru, "keywords": [], "limit": 6, "items": items}),
         ],
         "topic_selection_local": [({}, {"topic": fixture.topic, "limit": 6, "keywords": ["LLM", "агент"]})],
+        "post_knowledge": [({}, {**post, "items": items})],
         "post_summary": [
             ({}, {**post, "items": items}),
+            ({}, {**post, "items": items, "knowledge": KNOWLEDGE}),
             # A long range the owner chose: paragraphs per block (`app/body_length.py`).
             ({}, {**post, "items": items, "min_chars": 4700, "max_chars": 5000, "paragraphs_per_block": 3}),
         ],
@@ -176,6 +189,7 @@ def _examples() -> dict[str, list[Example]]:
                     "previous_blockers": ["рынок вырос втрое"],
                 },
             ),
+            ({}, {"body": fixture.post, "sources": SOURCES, "background": KNOWLEDGE.context}),
         ],
         "editorial_revision": [
             ({}, {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "moderator_notes": MODERATOR_NOTES}),
@@ -195,6 +209,10 @@ def _examples() -> dict[str, list[Example]]:
                 {},
                 {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "paragraphs_per_block": 2},
             ),
+            (
+                {},
+                {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "knowledge_context": KNOWLEDGE.context},
+            ),
         ],
         "moderator_revision": [
             ({}, {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA}),
@@ -202,6 +220,10 @@ def _examples() -> dict[str, list[Example]]:
             (
                 {},
                 {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA, "paragraphs_per_block": 2},
+            ),
+            (
+                {},
+                {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA, "knowledge_context": KNOWLEDGE.context},
             ),
         ],
         "translation": [({}, {"body_ru": fixture.post, "min_chars": 900, "max_chars": 1400})],
@@ -356,9 +378,10 @@ def _write_manifest(entries: dict[str, tuple[int, str]]) -> None:
 
 def test_the_catalogue_names_every_prompt_once() -> None:
     # Seventeen: every prompt the generator had before the move, the offline
-    # notes it logs in a prompt's place included. A count that drops means a
-    # prompt left the catalogue for somewhere it is not versioned.
-    assert len(CATALOGUE) == 17
+    # notes it logs in a prompt's place included; eighteen with the knowledge
+    # sheet (`post-knowledge-sheet-v1`). A count that drops means a prompt left
+    # the catalogue for somewhere it is not versioned.
+    assert len(CATALOGUE) == 18
     for name, spec in CATALOGUE.items():
         assert isinstance(spec, PromptSpec)
         assert spec.name == name

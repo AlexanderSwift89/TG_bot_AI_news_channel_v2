@@ -33,7 +33,7 @@ GNews), текстовая модель (DeepSeek или GigaChat) и генер
 | `DEEPSEEK_API_KEY` | DeepSeek Platform | раздел 3 |
 | `GIGACHAT_API_KEY` | Sber GigaChat | раздел 4 |
 | `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID` | Yandex Cloud | [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md), шаги 1 и 8 |
-| `EDITORIAL_REVIEW_*`, `EDITORIAL_FACT_CHECK_ENABLED` | работает на уже настроенной текстовой модели | ключ не нужен, раздел 6 |
+| `EDITORIAL_REVIEW_*`, `EDITORIAL_FACT_CHECK_ENABLED`, `EDITORIAL_KNOWLEDGE_ENABLED` | работает на уже настроенной текстовой модели | ключ не нужен, раздел 6 |
 
 Выбор провайдеров задается тремя переменными:
 
@@ -305,7 +305,14 @@ MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS=3
 EDITORIAL_REVIEW_MIN_SCORE=4
 EDITORIAL_REVIEW_PROVIDER=same
 EDITORIAL_FACT_CHECK_ENABLED=true
+EDITORIAL_KNOWLEDGE_ENABLED=true
 ```
+
+**Лист знаний.** Перед автором модель составляет по источникам лист знаний — факты с номером
+источника, пояснения, термины, следствия для практиков, главный тезис и вопросы читателя; автор
+пишет с листом рядом с источниками (Generated Knowledge Prompting,
+`openspec/changes/post-knowledge-sheet-v1`). Это один структурный вызов на пост (≈ +5–10 % к стоимости
+поста); `EDITORIAL_KNOWLEDGE_ENABLED=false` выключает его без деплоя кода.
 
 **Стоимость и задержка.** Каждый раунд добавляет 2–3 вызова текстовой модели
 поверх обычных пяти: редактор, фактчекер (читает каждую версию,

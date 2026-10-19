@@ -42,6 +42,7 @@ from app.job_progress import (
     job_progress,
     job_tracked,
 )
+from app.knowledge import knowledge_from_metadata
 from app.material import (
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_POST,
@@ -344,6 +345,9 @@ class DraftDesk:
                 max_rounds=rounds,
                 moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
                 entry_author="stored_text",
+                # The sheet the draft was written with: its context reaches the
+                # reviser and the fact-checker again (`post-knowledge-sheet-v1`).
+                knowledge=knowledge_from_metadata(metadata),
             )
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()
