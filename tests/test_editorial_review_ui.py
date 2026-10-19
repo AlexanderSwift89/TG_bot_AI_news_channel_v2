@@ -138,6 +138,47 @@ def test_the_quality_panel_is_wired_into_the_draft_and_the_digest_views() -> Non
     assert "renderEditorialReview(editorialReviewBox, draft.editorial_review," in html
     assert "renderEditorialReview(digestEditorialReview, digest.editorial_review," in html
     assert "content_generation_error: draft.content_generation_error" in html
+
+
+CHAIN_KEYS = (
+    "review.factCheckEvery",
+    "review.chain.title",
+    "review.chain.round",
+    "review.chain.author.post_summary",
+    "review.chain.author.editorial_revision",
+    "review.chain.author.moderator_revision",
+    "review.chain.author.stored_text",
+    "review.chain.editorApprove",
+    "review.chain.editorRevise",
+    "review.chain.factCheck",
+    "review.chain.factCheckFailed",
+    "review.chain.factCheckOff",
+    "review.chain.published",
+    "review.chain.incomplete",
+    "review.chain.postTrimmed",
+    "review.chain.postPadded",
+    "review.claims.title",
+    "review.claims.status.unsupported",
+)
+
+
+def test_the_quality_panel_shows_the_chain_round_by_round() -> None:
+    """`openspec/changes/editorial-chain-handoff-v1`: who read which version, and what is published."""
+
+    html = _index_html()
+    for language in ("ru", "en"):
+        block = _i18n_block(html, language)
+        for key in CHAIN_KEYS:
+            assert f'"{key}"' in block, f"{key} missing from the {language} dictionary"
+
+    start = html.index("function renderReviewChain")
+    body = html[start : html.index("function uniqueSourceLinks", start)]
+    for field in ("review.chain", "published_round", "fact_check_complete", "post_loop", "review.claims"):
+        assert field in body, field
+    # Claims are the model's quotes: text nodes only, never markup.
+    assert "innerHTML" not in body
+    panel = html[html.index("function renderEditorialReview") : start]
+    assert "renderReviewChain(panel, review);" in panel
     assert "content_generation_error: digest.content_generation_error" in html
     # Clearing the selection must clear the panel too.
     assert html.count("renderEditorialReview(editorialReviewBox, null)") == 1

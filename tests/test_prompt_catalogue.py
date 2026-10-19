@@ -68,6 +68,18 @@ ISSUES = [
     ReviewIssue(criterion="grounding", severity="blocker", problem="цифры нет в источниках", fix="опереться на источник"),
     ReviewIssue(criterion="language", severity="minor", problem="калька с английского", advisory=True),
 ]
+# What a round of the chain hands the next one (`app/editorial_chain.py`).
+CHAIN_ISSUES = [
+    ReviewIssue(criterion="specificity", severity="major", problem="вывод повторяет ввод", fix="новый вывод", id="r1-e1"),
+    ReviewIssue(
+        criterion="grounding",
+        severity="blocker",
+        problem="«рынок вырос втрое» — unsupported",
+        fix="убрать",
+        origin="fact_check",
+        id="r1-f1",
+    ),
+]
 
 
 def _examples() -> dict[str, list[Example]]:
@@ -112,14 +124,46 @@ def _examples() -> dict[str, list[Example]]:
                     "digest": True,
                 },
             ),
+            (
+                {},
+                {
+                    **review,
+                    "body": fixture.post,
+                    "checks": CHECKS,
+                    "criteria": QUALITY_CRITERIA,
+                    "min_score": 4,
+                    "previous_issues": CHAIN_ISSUES[:1],
+                    "previous_fact_check": ["рынок вырос втрое"],
+                },
+            ),
         ],
         "fact_check": [
             ({}, {"body": fixture.post, "sources": SOURCES}),
             ({}, {"body": fixture.post, "sources": []}),
+            (
+                {},
+                {
+                    "body": fixture.post,
+                    "sources": SOURCES,
+                    "editor_issues": ISSUES[:1],
+                    "previous_blockers": ["рынок вырос втрое"],
+                },
+            ),
         ],
         "editorial_revision": [
             ({}, {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "moderator_notes": MODERATOR_NOTES}),
             ({}, {**review, "body": fixture.digest, "issues": [], "criteria": DIGEST_QUALITY_CRITERIA, "digest": True}),
+            (
+                {},
+                {
+                    **review,
+                    "body": fixture.post,
+                    "issues": CHAIN_ISSUES,
+                    "criteria": QUALITY_CRITERIA,
+                    "verified_claims": ["40% обращений без оператора"],
+                    "unverifiable_claims": ["окупаемость за квартал"],
+                },
+            ),
         ],
         "moderator_revision": [
             ({}, {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA}),

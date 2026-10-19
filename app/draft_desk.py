@@ -335,6 +335,7 @@ class DraftDesk:
                 sources=self.generator.source_digest_from_links(source_links),
                 max_rounds=rounds,
                 moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
+                entry_author="stored_text",
             )
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()
@@ -351,7 +352,7 @@ class DraftDesk:
             self.db.conn.commit()
             raise ValueError(f"editorial review failed: {detail}")
 
-        new_body = self.generator.enforce_body_length(reviewed)
+        new_body = self.generator.finalize_reviewed_body(reviewed)
         body_changed = new_body.strip() != body.strip()
         metadata.update(editorial_review_metadata(review))
         # How much work this material has had in total, across every manual request.

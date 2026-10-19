@@ -561,8 +561,9 @@ system:configuration, …», mark `runtime_settings.topic_plan_moderators_seeded
 curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/review"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"rounds":3}'
 ```
 
-5. Open the draft's prompt log: `editorial_review` entries appear with their round
-   numbers, plus `editorial_fact_check` when the editor doubts the sourcing.
+5. Open the draft's prompt log: every round carries `editorial_review` and
+   `editorial_fact_check` with its number, plus `editorial_revision` when the author
+   rewrote the text; the review panel lists the same rounds under «Цепочка проверки».
 
 The cycles run over the stored text and check it against the sources it was written
 from: the source list and the cover stay as they are. A changed Russian text pulls the
@@ -992,10 +993,10 @@ Notes:
   `empty completion (finish_reason=length, reasoning_tokens=…)` without the
   chain-of-thought text. To turn reasoning off, set `disabled` in fine-tuning.
 - `EDITORIAL_REVIEW_MAX_ROUNDS=0` disables the loop entirely. It is the kill
-  switch when generation gets too slow: each round costs 1-2 extra model calls
-  and generation is synchronous.
-- `EDITORIAL_FACT_CHECK_ENABLED` turns on a separate fact-checking pass. It runs
-  on the first round only, and only when the editor raised a `grounding` issue.
+  switch when generation gets too slow: each round costs 2-3 extra model calls
+  (editor, fact-checker, revision) and generation is synchronous.
+- `EDITORIAL_FACT_CHECK_ENABLED` turns on the fact-checker, which reads every
+  version the editor reads (`openspec/changes/editorial-chain-handoff-v1`).
   It verifies claims **against the supplied sources**: there is no external
   verification in this service, so a plausible error copied faithfully from a
   source will not be caught. Doubts the model raises from its own knowledge

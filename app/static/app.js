@@ -1766,7 +1766,8 @@ function renderEditorialReview(container, review, extras) {
     t("review.rounds", { used: review.rounds || 0, max: review.max_rounds || 0 }),
     t("review.revisions", { count: review.revisions_applied || 0 }),
   ];
-  if (review.fact_check_ran) bits.push(t("review.factCheck"));
+  if (review.fact_check_mode === "every_version") bits.push(t("review.factCheckEvery"));
+  else if (review.fact_check_ran) bits.push(t("review.factCheck"));
   if (review.provider) bits.push(review.provider);
   meta.textContent = bits.join(" · ");
   head.appendChild(meta);
@@ -1830,6 +1831,8 @@ function renderEditorialReview(container, review, extras) {
     panel.append(label, list);
   }
 
+  renderReviewChain(panel, review);
+
   if (review.unreviewed_revision_dropped) {
     const dropped = document.createElement("div");
     dropped.className = "review-meta";
@@ -1845,6 +1848,131 @@ function renderEditorialReview(container, review, extras) {
   }
 
   container.appendChild(panel);
+}
+
+// The author → editor → fact-checker chain of a protocol (version 2 and
+// later, `app/editorial_chain.py`): one line per round, which version will be
+// published and who read it, the steps after the loop, the claims of that
+// version. Model text goes in through textContent only.
+function claimCounts(counts) {
+  const source = counts && typeof counts === "object" ? counts : {};
+  return {
+    supported: Number(source.supported || 0),
+    unsupported: Number(source.unsupported || 0),
+    contradicted: Number(source.contradicted || 0),
+    unverifiable: Number(source.unverifiable || 0),
+  };
+}
+
+function reviewChainRoundText(entry) {
+  const parts = [];
+  const authorKey = `review.chain.author.${entry.author || "post_summary"}`;
+  const author = t(authorKey);
+  parts.push(
+    `${author === authorKey ? entry.author || "" : author} (${t("review.chain.chars", { count: entry.chars || 0 })})`,
+  );
+  const editor = entry.editor && typeof entry.editor === "object" ? entry.editor : {};
+  const editorBits = [
+    editor.verdict === "approve" ? t("review.chain.editorApprove") : t("review.chain.editorRevise"),
+  ];
+  const issues = Array.isArray(editor.issues) ? editor.issues.length : 0;
+  if (issues) editorBits.push(t("review.chain.issues", { count: issues }));
+  const resolved = Array.isArray(editor.resolved) ? editor.resolved.length : 0;
+  if (resolved) editorBits.push(t("review.chain.resolved", { count: resolved }));
+  parts.push(editorBits.join(", "));
+  const check = entry.fact_check && typeof entry.fact_check === "object" ? entry.fact_check : {};
+  if (!check.ran) {
+    parts.push(t("review.chain.factCheckOff"));
+  } else if (!check.ok) {
+    parts.push(t("review.chain.factCheckFailed", { detail: check.error || "—" }));
+  } else if (check.reused) {
+    parts.push(t("review.chain.factCheckReused"));
+  } else {
+    parts.push(t("review.chain.factCheck", claimCounts(check.counts)));
+  }
+  const python = Array.isArray(entry.python) ? entry.python.length : 0;
+  if (python) parts.push(t("review.chain.python", { count: python }));
+  if (entry.revised) parts.push(t("review.chain.revised"));
+  return parts.join(" → ");
+}
+
+function renderReviewChain(panel, review) {
+  const chain = Array.isArray(review.chain) ? review.chain : [];
+  if (!chain.length) return;
+
+  const label = document.createElement("div");
+  label.className = "label";
+  label.textContent = t("review.chain.title");
+  const list = document.createElement("ol");
+  list.className = "review-chain";
+  chain.forEach((entry) => {
+    const item = document.createElement("li");
+    if (entry.round === review.published_round) item.classList.add("is-published");
+    const round = document.createElement("span");
+    round.className = "review-severity";
+    round.textContent = t("review.chain.round", { round: entry.round });
+    item.append(round, document.createTextNode(reviewChainRoundText(entry)));
+    list.appendChild(item);
+  });
+  panel.append(label, list);
+
+  const outcome = document.createElement("div");
+  outcome.className = "review-meta";
+  if (review.fact_check_mode === "disabled") {
+    outcome.textContent = t("review.chain.publishedNoCheck", { round: review.published_round || 0 });
+  } else if (review.fact_check_complete) {
+    outcome.textContent = t("review.chain.published", { round: review.published_round || 0 });
+  } else {
+    outcome.classList.add("is-attention");
+    outcome.textContent = t("review.chain.incomplete");
+  }
+  panel.appendChild(outcome);
+
+  const steps = Array.isArray(review.post_loop) ? review.post_loop : [];
+  steps.forEach((step) => {
+    let text = "";
+    if (step.step === "headline_prefix" && step.changed) text = t("review.chain.postPrefix");
+    if (step.step === "length" && step.action === "trimmed") {
+      text = t("review.chain.postTrimmed", { before: step.before, after: step.after });
+    }
+    if (step.step === "length" && step.action === "padded") {
+      text = t("review.chain.postPadded", { before: step.before, after: step.after });
+    }
+    if (!text) return;
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    line.textContent = text;
+    panel.appendChild(line);
+  });
+
+  const claims = Array.isArray(review.claims) ? review.claims : [];
+  if (!claims.length) return;
+  const counts = { supported: 0, unsupported: 0, contradicted: 0, unverifiable: 0 };
+  claims.forEach((claim) => {
+    if (claim.status in counts) counts[claim.status] += 1;
+  });
+  const details = document.createElement("details");
+  details.className = "review-claims";
+  const summary = document.createElement("summary");
+  summary.textContent = `${t("review.claims.title")}: ${t("review.claims.summary", counts)}`;
+  const claimList = document.createElement("ul");
+  claimList.className = "review-list";
+  claims.forEach((claim) => {
+    const item = document.createElement("li");
+    const status = document.createElement("span");
+    status.className = "review-severity";
+    const statusKey = `review.claims.status.${claim.status}`;
+    const statusText = t(statusKey);
+    status.textContent = statusText === statusKey ? String(claim.status || "") : statusText;
+    item.append(status, document.createTextNode(claim.claim || ""));
+    if (claim.source) {
+      item.append(document.createTextNode(` (${t("review.claims.source", { index: claim.source })})`));
+    }
+    if (claim.note) item.append(document.createTextNode(` — ${claim.note}`));
+    claimList.appendChild(item);
+  });
+  details.append(summary, claimList);
+  panel.appendChild(details);
 }
 
 function uniqueSourceLinks(links) {

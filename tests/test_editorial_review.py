@@ -18,6 +18,8 @@ from app.service import AINewsService
 # so a test can script one exchange without restating the rest.
 Answers = dict[object, object]
 
+CLEAN_FACT_CHECK = '{"claims": [], "advisory_notes": []}'
+
 
 def _long_body(marker: str) -> str:
     """Body comfortably inside `post_body_min_chars`, tagged so it is traceable."""
@@ -82,6 +84,11 @@ def _reviewing_generator(
         answer = answers.get((kind, round))
         if answer is None:
             answer = answers.get(kind)
+        if answer is None and kind.endswith("fact_check"):
+            # The fact-checker reads every version since the chain change
+            # (`app/editorial_chain.py`); a test that is not about it gets a
+            # readable ledger with nothing to object to.
+            answer = CLEAN_FACT_CHECK
         if callable(answer):
             answer = answer(user_prompt)
         entry.response = str(answer) if answer else "(no answer)"
@@ -130,7 +137,8 @@ def test_editor_approval_on_the_first_round_leaves_the_body_untouched(
     result = generator.run_editorial_review(body, topic="llm_and_agents", sources=["[ru] Источник."])
 
     assert result == generator.clean_editorial_text(body)
-    assert _kinds(calls) == ["editorial_review"]
+    # The fact-checker reads the version the editor approved (`app/editorial_chain.py`).
+    assert _kinds(calls) == ["editorial_review", "editorial_fact_check"]
     record = generator.last_editorial_review
     assert record["ready"] is True
     assert record["rounds"] == 1
@@ -156,7 +164,13 @@ def test_editor_revision_request_produces_a_rewritten_body_approved_on_round_two
 
     assert "Вторая редакция после правки" in result
     assert "Первая редакция" not in result
-    assert _kinds(calls) == ["editorial_review", "editorial_revision", "editorial_review"]
+    assert _kinds(calls) == [
+        "editorial_review",
+        "editorial_fact_check",
+        "editorial_revision",
+        "editorial_review",
+        "editorial_fact_check",
+    ]
     record = generator.last_editorial_review
     assert record["ready"] is True
     assert record["rounds"] == 2
@@ -306,7 +320,7 @@ def test_zero_rounds_disables_the_loop_entirely(settings: Settings) -> None:
     assert generator.last_editorial_review["enabled"] is False
 
 
-def test_fact_check_runs_only_when_the_editor_flags_grounding(settings: Settings) -> None:
+def test_a_grounding_doubt_reaches_the_fact_checker_and_the_revision(settings: Settings) -> None:
     grounding_doubt = json.dumps(
         {
             "verdict": "revise",
@@ -326,7 +340,7 @@ def test_fact_check_runs_only_when_the_editor_flags_grounding(settings: Settings
         settings,
         {
             ("editorial_review", 1): grounding_doubt,
-            "editorial_fact_check": json.dumps(
+            ("editorial_fact_check", 1): json.dumps(
                 {
                     "claims": [
                         {"claim": "рынок вырос на 40%", "status": "unsupported", "note": "нет в источниках"}
@@ -347,11 +361,17 @@ def test_fact_check_runs_only_when_the_editor_flags_grounding(settings: Settings
         "editorial_fact_check",
         "editorial_revision",
         "editorial_review",
+        "editorial_fact_check",
     ]
+    fact_check = [call for call in calls if call["kind"] == "editorial_fact_check"][0]
+    assert "цифра не встречается в источниках" in str(fact_check["user_prompt"])
+    revision = [call for call in calls if call["kind"] == "editorial_revision"][0]
+    assert "«рынок вырос на 40%» — unsupported" in str(revision["user_prompt"])
     assert generator.last_editorial_review["fact_check_ran"] is True
+    assert generator.last_editorial_review["fact_check_rounds"] == 2
 
 
-def test_no_fact_check_when_the_editor_never_doubts_the_sourcing(settings: Settings) -> None:
+def test_the_fact_check_reads_every_version_even_without_a_grounding_doubt(settings: Settings) -> None:
     generator, calls = _reviewing_generator(
         settings,
         {
@@ -365,8 +385,10 @@ def test_no_fact_check_when_the_editor_never_doubts_the_sourcing(settings: Setti
         _long_body("Черновик"), topic="llm_and_agents", sources=["[ru] Источник."]
     )
 
-    assert "editorial_fact_check" not in _kinds(calls)
-    assert generator.last_editorial_review["fact_check_ran"] is False
+    # Round 1 used to skip the fact-check when the editor never mentioned the
+    # sourcing; a revision written after that was never checked at all.
+    assert [call["round"] for call in calls if call["kind"] == "editorial_fact_check"] == [1, 2]
+    assert generator.last_editorial_review["fact_check_ran"] is True
 
 
 def test_advisory_fact_check_notes_reach_the_moderator_without_blocking(
@@ -418,7 +440,7 @@ def test_fact_check_can_block_a_body_the_editor_was_ready_to_approve(
                     ],
                 }
             ),
-            "editorial_fact_check": json.dumps(
+            ("editorial_fact_check", 1): json.dumps(
                 {"claims": [{"claim": "рост на 40%", "status": "contradicted", "note": "источник говорит 4%"}]}
             ),
             ("editorial_revision", 1): _long_body("Без цифры"),
@@ -451,13 +473,15 @@ def test_prompt_logs_carry_the_agent_responses_and_round_numbers(settings: Setti
 
     assert [log["kind"] for log in logs] == [
         "editorial_review",
+        "editorial_fact_check",
         "editorial_revision",
         "editorial_review",
+        "editorial_fact_check",
     ]
-    assert [log["round"] for log in logs] == ["1", "1", "2"]
+    assert [log["round"] for log in logs] == ["1", "1", "1", "2", "2"]
     assert all(log["response"] for log in logs)
     assert "не хватает конкретики" in logs[0]["response"]
-    assert "Правка" in logs[1]["response"]
+    assert "Правка" in logs[2]["response"]
 
 
 def test_a_single_shot_call_logs_no_round_number(settings: Settings) -> None:
@@ -643,7 +667,9 @@ def test_the_draft_carries_the_review_protocol_and_the_dialogue_into_the_console
 
     logs = json.loads(draft.metadata["prompt_logs_json"])
     review_logs = [log for log in logs if log["kind"].startswith("editorial_")]
-    assert [log["round"] for log in review_logs] == ["1", "1", "2"]
+    # Editor, fact-checker, revision in round 1; editor and fact-checker in round 2.
+    assert [log["round"] for log in review_logs] == ["1", "1", "1", "2", "2"]
+    assert [entry["round"] for entry in protocol["chain"]] == [1, 2]
     assert all(log["response"] for log in review_logs)
 
 

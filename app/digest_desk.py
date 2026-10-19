@@ -28,7 +28,6 @@ from app.content_generation import (
     WEEKLY_DIGEST_HEADER,
     WEEKLY_DIGEST_TOPIC,
     ContentGenerator,
-    ensure_prefixed_headline,
 )
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DIGEST, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
@@ -824,6 +823,7 @@ class DigestDesk:
             digest=True,
             max_rounds=rounds,
             moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
+            entry_author="stored_text",
         )
         review = self.generator.last_editorial_review
         merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
@@ -838,12 +838,11 @@ class DigestDesk:
             self.db.conn.commit()
             raise ValueError(f"editorial review failed: {detail}")
 
-        new_body = ensure_prefixed_headline(
+        new_body = self.generator.finalize_reviewed_body(
             reviewed,
-            WEEKLY_DIGEST_HEADER,
+            prefix=WEEKLY_DIGEST_HEADER,
             fallback_title=DIGEST_TITLE_FALLBACK,
         )
-        new_body = self.generator.enforce_body_length(new_body)
         body_changed = new_body.strip() != stored_body.strip()
         metadata.update(editorial_review_metadata(review))
         previous_cycles = 0

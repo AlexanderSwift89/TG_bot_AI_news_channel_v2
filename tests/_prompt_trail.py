@@ -374,6 +374,18 @@ FACT_CHECK = json.dumps(
     ensure_ascii=False,
 )
 
+# The ledger of a version with nothing to object to: the fact-checker reads
+# every version since the chain change (`app/editorial_chain.py`).
+FACT_CHECK_CLEAN = json.dumps(
+    {
+        "claims": [
+            {"claim": "цифра во вводном абзаце", "status": "supported", "source": "1", "note": ""},
+        ],
+        "advisory_notes": [],
+    },
+    ensure_ascii=False,
+)
+
 MESSENGER_FACT_CHECK = json.dumps(
     {
         "claims": [
@@ -398,7 +410,7 @@ def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
             "topic_selection": ['{"selected_indices": [1, 2, 3, 4]}'],
             "post_summary": [fixture.post],
             "editorial_review": [REVISE_GROUNDING, APPROVE],
-            "editorial_fact_check": [FACT_CHECK],
+            "editorial_fact_check": [FACT_CHECK, FACT_CHECK_CLEAN],
             "editorial_revision": [fixture.post_revised],
             "source_titles_translation": [fixture.titles_json],
             "post_translation": [fixture.english],
@@ -407,11 +419,13 @@ def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
         "desk_review": {
             "moderator_revision": [fixture.post_revised],
             "editorial_review": [REVISE_SPECIFICITY, APPROVE],
+            "editorial_fact_check": [FACT_CHECK_CLEAN],
             "editorial_revision": [fixture.post_revised],
         },
         "digest": {
             "weekly_digest": [fixture.digest],
             "editorial_review": [REVISE_DIGEST, APPROVE],
+            "editorial_fact_check": [FACT_CHECK_CLEAN],
             "editorial_revision": [fixture.digest_revised],
             "digest_translation": [fixture.digest_english],
             "image_prompt": [fixture.digest_cover],

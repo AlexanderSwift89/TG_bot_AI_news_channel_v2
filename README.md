@@ -402,11 +402,17 @@ editor agent in that gap.
 - **Order matters.** The review runs *before* `enforce_body_length()`, so the
   editor sees the real length and a short body is expanded with content the
   author writes rather than with `_LENGTH_FILLER`.
-- **Fact check.** A focused grounding pass runs only when the editor doubts the
-  sourcing. A claim the supplied sources do not carry becomes a blocker; a doubt
-  the model raises from its own knowledge is advisory and shown to the moderator
-  without blocking. There is no external verification in this service, so a
-  plausible error faithfully copied from a source will not be caught.
+- **Fact check of every version.** With `EDITORIAL_FACT_CHECK_ENABLED` on, the
+  fact-checker reads every version the editor reads, in every round; a version is
+  ready only when the editor approves it and its own fact-check came back readable
+  without a claim the sources do not carry. Each agent's output is the next one's
+  input: issues carry ids, the fact-checker gets the editor's sourcing doubts as
+  hints, the author gets both agents' issues plus the claims the sources confirm,
+  the next editor reports which issues were fixed
+  (`openspec/changes/editorial-chain-handoff-v1`, `app/editorial_chain.py`). A
+  doubt the model raises from its own knowledge is advisory and shown to the
+  moderator without blocking. There is no external verification in this service,
+  so a plausible error faithfully copied from a source will not be caught.
 - **Reviewer model.** `EDITORIAL_REVIEW_PROVIDER=same` reviews with the model
   that wrote the post; naming a different provider gives a stronger review but
   needs that provider's credentials, and falls back to the author without them.
@@ -416,13 +422,15 @@ editor agent in that gap.
   the reason lands in `metadata_json.editorial_review_error`.
 - **Only reviewed versions ship.** When the loop breaks right after a revision,
   that unreviewed revision is dropped, so the published body always matches the
-  verdict the moderator sees.
+  verdict and the fact-check the moderator sees; the steps after the loop (rubric
+  prefix, length) are recorded beside them.
 - **Audit.** The protocol is stored in `metadata_json.editorial_review_json`
   (plus flat `editorial_review_verdict` / `_rounds` / `_ready` / `_error` keys)
   and rendered as a quality panel in the Editorial desk. Every exchange -- the
   prompt *and the agent's answer*, tagged with its round -- appears under
   "Generation prompts" as `editorial_review`, `editorial_fact_check` and
-  `editorial_revision` entries. `PromptLogEntry` gained `response` and `round`
+  `editorial_revision` entries, and the panel's "Цепочка проверки" lists the
+  rounds: whose version, the editor's verdict, the fact-checker's counts. `PromptLogEntry` gained `response` and `round`
   for this; drafts generated before the change have neither and render as they
   did.
 - **Scope.** Daily posts and the Sunday digest. The English edition is not
@@ -437,8 +445,8 @@ finished post may judge it worth more work, so **Editorial desk -> Дополн�
 lets them say how many cycles to spend.
 
 - **The count is a ceiling, not a quota.** The loop stops as soon as the editor
-  approves, so asking for three cycles on a text the editor passes on the second
-  costs two. The response and the console both report what was actually spent.
+  approves and the fact-check of that version is clean, so asking for three cycles
+  on a text that passes on the second costs two. The response and the console both report what was actually spent.
 - **Between 1 and 5 per request** (`MAX_MANUAL_REVIEW_ROUNDS`). The looser ceiling is
   deliberate: `EDITORIAL_REVIEW_MAX_ROUNDS` bounds a run nobody is watching, while this
   one is asked for by a person who is. Repeating the request is how you go further; the
@@ -446,9 +454,9 @@ lets them say how many cycles to spend.
 - **The evidence does not change.** The post is re-read against the sources it was
   written from -- this is another pass over the same material, not a new selection. The
   cover is left alone for the same reason: the review revises text.
-- **The fact-checker rejoins the cycle.** A manual run starts at round one, so the
-  grounding pass is eligible again on the same rule as during generation: it runs when
-  the editor doubts the sourcing.
+- **The fact-checker reads every version here too**, on the same rule as during
+  generation. On a stored post the evidence is the source headlines, so a claim a
+  headline cannot confirm comes back as a grounding issue rather than a silent pass.
 - **Russian is the source of truth.** When the text changes, the English edition is
   rebuilt after it. If that rebuild fails, the reviewed Russian text still stands and
   the response says the English edition is behind, rather than discarding the work.
