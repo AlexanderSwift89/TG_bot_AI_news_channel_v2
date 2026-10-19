@@ -286,7 +286,9 @@ def test_legacy_suspended_draft_is_reconciled_and_reopenable(
         (draft.draft_id,),
     ).fetchone()
     assert row["state"] == "superseded"
-    assert 900 <= len(row["body_ru"]) <= 1400
+    # The state and the links are upgraded; the text is not touched
+    # (`openspec/changes/startup-keeps-material-text-v1`).
+    assert row["body_ru"] == "Очень длинный текст. " * 300
     links = json.loads(row["source_links_json"])
     assert all(link["title"] != link["url"] for link in links)
     assert "reopen" in service.actions_for_state(row["state"])

@@ -100,7 +100,7 @@
 | R-57 | открыто | `runtime-config.js` заливается первым | N-32 |
 | R-58 | открыто, хуже | `edit_weekly_digest` — новая копия `edit_draft` | N-21 |
 | R-59 | частично | 1 шаг из 7: `api/web.py`, `api/feeds.py`; в `build_app()` 109 декораторов | **N-20** |
-| R-60 | частично | `migrations.py` есть; `_reconcile_persisted_data` по-прежнему безусловна | 03 шаг 16 |
+| R-60 | частично | `migrations.py` есть; `_reconcile_persisted_data` по-прежнему безусловна; 2026-10-19 из неё убран цикл `enforce_body_length` по текстам материалов (change `startup-keeps-material-text-v1`) | 03 шаг 16 |
 
 ---
 

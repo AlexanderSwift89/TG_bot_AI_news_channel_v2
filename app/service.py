@@ -897,27 +897,15 @@ class AINewsService:
                     f"UPDATE {table} SET source_links_json = ? WHERE rowid = ?",
                     (json.dumps(enriched, ensure_ascii=False), row["_rowid"]),
                 )
-        for table in ("post_drafts", "published_posts"):
-            rows = self.db.conn.execute(
-                f"SELECT rowid AS _rowid, body_ru, body_en FROM {table}"
-            ).fetchall()
-            for row in rows:
-                body = self.generator.enforce_body_length(row["body_ru"])
-                if body != row["body_ru"]:
-                    self.db.conn.execute(
-                        f"UPDATE {table} SET body_ru = ? WHERE rowid = ?",
-                        (body, row["_rowid"]),
-                    )
-                # Rows written before the bilingual feature keep `body_en` NULL and
-                # are never translated here: startup must not call a provider.
-                if not row["body_en"]:
-                    continue
-                body_en = self.generator.enforce_body_length(row["body_en"], language="en")
-                if body_en != row["body_en"]:
-                    self.db.conn.execute(
-                        f"UPDATE {table} SET body_en = ? WHERE rowid = ?",
-                        (body_en, row["_rowid"]),
-                    )
+        # The bodies are deliberately left alone. This loop used to pass every
+        # `post_drafts` and `published_posts` body through `enforce_body_length`
+        # with the `.env` range on every start. Every row an older version wrote
+        # was normalised by the first start that ran it, so all the loop still
+        # did was break promises: a moderator's text `edit_draft` stores as
+        # typed was padded or cut on the next deploy, published site text
+        # changed with it, and a post written under an owner's own length range
+        # would be cut back to the `.env` maximum
+        # (`openspec/changes/startup-keeps-material-text-v1`).
         self.db.conn.commit()
 
     def resolve_source_links_json(self, value: str | None) -> list[SourceLink]:
