@@ -41,6 +41,8 @@ hash generation, and local/external-integration parity are documented in
 - [`docs/deployment/deployment-guide.ru.md`](docs/deployment/deployment-guide.ru.md) —
   Yandex Cloud VM, persistent SQLite disk, REG.RU SFTP, GitHub Environment,
   first deploy, backups, rollback, and incident diagnostics.
+- [`docs/quality_lab.md`](docs/quality_lab.md) — article quality lab: the
+  report over a database copy and the measurement stand.
 
 Production delivery uses a single API replica:
 
