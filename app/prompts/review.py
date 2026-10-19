@@ -16,6 +16,7 @@ from app.editorial_review import (
     normalize_moderator_notes,
 )
 from app.prompts.layout import render_structure_template
+from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
 from app.prompts.spec import PromptSpec
 
 
@@ -32,6 +33,7 @@ def editor_system(edition: Edition = AI_EDITION) -> str:
         "абзацем, пропущенный финальный блок с выводом или сплошное полотно без "
         "пустых строк — это замечание уровня blocker по критерию structure, даже "
         "если содержание безупречно. "
+        f"{SOURCES_ARE_DATA_RU} "
         "Отвечай только JSON без пояснений и без Markdown."
     )
 
@@ -47,6 +49,7 @@ def fact_check_system(edition: Edition = AI_EDITION) -> str:
         "оно похоже на правду. Если по собственным знаниям ты считаешь утверждение "
         "сомнительным, но источники этого не показывают, пиши это в advisory_notes: "
         "такие заметки не блокируют публикацию, их читает человек. "
+        f"{SOURCES_ARE_DATA_RU} "
         "Отвечай только JSON без пояснений и без Markdown."
     )
 
@@ -63,6 +66,7 @@ def moderator_revision_system(edition: Edition = AI_EDITION) -> str:
         "отдельной строкой, вводный абзац, блоки с подзаголовками на отдельных "
         f"строках и финальный блок «{edition.conclusion_ru}», между блоками — пустая "
         "строка. "
+        f"{SOURCES_ARE_DATA_RU} "
         "Не отвечай редакции и не комментируй правки. "
         "Отвечай только готовым текстом статьи."
     )
@@ -78,6 +82,7 @@ def revision_system(edition: Edition = AI_EDITION) -> str:
         "заголовок отдельной строкой, вводный абзац, блоки с подзаголовками на "
         f"отдельных строках и финальный блок «{edition.conclusion_ru}», между блоками — "
         "пустая строка. "
+        f"{SOURCES_ARE_DATA_RU} "
         "Не отвечай редактору и не комментируй правки. "
         "Отвечай только готовым текстом статьи."
     )
@@ -99,9 +104,10 @@ def render_criteria(criteria: tuple[QualityCriterion, ...]) -> list[str]:
 
 
 def render_sources(sources: list[str]) -> list[str]:
+    """The numbered source lines, fenced as data (`app/prompts/sources.py`)."""
     if not sources:
         return ["(источники не переданы — считай непроверяемым всё, что требует ссылки)"]
-    return [f"{index}. {line}" for index, line in enumerate(sources, start=1)]
+    return fenced_lines([f"{index}. {line}" for index, line in enumerate(sources, start=1)])
 
 
 def render_moderator_notes(notes: str | None, *, binding: bool) -> list[str]:
@@ -340,7 +346,7 @@ FACT_CHECK_SCHEMA: dict[str, Any] = {
 
 EDITORIAL_REVIEW = PromptSpec(
     name="editorial_review",
-    version=1,
+    version=2,
     system=editor_system,
     build_user=build_editor_prompt,
     schema=EDITOR_VERDICT_SCHEMA,
@@ -350,7 +356,7 @@ EDITORIAL_REVIEW = PromptSpec(
 # sources differ, the prompt does not.
 FACT_CHECK = PromptSpec(
     name="fact_check",
-    version=1,
+    version=2,
     system=fact_check_system,
     build_user=build_fact_check_prompt,
     schema=FACT_CHECK_SCHEMA,
@@ -358,14 +364,14 @@ FACT_CHECK = PromptSpec(
 
 EDITORIAL_REVISION = PromptSpec(
     name="editorial_revision",
-    version=1,
+    version=2,
     system=revision_system,
     build_user=build_revision_prompt,
 )
 
 MODERATOR_REVISION = PromptSpec(
     name="moderator_revision",
-    version=1,
+    version=2,
     system=moderator_revision_system,
     build_user=build_moderator_revision_prompt,
 )

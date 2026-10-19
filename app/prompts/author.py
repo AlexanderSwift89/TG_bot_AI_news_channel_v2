@@ -14,6 +14,7 @@ from app.editorial_review import (
 )
 from app.models import NormalizedNewsItem
 from app.prompts.layout import render_structure_template
+from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
 from app.prompts.spec import PromptSpec
 
 
@@ -48,6 +49,7 @@ def post_summary_system(edition: Edition = AI_EDITION) -> str:
         "Не перечисляй URL и не используй маркированные или нумерованные списки. "
         "Используй обычный текст без Markdown-разметки: "
         "не добавляй **, __, #, обратные кавычки и другие служебные маркеры. "
+        f"{SOURCES_ARE_DATA_RU} "
         "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
     )
 
@@ -85,18 +87,21 @@ def build_post_summary_prompt(
         "",
         "Новости:",
     ]
+    news_start = len(lines)
     for idx, item in enumerate(items, start=1):
         snippet = " ".join((item.summary or "").split())
         if len(snippet) > 400:
             snippet = f"{snippet[:397]}..."
         extra = f" Кратко: {snippet}" if snippet else ""
         lines.append(f"{idx}. [{item.language}] {item.title}.{extra}")
-    return "\n".join(lines)
+
+    # The news lines are the one part a feed wrote: fenced as data (R-50).
+    return "\n".join([*lines[:news_start], *fenced_lines(lines[news_start:])])
 
 
 POST_SUMMARY = PromptSpec(
     name="post_summary",
-    version=1,
+    version=2,
     system=post_summary_system,
     build_user=build_post_summary_prompt,
 )
@@ -110,7 +115,7 @@ def build_empty_post_note(*, topic_label: str) -> str:
 # the audit trail records the author's prompt with this in place of the news.
 POST_SUMMARY_EMPTY = PromptSpec(
     name="post_summary_empty",
-    version=1,
+    version=2,
     system=post_summary_system,
     build_user=build_empty_post_note,
 )
@@ -138,6 +143,7 @@ def digest_system(edition: Edition = AI_EDITION) -> str:
         "Никаких маркированных и нумерованных списков. "
         "Используй обычный текст без Markdown-разметки: не добавляй **, __, #, "
         "обратные кавычки и другие служебные маркеры. "
+        f"{SOURCES_ARE_DATA_RU} "
         "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
     )
 
@@ -168,14 +174,13 @@ def build_weekly_digest_prompt(
         "",
         "Опубликованные посты недели:",
     ]
-    for idx, body in enumerate(bodies, start=1):
-        lines.append(f"{idx}. {body}")
-    return "\n".join(lines)
+    posts = [f"{idx}. {body}" for idx, body in enumerate(bodies, start=1)]
+    return "\n".join([*lines, *fenced_lines(posts)])
 
 
 WEEKLY_DIGEST = PromptSpec(
     name="weekly_digest",
-    version=1,
+    version=2,
     system=digest_system,
     build_user=build_weekly_digest_prompt,
 )
