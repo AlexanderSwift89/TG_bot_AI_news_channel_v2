@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.edition import AI_EDITION, Edition
 from app.models import NormalizedNewsItem
-from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
+from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines, source_line
 from app.prompts.spec import PromptSpec
 
 if TYPE_CHECKING:  # pragma: no cover - typing only; `app.knowledge` imports the package
@@ -49,13 +49,7 @@ def build_knowledge_prompt(
     max_chars: int,
     edition: Edition = AI_EDITION,
 ) -> str:
-    news: list[str] = []
-    for idx, item in enumerate(items, start=1):
-        snippet = " ".join((item.summary or "").split())
-        if len(snippet) > 400:
-            snippet = f"{snippet[:397]}..."
-        extra = f" Кратко: {snippet}" if snippet else ""
-        news.append(f"{idx}. [{item.language}] {item.title}.{extra}")
+    news = [f"{idx}. {source_line(item)}" for idx, item in enumerate(items, start=1)]
     return "\n".join(
         [
             f"Подготовь лист знаний для статьи по теме: {topic_label}. "

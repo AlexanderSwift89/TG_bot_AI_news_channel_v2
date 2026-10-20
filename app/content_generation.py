@@ -105,6 +105,7 @@ from app.prompts import (
 )
 from app.prompts.repair import repair_request
 from app.prompts.review import editor_verdict_schema
+from app.prompts.sources import source_line
 from app.time_utils import utc_now_naive
 from app.usage_tracking import (
     UsageRecord,
@@ -2127,14 +2128,7 @@ class ContentGenerator:
     @staticmethod
     def _source_digest(items: list[NormalizedNewsItem]) -> list[str]:
         """Source lines the editor and the fact-checker verify the body against."""
-        lines: list[str] = []
-        for item in items:
-            snippet = " ".join((item.summary or "").split())
-            if len(snippet) > 400:
-                snippet = f"{snippet[:397]}..."
-            extra = f" Кратко: {snippet}" if snippet else ""
-            lines.append(f"[{item.language}] {item.title}.{extra}")
-        return lines
+        return [source_line(item) for item in items]
 
     @staticmethod
     def source_digest_from_links(links: list[SourceLink]) -> list[str]:

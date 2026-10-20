@@ -16,7 +16,7 @@ from app.editorial_review import (
 from app.models import NormalizedNewsItem
 from app.prompts.knowledge import render_knowledge_block
 from app.prompts.layout import render_block_budget, render_structure_template
-from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
+from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines, source_line
 from app.prompts.spec import PromptSpec
 from app.prompts.voice import analysis_frame_for, voice_for
 
@@ -122,12 +122,7 @@ def build_post_summary_prompt(
         "Новости:",
     ]
     news_start = len(lines)
-    for idx, item in enumerate(items, start=1):
-        snippet = " ".join((item.summary or "").split())
-        if len(snippet) > 400:
-            snippet = f"{snippet[:397]}..."
-        extra = f" Кратко: {snippet}" if snippet else ""
-        lines.append(f"{idx}. [{item.language}] {item.title}.{extra}")
+    lines += [f"{idx}. {source_line(item)}" for idx, item in enumerate(items, start=1)]
 
     # The news lines are the one part a feed wrote: fenced as data (R-50).
     return "\n".join([*lines[:news_start], *fenced_lines(lines[news_start:])])
