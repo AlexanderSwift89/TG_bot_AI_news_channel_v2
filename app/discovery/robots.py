@@ -9,10 +9,12 @@ the snippet of the search result: the caller decides, this module says which.
 A refusal addressed to somebody else's AI crawler is recorded, so its share can
 be measured (stage of optimisation), and binds nobody.
 
-**Why not `urllib.robotparser`.** It takes the *first* rule that matches in
-the order of the file, where RFC 9309 §2.2.2 takes the *longest* -- with
-`Disallow: /news` before `Allow: /news/today`, it closes what the site opened;
-it knows neither `*` nor `$`; and it reads the file with a bare `urlopen` --
+**Why not `urllib.robotparser`.** Before CPython gh-138907 (2026; in the
+releases of 3.13 and 3.14 that followed, not in 3.11, the image's) it takes
+the *first* rule that matches in the order of the file, where RFC 9309 §2.2.2
+takes the *longest* -- with `Disallow: /news` before `Allow: /news/today`, it
+closes what the site opened -- and knows neither `*` nor `$`: one site would be
+read two ways by two releases. And it reads the file with a bare `urlopen` --
 whatever proxy the environment names, no limit on the body, no check of the
 address. Here the file comes through the fetcher, through every gate of step
 2.3a (`app/discovery/fetcher.py`), and this module only reads text.
