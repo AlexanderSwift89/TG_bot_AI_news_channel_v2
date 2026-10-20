@@ -44,6 +44,7 @@ from app.editorial_review import (
     criteria_for,
     messenger_criteria,
 )
+from app.knowledge import KnowledgeFact, KnowledgeSheet, KnowledgeTerm
 from app.prompts import CATALOGUE, PromptSpec
 from tests._prompt_trail import (
     AI_FIXTURE,
@@ -117,6 +118,28 @@ ISSUES = [
     ReviewIssue(criterion="grounding", severity="blocker", problem="цифры нет в источниках", fix="опереться на источник"),
     ReviewIssue(criterion="language", severity="minor", problem="калька с английского", advisory=True),
 ]
+# A knowledge sheet as the veto leaves it (`app/knowledge.py`).
+KNOWLEDGE = KnowledgeSheet(
+    facts=[KnowledgeFact(1, "Агенты закрывают 40% обращений без оператора")],
+    context=["Агент на базе LLM сам выбирает инструмент и шаг, а не только отвечает текстом."],
+    terms=[KnowledgeTerm("RAG", "поиск по своей базе перед ответом модели")],
+    implications=["Журнал действий агента становится условием внедрения."],
+    angle="Агенты выходят из пилотов туда, где их действия можно проверить.",
+    questions=["Сколько стоит сопровождение агента?"],
+)
+
+# What a round of the chain hands the next one (`app/editorial_chain.py`).
+CHAIN_ISSUES = [
+    ReviewIssue(criterion="specificity", severity="major", problem="вывод повторяет ввод", fix="новый вывод", id="r1-e1"),
+    ReviewIssue(
+        criterion="grounding",
+        severity="blocker",
+        problem="«рынок вырос втрое» — unsupported",
+        fix="убрать",
+        origin="fact_check",
+        id="r1-f1",
+    ),
+]
 
 
 def _examples() -> dict[str, list[Example]]:
@@ -132,10 +155,26 @@ def _examples() -> dict[str, list[Example]]:
             ({}, {"topic_label": fixture.label_ru, "keywords": [], "limit": 6, "items": items}),
         ],
         "topic_selection_local": [({}, {"topic": fixture.topic, "limit": 6, "keywords": ["LLM", "агент"]})],
-        "post_summary": [({}, {**post, "items": items})],
+        "post_knowledge": [({}, {**post, "items": items})],
+        "post_summary": [
+            ({}, {**post, "items": items}),
+            ({}, {**post, "items": items, "knowledge": KNOWLEDGE}),
+            # A long range the owner chose: paragraphs per block (`app/body_length.py`).
+            ({}, {**post, "items": items, "min_chars": 4700, "max_chars": 5000, "paragraphs_per_block": 3}),
+        ],
         "post_summary_empty": [({}, {"topic_label": fixture.label_ru})],
         "weekly_digest": [
             ({}, {"bodies": list(fixture.digest_posts), "week_key": WEEK_KEY, "min_chars": 900, "max_chars": 1400}),
+            (
+                {},
+                {
+                    "bodies": list(fixture.digest_posts),
+                    "week_key": WEEK_KEY,
+                    "min_chars": 3000,
+                    "max_chars": 3600,
+                    "paragraphs_per_block": 2,
+                },
+            ),
         ],
         "editorial_review": [
             (
@@ -161,18 +200,80 @@ def _examples() -> dict[str, list[Example]]:
                     "digest": True,
                 },
             ),
+            (
+                {},
+                {
+                    **review,
+                    "body": fixture.post,
+                    "checks": CHECKS,
+                    "criteria": QUALITY_CRITERIA,
+                    "min_score": 4,
+                    "previous_issues": CHAIN_ISSUES[:1],
+                    "previous_fact_check": ["рынок вырос втрое"],
+                },
+            ),
+            (
+                {},
+                {
+                    **review,
+                    "body": fixture.post,
+                    "checks": CHECKS,
+                    "criteria": QUALITY_CRITERIA,
+                    "min_score": 4,
+                    "min_chars": 3000,
+                    "max_chars": 3600,
+                    "paragraphs_per_block": 2,
+                },
+            ),
         ],
         "fact_check": [
             ({}, {"body": fixture.post, "sources": SOURCES}),
             ({}, {"body": fixture.post, "sources": []}),
+            (
+                {},
+                {
+                    "body": fixture.post,
+                    "sources": SOURCES,
+                    "editor_issues": ISSUES[:1],
+                    "previous_blockers": ["рынок вырос втрое"],
+                },
+            ),
+            ({}, {"body": fixture.post, "sources": SOURCES, "background": KNOWLEDGE.context}),
         ],
         "editorial_revision": [
             ({}, {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "moderator_notes": MODERATOR_NOTES}),
             ({}, {**review, "body": fixture.digest, "issues": [], "criteria": DIGEST_QUALITY_CRITERIA, "digest": True}),
+            (
+                {},
+                {
+                    **review,
+                    "body": fixture.post,
+                    "issues": CHAIN_ISSUES,
+                    "criteria": QUALITY_CRITERIA,
+                    "verified_claims": ["40% обращений без оператора"],
+                    "unverifiable_claims": ["окупаемость за квартал"],
+                },
+            ),
+            (
+                {},
+                {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "paragraphs_per_block": 2},
+            ),
+            (
+                {},
+                {**review, "body": fixture.post, "issues": ISSUES, "criteria": QUALITY_CRITERIA, "knowledge_context": KNOWLEDGE.context},
+            ),
         ],
         "moderator_revision": [
             ({}, {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA}),
             ({}, {**review, "body": fixture.digest, "notes": MODERATOR_NOTES, "criteria": DIGEST_QUALITY_CRITERIA, "digest": True}),
+            (
+                {},
+                {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA, "paragraphs_per_block": 2},
+            ),
+            (
+                {},
+                {**review, "body": fixture.post, "notes": MODERATOR_NOTES, "criteria": QUALITY_CRITERIA, "knowledge_context": KNOWLEDGE.context},
+            ),
         ],
         "translation": [({}, {"body_ru": fixture.post, "min_chars": 900, "max_chars": 1400})],
         "source_titles_translation": [({}, {"titles": [item.title for item in items]})],
@@ -200,6 +301,19 @@ def _examples() -> dict[str, list[Example]]:
                 {},
                 {"body": fixture.messenger, "topic_label": "", "canonical": "", "checks": [], "limit_chars": 700, "min_score": 4},
             ),
+            (
+                {},
+                {
+                    "body": fixture.messenger,
+                    "topic_label": fixture.label_ru,
+                    "canonical": fixture.post,
+                    "checks": CHECKS,
+                    "limit_chars": 700,
+                    "min_score": 4,
+                    "previous_issues": CHAIN_ISSUES[:1],
+                    "previous_fact_check": ["рынок вырос втрое"],
+                },
+            ),
         ],
         "messenger_editorial_revision": [
             (
@@ -207,6 +321,17 @@ def _examples() -> dict[str, list[Example]]:
                 {"body": fixture.messenger, "topic_label": fixture.label_ru, "canonical": fixture.post, "issues": ISSUES, "limit_chars": 700},
             ),
             ({}, {"body": fixture.messenger, "topic_label": "", "canonical": "", "issues": [], "limit_chars": 700}),
+            (
+                {},
+                {
+                    "body": fixture.messenger,
+                    "topic_label": fixture.label_ru,
+                    "canonical": fixture.post,
+                    "issues": CHAIN_ISSUES,
+                    "limit_chars": 700,
+                    "verified_claims": ["40% обращений без оператора"],
+                },
+            ),
         ],
         "image_prompt": [
             ({}, {"topic_label": fixture.label_ru, "post_text": fixture.post, "guidance": COVER_GUIDANCE}),
@@ -357,9 +482,9 @@ def test_the_catalogue_names_every_prompt_once() -> None:
     # notes it logs in a prompt's place included; the vote of the topic
     # policy (step DS-1.5), the brief of a topic (step DS-1.6), the plan of
     # queries (step DS-2.7), the grades and the pairs of the grey zone (step
-    # DS-3.3). A count that drops means a prompt left the catalogue for
-    # somewhere it is not versioned.
-    assert len(CATALOGUE) == 22
+    # DS-3.3) and the knowledge sheet (`post-knowledge-sheet-v1`). A count that
+    # drops means a prompt left the catalogue for somewhere it is not versioned.
+    assert len(CATALOGUE) == 23
     for name, spec in CATALOGUE.items():
         assert isinstance(spec, PromptSpec)
         assert spec.name == name

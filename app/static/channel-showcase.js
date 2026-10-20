@@ -204,6 +204,15 @@
   var CONCLUSION_AT_LINE_START =
     /^(Что (?:это|всё это) значит(?: для [а-яё]+)?)[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])/gm;
   var INLINE_HEADING = /^([^.!?:\n]{8,69}:)[ \t]+(\S[^\n]{40,})$/;
+  var HEADLINE_MAX = 120;
+  var SENTENCE_INSIDE = /[.!?…][ \t]+\S/;
+
+  // `looksLikeDisplayHeadline` in `app.js` (`headline-title-case-v1`).
+  function looksLikeHeadline(line) {
+    var value = line.trim();
+    return Boolean(value) && value.length <= HEADLINE_MAX
+      && !/[.!…,;:]$/.test(value) && !SENTENCE_INSIDE.test(value);
+  }
 
   function isSubheading(line) {
     var value = line.trim();
@@ -245,7 +254,8 @@
         var inline = line.match(INLINE_HEADING);
         if (inline && inline[1].replace(/:$/, "").indexOf(" ") >= 0) {
           var remainder = inline[2].trim();
-          var keepHeadline = blockIndex === 0 && remainder && remainder[0] === remainder[0].toUpperCase();
+          var keepHeadline = blockIndex === 0
+            && (looksLikeHeadline(line) || (remainder && remainder[0] === remainder[0].toUpperCase()));
           if (!keepHeadline) {
             flush();
             blocks.push(inline[1].trim());

@@ -374,6 +374,18 @@ FACT_CHECK = json.dumps(
     ensure_ascii=False,
 )
 
+# The ledger of a version with nothing to object to: the fact-checker reads
+# every version since the chain change (`app/editorial_chain.py`).
+FACT_CHECK_CLEAN = json.dumps(
+    {
+        "claims": [
+            {"claim": "цифра во вводном абзаце", "status": "supported", "source": "1", "note": ""},
+        ],
+        "advisory_notes": [],
+    },
+    ensure_ascii=False,
+)
+
 MESSENGER_FACT_CHECK = json.dumps(
     {
         "claims": [
@@ -390,15 +402,44 @@ MESSENGER_FACT_CHECK = json.dumps(
 )
 
 
+MESSENGER_FACT_CHECK_CLEAN = json.dumps(
+    {
+        "claims": [
+            {"claim": "40% типовых обращений", "status": "supported", "source": "1", "note": ""},
+        ],
+        "advisory_notes": [],
+    },
+    ensure_ascii=False,
+)
+
+
+def knowledge_sheet(fixture: TrailFixture) -> str:
+    """The researcher's sheet for a fixture: a fact its first source carries, plain context."""
+
+    first = fixture.items[0]
+    return json.dumps(
+        {
+            "facts": [{"source": 1, "fact": first.summary}],
+            "context": ["Тема дня объясняется через то, как меняется ежедневная работа команд."],
+            "terms": [{"term": "пилот", "explain": "проба на части процесса до полного внедрения"}],
+            "implications": ["Решение о внедрении принимают по измеримому результату."],
+            "angle": "Новое приживается там, где результат можно измерить.",
+            "questions": ["Что меняется для тех, кто внедряет?"],
+        },
+        ensure_ascii=False,
+    )
+
+
 def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
     """The model's answers per scenario, per kind, in the order they are asked for."""
 
     return {
         "post_day": {
             "topic_selection": ['{"selected_indices": [1, 2, 3, 4]}'],
+            "post_knowledge": [knowledge_sheet(fixture)],
             "post_summary": [fixture.post],
             "editorial_review": [REVISE_GROUNDING, APPROVE],
-            "editorial_fact_check": [FACT_CHECK],
+            "editorial_fact_check": [FACT_CHECK, FACT_CHECK_CLEAN],
             "editorial_revision": [fixture.post_revised],
             "source_titles_translation": [fixture.titles_json],
             "post_translation": [fixture.english],
@@ -407,11 +448,13 @@ def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
         "desk_review": {
             "moderator_revision": [fixture.post_revised],
             "editorial_review": [REVISE_SPECIFICITY, APPROVE],
+            "editorial_fact_check": [FACT_CHECK_CLEAN],
             "editorial_revision": [fixture.post_revised],
         },
         "digest": {
             "weekly_digest": [fixture.digest],
             "editorial_review": [REVISE_DIGEST, APPROVE],
+            "editorial_fact_check": [FACT_CHECK_CLEAN],
             "editorial_revision": [fixture.digest_revised],
             "digest_translation": [fixture.digest_english],
             "image_prompt": [fixture.digest_cover],
@@ -419,7 +462,7 @@ def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
         "channels": {
             "surface_adapt_max": [fixture.messenger_long, fixture.messenger],
             "messenger_editorial_review": [REVISE_GROUNDING, APPROVE],
-            "messenger_editorial_fact_check": [MESSENGER_FACT_CHECK],
+            "messenger_editorial_fact_check": [MESSENGER_FACT_CHECK, MESSENGER_FACT_CHECK_CLEAN],
             "messenger_editorial_revision": [fixture.messenger_revised],
             "surface_adapt_dzen": [fixture.dzen],
         },

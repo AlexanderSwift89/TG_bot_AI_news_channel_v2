@@ -73,7 +73,9 @@ DEFAULT_STAGE_SECONDS: dict[str, float] = {
     STAGE_SOURCES: 8.0,
     STAGE_SELECT: 15.0,
     STAGE_WRITE: 45.0,
-    STAGE_REVIEW: 60.0,
+    # The fact-checker reads every version since the chain change, one more
+    # call per round (`app/editorial_chain.py`).
+    STAGE_REVIEW: 90.0,
     STAGE_TRANSLATE_SOURCES: 10.0,
     STAGE_TRANSLATE: 30.0,
     STAGE_COVER: 40.0,
@@ -89,9 +91,11 @@ PROVIDER_SPEED_FACTOR: dict[str, float] = {
 PROMPT_KIND_STAGES: dict[str, str] = {
     "topic_selection": STAGE_SELECT,
     "post_summary": STAGE_WRITE,
+    "post_knowledge": STAGE_WRITE,
     "weekly_digest": STAGE_WRITE,
     "moderator_revision": STAGE_REVIEW,
     "editorial_review": STAGE_REVIEW,
+    "editorial_fact_check": STAGE_REVIEW,
     "editorial_revision": STAGE_REVIEW,
     "messenger_editorial_review": STAGE_REVIEW,
     "messenger_editorial_fact_check": STAGE_REVIEW,

@@ -9,7 +9,7 @@ from app.models import NormalizedNewsItem
 from app.prompts.spec import PromptSpec, fixed
 
 TOPIC_SELECTION_SYSTEM_PROMPT = (
-    "Ты отбираешь релевантные новости по теме. "
+    "Ты отбираешь релевантные новости по теме и ранжируешь их. "
     "Набирай широкий двуязычный пул, а не три-четыре лучших. "
     "Ответ только JSON без пояснений."
 )
@@ -37,6 +37,8 @@ def build_topic_selection_prompt(
         f"не меньше, чем есть среди кандидатов, и не больше {limit}.",
         "Не отбрасывай англоязычные карточки: если среди кандидатов есть оба "
         "языка, выборка должна содержать оба.",
+        "Перечисли индексы по убыванию релевантности: первым — самый близкий к теме; "
+        "новость не по теме не включай, даже если кандидатов мало.",
         "Верни строго JSON: {\"selected_indices\":[...]}",
         "Используй целые индексы в диапазоне 1..N, без кавычек вокруг чисел.",
         "",
@@ -58,7 +60,7 @@ TOPIC_SELECTION_SCHEMA: dict[str, Any] = {
 
 TOPIC_SELECTION = PromptSpec(
     name="topic_selection",
-    version=1,
+    version=2,
     system=fixed(TOPIC_SELECTION_SYSTEM_PROMPT),
     build_user=build_topic_selection_prompt,
     schema=TOPIC_SELECTION_SCHEMA,

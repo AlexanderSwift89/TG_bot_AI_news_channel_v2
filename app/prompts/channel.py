@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from app.edition import AI_EDITION, Edition
 from app.editorial_review import MESSENGER_QUALITY_CRITERIA, QualityCriterion, ReviewIssue
 from app.prompts.layout import render_messenger_structure_template
-from app.prompts.review import EDITOR_VERDICT_SCHEMA, render_criteria
+from app.prompts.review import EDITOR_VERDICT_SCHEMA, render_criteria, render_issue_line
 from app.prompts.spec import PromptSpec
 
 
@@ -140,6 +142,8 @@ def messenger_editor_system(edition: Edition = AI_EDITION) -> str:
         "исправить за один заход. Замечание без конкретной цитаты и без "
         "предложенного исправления бесполезно. Не придирайся к стилю ради "
         "придирки: если материал готов, так и скажи. "
+        "Если в задании есть замечания прошлого раунда или нарушения, найденные фактчекером, "
+        "всё равно перечитай текст целиком; по каждому прошлому замечанию скажи, исправлено ли оно. "
         "Вёрстку проверяй так же строго, как факты: нет заголовка отдельной "
         "строкой, тезисы склеены без пустой строки, тезис без эмодзи в начале или "
         "их не три–пять — это замечание уровня blocker по критерию structure. "
@@ -154,6 +158,8 @@ def messenger_revision_system(edition: Edition = AI_EDITION) -> str:
         "со списком замечаний. Выпусти исправленную версию: устрани каждое "
         "замечание, сохрани факты и вывод, не переписывай материал с нуля. "
         "Не выдумывай новых фактов — работай только с каноническим текстом с сайта. "
+        "Утверждения, которые фактчекер подтвердил, сохрани по смыслу; то, чего нет в каноне, "
+        "убери; новых цифр, дат, имён и названий не добавляй. "
         "Исправленная версия: заголовок первой строкой, затем три–пять тезисов, "
         "каждый с новой строки с эмодзи и пробела в начале, между тезисами ровно "
         "одна пустая строка. Без Markdown, без URL, без списка источников. "
@@ -176,9 +182,32 @@ def build_messenger_editor_prompt(
     limit_chars: int,
     min_score: int,
     criteria: tuple[QualityCriterion, ...] = MESSENGER_QUALITY_CRITERIA,
+    previous_issues: Sequence[ReviewIssue] = (),
+    previous_fact_check: Sequence[str] = (),
 ) -> str:
+    """The channel editor's prompt; a later round carries what the last one handed on."""
     score_shape = ", ".join(
         f'"{criterion.key}": 1-5' for criterion in criteria
+    )
+    history: list[str] = []
+    if previous_issues:
+        history += [
+            "",
+            "Замечания прошлого раунда, которые автор должен был исправить "
+            "(по каждому укажи в resolved_issues, исправлено ли оно):",
+            *[render_issue_line(issue) for issue in previous_issues],
+        ]
+    if previous_fact_check:
+        history += [
+            "",
+            "Утверждения прошлой версии, которых фактчекер не нашёл в каноне "
+            "(проверь, что в тексте их больше нет):",
+            *[f"- «{claim}»" for claim in previous_fact_check],
+        ]
+    resolution_shape = (
+        [' "resolved_issues": [{"id": "<id замечания прошлого раунда>", "resolved": true}],']
+        if previous_issues
+        else []
     )
     return "\n".join(
         [
@@ -196,6 +225,7 @@ def build_messenger_editor_prompt(
             "",
             "Канонический текст с сайта — единственный допустимый источник фактов:",
             canonical or "(канон не передан — считай непроверяемым всё, что требует опоры)",
+            *history,
             "",
             "Проверяемый текст:",
             body,
@@ -205,6 +235,7 @@ def build_messenger_editor_prompt(
             f' "scores": {{{score_shape}}},',
             ' "issues": [{"criterion": "<ключ критерия>", "severity": "blocker|major|minor",'
             ' "problem": "<что именно не так, с цитатой>", "fix": "<что сделать автору>"}],',
+            *resolution_shape,
             ' "summary": "<одно предложение об общем состоянии короткой версии>"}',
             "",
             f"Ставь verdict=approve только если ни по одному критерию оценка не ниже {min_score} "
@@ -221,20 +252,30 @@ def build_messenger_revision_prompt(
     issues: list[ReviewIssue],
     limit_chars: int,
     criteria: tuple[QualityCriterion, ...] = MESSENGER_QUALITY_CRITERIA,
+    verified_claims: Sequence[str] = (),
 ) -> str:
+    """The short version's revision: the channel editor's, the fact-checker's and Python's issues."""
     actionable = [issue for issue in issues if not issue.advisory]
-    issue_lines = [
-        f"- [{issue.severity}] {issue.criterion}: {issue.problem}"
-        + (f" → {issue.fix}" if issue.fix else "")
-        for issue in actionable
-    ] or ["- (замечаний нет, доведи текст до требований ниже)"]
+    issue_lines = [render_issue_line(issue) for issue in actionable] or [
+        "- (замечаний нет, доведи текст до требований ниже)"
+    ]
+    ledger = (
+        [
+            "",
+            "Утверждения, которые фактчекер подтвердил каноном (сохрани их смысл):",
+            *[f"- «{claim}»" for claim in verified_claims],
+        ]
+        if verified_claims
+        else []
+    )
     return "\n".join(
         [
             f"Выпусти исправленную короткую версию для канала. Тема: {topic_label}.",
             f"Весь ответ должен уместиться в {limit_chars} знаков.",
             "",
-            "Замечания редактора, которые нужно устранить:",
+            "Замечания редактора и фактчекера, которые нужно устранить:",
             *issue_lines,
+            *ledger,
             "",
             "Требования, которые должны остаться выполненными:",
             *render_criteria(criteria),
@@ -254,7 +295,7 @@ def build_messenger_revision_prompt(
 
 MESSENGER_REVIEW = PromptSpec(
     name="messenger_editorial_review",
-    version=1,
+    version=2,
     system=messenger_editor_system,
     build_user=build_messenger_editor_prompt,
     schema=EDITOR_VERDICT_SCHEMA,
@@ -262,7 +303,7 @@ MESSENGER_REVIEW = PromptSpec(
 
 MESSENGER_REVISION = PromptSpec(
     name="messenger_editorial_revision",
-    version=1,
+    version=2,
     system=messenger_revision_system,
     build_user=build_messenger_revision_prompt,
 )
