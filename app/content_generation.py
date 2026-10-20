@@ -20,6 +20,15 @@ from app.body_length import (
 )
 from app.config import Settings
 from app.dedup import source_link_language, unique_news_items, unique_source_links
+from app.dossier import (
+    MIN_QUESTIONS,
+    REASON_NO_SHEET,
+    REASON_THIN_SOURCES,
+    AuthorDossier,
+    dossier_sources,
+    parse_dossier,
+    thin_sources,
+)
 from app.edition import AI_EDITION, NEWS_EDITION, Edition, rubric_edition
 from app.editorial_chain import (
     CHAIN_PROTOCOL_VERSION,
@@ -94,7 +103,9 @@ from app.prompts import (
     MESSENGER_REVIEW,
     MESSENGER_REVISION,
     MODERATOR_REVISION,
+    POST_DOSSIER,
     POST_KNOWLEDGE,
+    POST_KNOWLEDGE_RESEARCH,
     POST_SUMMARY,
     POST_SUMMARY_EMPTY,
     SOURCE_TITLES,
@@ -211,6 +222,8 @@ STRUCTURED_CHAT_KINDS = frozenset(
         "editorial_review",
         "editorial_fact_check",
         "post_knowledge",
+        # The author's dossier (`post-author-dossier-v1`).
+        "post_dossier",
         "messenger_editorial_review",
         "messenger_editorial_fact_check",
         "topic_selection",
@@ -237,6 +250,7 @@ JSON_CHAT_KINDS = frozenset(
         "editorial_review",
         "editorial_fact_check",
         "post_knowledge",
+        "post_dossier",
         "messenger_editorial_review",
         "messenger_editorial_fact_check",
         "topic_selection",
@@ -297,6 +311,7 @@ LENGTH_SENSITIVE_KINDS = frozenset(
     {
         "post_summary",
         "post_knowledge",
+        "post_dossier",
         "weekly_digest",
         "editorial_review",
         "editorial_fact_check",
@@ -1265,6 +1280,10 @@ class ContentGenerator:
         # ran, what survived the veto, why it failed. Persisted as
         # `metadata_json.knowledge_json` and read back by a review of the draft.
         self.last_knowledge: dict[str, object] = {}
+        # The author's dossier of the last post (`app/dossier.py`): what
+        # survived the veto, or why there is none. Empty while the switch is
+        # off, so nothing is stored then (`metadata_json.dossier_json`).
+        self.last_dossier: dict[str, object] = {}
 
     def set_provider_overrides(
         self,
@@ -1634,6 +1653,7 @@ class ContentGenerator:
         self.last_content_error = None
         self.last_editorial_review = {}
         self.last_knowledge = {}
+        self.last_dossier = {}
         self.last_source_digest = []
         if not items:
             body = (
@@ -1654,7 +1674,10 @@ class ContentGenerator:
         self.last_source_digest = list(sources)
         if provider in LLM_TEXT_PROVIDERS:
             knowledge = self._generate_knowledge(items=items, topic=topic, provider=provider)
-            text = self._generate_via_llm(items=items, topic=topic, provider=provider, knowledge=knowledge)
+            dossier = self._generate_dossier(items=items, topic=topic, provider=provider, knowledge=knowledge)
+            text = self._generate_via_llm(
+                items=items, topic=topic, provider=provider, knowledge=knowledge, dossier=dossier
+            )
             if text:
                 self.last_content_provider = provider
                 reviewed = self.run_editorial_review(
@@ -3171,12 +3194,16 @@ class ContentGenerator:
             self.last_knowledge = {"enabled": False, "reason": REASON_DISABLED}
             return None
         edition = self._topic_edition(topic)
+        # With the author's dossier the sheet asks five questions of its thesis
+        # by key (`post-author-dossier-v1`, D1); the call kind stays the same.
+        research = self.settings.editorial_dossier_enabled
+        spec = POST_KNOWLEDGE_RESEARCH if research else POST_KNOWLEDGE
         answer = self._complete_text(
             provider=provider,
             kind="post_knowledge",
-            schema=POST_KNOWLEDGE.schema,
-            system_prompt=POST_KNOWLEDGE.system(edition),
-            user_prompt=POST_KNOWLEDGE.build_user(
+            schema=spec.schema,
+            system_prompt=spec.system(edition),
+            user_prompt=spec.build_user(
                 items=items,
                 topic_label=self.topic_label(topic),
                 min_chars=self.body_length.min_chars,
@@ -3184,7 +3211,7 @@ class ContentGenerator:
                 edition=edition,
             ),
         )
-        sheet = parse_knowledge(answer or "", items) if answer else None
+        sheet = parse_knowledge(answer or "", items, slots=research) if answer else None
         error = reason = ""
         if answer is None:
             reason = REASON_NO_ANSWER
@@ -3203,14 +3230,79 @@ class ContentGenerator:
         }
         return sheet
 
+    def _generate_dossier(
+        self,
+        items: list[NormalizedNewsItem],
+        topic: str,
+        provider: str,
+        knowledge: KnowledgeSheet | None,
+    ) -> AuthorDossier | None:
+        """The author's dossier: the thesis's questions answered from the sources (`post-author-dossier-v1`).
+
+        One structured call between the sheet and the author, only while
+        `EDITORIAL_DOSSIER_ENABLED` is on; its answer goes through the veto of
+        `app/dossier.py`. It sees the thesis, the questions and the sources the
+        sheet's facts cite -- never the facts themselves (D4). Any failure
+        leaves the author with the sheet and the sources, as before, and never
+        fails the post; without a sheet to question or a description to quote
+        (a regeneration from headlines) nothing is asked at all.
+        """
+        if not self.settings.editorial_dossier_enabled:
+            return None
+        questions = knowledge.slotted_questions() if knowledge is not None else []
+        if knowledge is None or not knowledge.angle or len(questions) < MIN_QUESTIONS:
+            self.last_dossier = {"enabled": True, "dossier": None, "error": "", "reason": REASON_NO_SHEET}
+            return None
+        sources = dossier_sources(knowledge, items)
+        if thin_sources(sources):
+            self.last_dossier = {"enabled": True, "dossier": None, "error": "", "reason": REASON_THIN_SOURCES}
+            return None
+        edition = self._topic_edition(topic)
+        answer = self._complete_text(
+            provider=provider,
+            kind="post_dossier",
+            schema=POST_DOSSIER.schema,
+            system_prompt=POST_DOSSIER.system(edition),
+            user_prompt=POST_DOSSIER.build_user(
+                sources=sources,
+                thesis=knowledge.angle,
+                questions=questions,
+                topic_label=self.topic_label(topic),
+                edition=edition,
+            ),
+        )
+        dossier = (
+            parse_dossier(answer, sources=sources, questions=questions, thesis=knowledge.angle)
+            if answer
+            else None
+        )
+        error = reason = ""
+        if answer is None:
+            reason = REASON_NO_ANSWER
+            error = self._last_completion_error or f"{provider} returned no dossier"
+        elif dossier is None and not parse_json_object(answer):
+            reason = REASON_UNPARSEABLE
+            error = "the dossier answer carried no readable JSON object"
+        elif dossier is None:
+            reason = REASON_VETO
+            error = "the dossier kept fewer than two answered questions after the veto"
+        self.last_dossier = {
+            "enabled": True,
+            "dossier": dossier.as_dict() if dossier is not None else None,
+            "error": error,
+            "reason": reason,
+        }
+        return dossier
+
     def _generate_via_llm(
         self,
         items: list[NormalizedNewsItem],
         topic: str,
         provider: str,
         knowledge: KnowledgeSheet | None = None,
+        dossier: AuthorDossier | None = None,
     ) -> str | None:
-        prompt = self._build_summary_prompt(items=items, topic=topic, knowledge=knowledge)
+        prompt = self._build_summary_prompt(items=items, topic=topic, knowledge=knowledge, dossier=dossier)
         return self._complete_text(
             provider=provider,
             kind="post_summary",
@@ -3568,6 +3660,7 @@ class ContentGenerator:
         items: list[NormalizedNewsItem],
         topic: str,
         knowledge: KnowledgeSheet | None = None,
+        dossier: AuthorDossier | None = None,
     ) -> str:
         return POST_SUMMARY.build_user(
             items=items,
@@ -3577,6 +3670,7 @@ class ContentGenerator:
             paragraphs_per_block=block_paragraphs(self.body_length),
             knowledge=knowledge,
             edition=self._topic_edition(topic),
+            dossier=dossier,
         )
 
     def _complete_text(

@@ -85,6 +85,12 @@ class Settings(BaseSettings):
     # `app/knowledge.py`): one structured call per post. `false` writes from the
     # sources alone, as before -- the switch for an operational rollback.
     editorial_knowledge_enabled: bool = True
+    # The author's dossier (`app/dossier.py`, `post-author-dossier-v1`): the
+    # sheet asks five questions of its thesis and one more structured call
+    # answers them from the sources before the author writes. Off until the
+    # quality stand measures it: off, every prompt and every stored draft is
+    # byte for byte what it was.
+    editorial_dossier_enabled: bool = False
     # Ask the provider for JSON where a parser reads the answer -- the editor,
     # the fact-checker, the knowledge sheet, topic selection, source titles
     # (`structured-answers-v1`): DeepSeek's `json_object`, GigaChat's

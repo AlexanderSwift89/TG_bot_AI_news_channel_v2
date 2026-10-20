@@ -55,12 +55,18 @@ COVER_GUIDANCE = "Без людей в кадре, только интерфей
 POST_KEYS = ("grounding", "topic_relevance", "structure", "specificity", "no_meta", "format", "language")
 
 
-def trail_settings(*, offline: bool = False, topic_keywords: Mapping[str, list[str]] | None = None) -> Settings:
+def trail_settings(
+    *,
+    offline: bool = False,
+    topic_keywords: Mapping[str, list[str]] | None = None,
+    dossier: bool = False,
+) -> Settings:
     """Every setting a prompt or a loop reads, spelled out.
 
     `offline` is the profile of a keyless install: the local writer, the local
     cover, no editor. Otherwise DeepSeek writes and reviews and YandexART draws,
-    with keys that never leave the process.
+    with keys that never leave the process. `dossier` switches the author's
+    dossier on (`post-author-dossier-v1`).
     """
 
     keywords = dict(topic_keywords or DEFAULT_TOPIC_KEYWORDS)
@@ -85,6 +91,8 @@ def trail_settings(*, offline: bool = False, topic_keywords: Mapping[str, list[s
         editorial_review_min_score=4,
         editorial_review_provider="same",
         editorial_fact_check_enabled=True,
+        editorial_knowledge_enabled=True,
+        editorial_dossier_enabled=dossier,
         messenger_editorial_review_max_rounds=2,
         topic_selection_min_items=3,
         daily_topics=list(keywords),
@@ -430,20 +438,86 @@ def knowledge_sheet(fixture: TrailFixture) -> str:
     )
 
 
+def _opening(text: str, words: int = 7) -> str:
+    """The first words of a source's description: a quote the dossier's veto finds verbatim."""
+
+    return " ".join(text.split()[:words]).rstrip(",.;:")
+
+
+def research_sheet(fixture: TrailFixture) -> str:
+    """The sheet in its research form: the questions of the thesis, one per key."""
+
+    sheet = json.loads(knowledge_sheet(fixture))
+    sheet["questions"] = {
+        "mechanism": "Как устроено то, что описывают главные сюжеты?",
+        "proof": "Что в источниках подтверждает или опровергает тезис?",
+        "novelty": "Что изменилось по сравнению с прежним положением дел?",
+        "limits": "Где пределы и риски?",
+        "practice": "Что делать тем, кого это касается?",
+    }
+    return json.dumps(sheet, ensure_ascii=False)
+
+
+def dossier_answer(fixture: TrailFixture) -> str:
+    """The expert's dossier: quotes of the first two sources, every status, the thesis holds."""
+
+    first, second = (_opening(item.summary) for item in fixture.items[:2])
+    return json.dumps(
+        {
+            "evidence": [
+                {"question": "mechanism", "source": 1, "quote": first},
+                {"question": "proof", "source": 2, "quote": second},
+                {"question": "practice", "source": 1, "quote": first},
+            ],
+            "answers": [
+                {
+                    "question": "mechanism",
+                    "status": "answered",
+                    "answer": f"{first}.",
+                    "explain": "Решение работает там, где результат можно проверить.",
+                },
+                {"question": "proof", "status": "answered", "answer": f"{second}.", "explain": ""},
+                {
+                    "question": "novelty",
+                    "status": "not_in_sources",
+                    "answer": "",
+                    "explain": "Источники не сравнивают с прежним положением дел.",
+                },
+                {"question": "limits", "status": "not_in_sources", "answer": "", "explain": ""},
+                {
+                    "question": "practice",
+                    "status": "partial",
+                    "answer": f"{first}.",
+                    "explain": "Сначала измерить результат на части процесса.",
+                },
+            ],
+            "thesis_check": {"verdict": "holds", "thesis": ""},
+        },
+        ensure_ascii=False,
+    )
+
+
 def scripts(fixture: TrailFixture) -> dict[str, dict[str, list[str]]]:
     """The model's answers per scenario, per kind, in the order they are asked for."""
 
+    post_day = {
+        "topic_selection": ['{"selected_indices": [1, 2, 3, 4]}'],
+        "post_knowledge": [knowledge_sheet(fixture)],
+        "post_summary": [fixture.post],
+        "editorial_review": [REVISE_GROUNDING, APPROVE],
+        "editorial_fact_check": [FACT_CHECK, FACT_CHECK_CLEAN],
+        "editorial_revision": [fixture.post_revised],
+        "source_titles_translation": [fixture.titles_json],
+        "post_translation": [fixture.english],
+        "image_prompt": [fixture.cover],
+    }
     return {
-        "post_day": {
-            "topic_selection": ['{"selected_indices": [1, 2, 3, 4]}'],
-            "post_knowledge": [knowledge_sheet(fixture)],
-            "post_summary": [fixture.post],
-            "editorial_review": [REVISE_GROUNDING, APPROVE],
-            "editorial_fact_check": [FACT_CHECK, FACT_CHECK_CLEAN],
-            "editorial_revision": [fixture.post_revised],
-            "source_titles_translation": [fixture.titles_json],
-            "post_translation": [fixture.english],
-            "image_prompt": [fixture.cover],
+        "post_day": post_day,
+        # The same day with the author's dossier (`post-author-dossier-v1`).
+        "post_day_dossier": {
+            **post_day,
+            "post_knowledge": [research_sheet(fixture)],
+            "post_dossier": [dossier_answer(fixture)],
         },
         "desk_review": {
             "moderator_revision": [fixture.post_revised],
@@ -566,6 +640,7 @@ def _offline(generator: ContentGenerator, fixture: TrailFixture) -> None:
 
 SCENARIOS: dict[str, Callable[[ContentGenerator, TrailFixture], None]] = {
     "post_day": _post_day,
+    "post_day_dossier": _post_day,
     "desk_review": _desk_review,
     "digest": _digest,
     "channels": _channels,
@@ -586,7 +661,9 @@ def run_trail(
     owner's settings would have told it.
     """
 
-    generator = ContentGenerator(settings or trail_settings(offline=scenario == "offline"))
+    generator = ContentGenerator(
+        settings or trail_settings(offline=scenario == "offline", dossier=scenario == "post_day_dossier")
+    )
     if configure is not None:
         configure(generator)
     generator._post_chat = ScriptedTransport(generator, scripts(fixture)[scenario])  # type: ignore[method-assign]

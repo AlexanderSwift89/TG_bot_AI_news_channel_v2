@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 
+from app.config import Settings
 from app.dossier import (
     DOSSIER_METADATA_KEY,
     AuthorDossier,
@@ -26,6 +27,7 @@ from app.knowledge import QUESTION_SLOTS, KnowledgeFact, KnowledgeSheet, parse_k
 from app.models import NormalizedNewsItem
 from app.prompts import POST_DOSSIER, POST_KNOWLEDGE, POST_KNOWLEDGE_RESEARCH, POST_SUMMARY
 from tests._prompt_trail import PUBLISHED_AT
+from tests.test_editorial_review import _approval, _kinds, _long_body, _reviewing_generator, _revision_request
 
 # The words of the AI niche a moderator's prompt must not carry
 # (`tests/test_owner_edition.py`).
@@ -594,3 +596,165 @@ def test_a_moderators_author_block_has_no_words_of_the_ai_niche() -> None:
 
     assert "Что это значит для читателя [ист. 3]" in block
     assert not AI_NICHE.search(block)
+
+
+# --- The dossier in the generation of a post -------------------------------------
+
+CHAIN_KINDS = ("editorial_review", "editorial_fact_check", "editorial_revision")
+
+
+def _dossier_generator(settings: Settings, dossier_answer: object, **answers: object):
+    return _reviewing_generator(
+        settings,
+        {
+            "post_knowledge": _research_sheet(QUESTIONS),
+            "post_dossier": dossier_answer,
+            "post_summary": _long_body("Агенты: Агенты в работе"),
+            ("editorial_review", 1): _revision_request(),
+            ("editorial_review", 2): _approval(grounding=5, format=5),
+            "editorial_revision": _long_body("Агенты: Агенты в работе, правка"),
+            **answers,
+        },
+        editorial_dossier_enabled=True,
+    )
+
+
+def _post(generator):
+    return generator.generate_post(list(ITEMS), "llm_and_agents")
+
+
+def _prompt(calls, kind: str) -> str:
+    return str(next(call for call in calls if call["kind"] == kind)["user_prompt"])
+
+
+def test_the_dossier_comes_between_the_sheet_and_the_author(settings: Settings) -> None:
+    generator, calls = _dossier_generator(settings, _answer())
+
+    _post(generator)
+
+    assert _kinds(calls)[:3] == ["post_knowledge", "post_dossier", "post_summary"]
+    assert '"mechanism": "<вопрос>"' in _prompt(calls, "post_knowledge")
+    dossier_prompt = _prompt(calls, "post_dossier")
+    # The call sees the thesis and the questions, never the sheet's facts (D4).
+    assert QUESTIONS["mechanism"] in dossier_prompt and THESIS in dossier_prompt
+    assert FACTS[1]["fact"] not in dossier_prompt
+    assert "ДОСЬЕ" in _prompt(calls, "post_summary")
+    record = generator.last_dossier
+    assert record["enabled"] is True and record["reason"] == ""
+    assert record["dossier"]["verdict"] == "holds"
+    assert generator.last_knowledge["sheet"]["question_slots"] == ["mechanism", "proof", "novelty", "practice"]
+
+
+def test_the_chain_reads_the_same_prompts_with_and_without_a_dossier(settings: Settings) -> None:
+    """The editor, the fact-checker and the reviser never see the dossier (D12)."""
+
+    with_dossier, calls_with = _dossier_generator(settings, _answer())
+    without, calls_without = _dossier_generator(settings, None)
+
+    _post(with_dossier)
+    _post(without)
+
+    assert with_dossier.last_dossier["dossier"] is not None
+    assert without.last_dossier["reason"] == "no_answer"
+    chain_with = [(c["kind"], c["round"], c["user_prompt"]) for c in calls_with if c["kind"] in CHAIN_KINDS]
+    chain_without = [(c["kind"], c["round"], c["user_prompt"]) for c in calls_without if c["kind"] in CHAIN_KINDS]
+    assert {kind for kind, _, _ in chain_with} == set(CHAIN_KINDS)
+    assert chain_with == chain_without
+
+
+def test_every_failure_of_the_dossier_leaves_the_author_as_before(settings: Settings) -> None:
+    cases = {
+        "no_answer": None,
+        "unparseable": "Досье не готово.",
+        "veto": _answer(evidence=[]),
+    }
+    for reason, answer in cases.items():
+        generator, calls = _dossier_generator(settings, answer)
+
+        body, _links = _post(generator)
+
+        assert body, reason
+        assert "ДОСЬЕ" not in _prompt(calls, "post_summary"), reason
+        record = generator.last_dossier
+        assert (record["enabled"], record["dossier"], record["reason"]) == (True, None, reason)
+        assert record["error"], reason
+
+
+def test_without_a_sheet_to_question_nothing_is_asked(settings: Settings) -> None:
+    no_thesis = json.dumps({"facts": FACTS, "context": CONTEXT, "angle": "", "questions": QUESTIONS}, ensure_ascii=False)
+    generator, calls = _dossier_generator(settings, _answer(), post_knowledge=no_thesis)
+
+    _post(generator)
+
+    assert "post_dossier" not in _kinds(calls)
+    assert generator.last_dossier["reason"] == "no_sheet"
+
+
+def test_headlines_alone_ask_no_dossier(settings: Settings) -> None:
+    """A regeneration writes from the stored headlines: nothing to quote, nothing asked."""
+
+    generator, calls = _dossier_generator(settings, _answer())
+    bare = [_item(item.title, "", item.dedup_signature) for item in ITEMS]
+
+    generator.generate_post(bare, "llm_and_agents")
+
+    assert "post_dossier" not in _kinds(calls)
+    assert generator.last_dossier["reason"] == "thin_sources"
+
+
+def test_switched_off_the_dossier_asks_and_stores_nothing(settings: Settings) -> None:
+    generator, calls = _reviewing_generator(
+        settings,
+        {
+            "post_knowledge": _research_sheet(QUESTIONS),
+            "post_summary": _long_body("Агенты: Агенты в работе"),
+            "editorial_review": _approval(grounding=5, format=5),
+        },
+    )
+    assert generator.settings.editorial_dossier_enabled is False
+
+    _post(generator)
+
+    assert "post_dossier" not in _kinds(calls)
+    assert generator.last_dossier == {}
+    # The sheet is asked in the reader's form, exactly as production asks it.
+    expected = POST_KNOWLEDGE.build_user(
+        items=ITEMS,
+        topic_label=generator.topic_label("llm_and_agents"),
+        min_chars=generator.body_length.min_chars,
+        max_chars=generator.body_length.max_chars,
+        edition=generator._topic_edition("llm_and_agents"),
+    )
+    assert _prompt(calls, "post_knowledge") == expected
+
+
+def test_a_draft_stores_its_dossier_record_only_while_switched_on(
+    settings: Settings, sample_raw_items, monkeypatch
+) -> None:
+    from app.content_generation import ContentGenerator
+    from app.db import Database
+    from app.service import AINewsService
+
+    stored: dict[bool, object] = {}
+    for enabled in (True, False):
+        configured = settings.model_copy(
+            update={
+                "content_provider": "deepseek",
+                "deepseek_api_key": "k",
+                "editorial_review_enabled": False,
+                "editorial_dossier_enabled": enabled,
+                "translation_required": False,
+            }
+        )
+        service = AINewsService(settings=configured, db=Database(":memory:"), generator=ContentGenerator(configured))
+
+        def answer(*, kind: str, **_kwargs: object) -> str | None:
+            return _long_body("Агенты: Агенты в работе") if kind == "post_summary" else None
+
+        monkeypatch.setattr(service.generator, "_complete_text", answer)
+        draft = service.ingest_and_prepare(sample_raw_items)
+        stored[enabled] = draft.metadata.get(DOSSIER_METADATA_KEY)
+
+    # The sheet gave no answer, so there was nothing to question; off, nothing at all (D14).
+    assert json.loads(str(stored[True])) == {"enabled": True, "dossier": None, "error": "", "reason": "no_sheet"}
+    assert stored[False] is None

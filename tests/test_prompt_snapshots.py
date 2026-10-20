@@ -42,6 +42,7 @@ EXPECTED_CALLS = {
     ("topic_selection", "deepseek"),
     ("topic_selection", "local_keywords"),
     ("post_knowledge", "deepseek"),
+    ("post_dossier", "deepseek"),
     ("post_summary", "deepseek"),
     ("post_summary", "local"),
     ("post_summary", "local_empty"),

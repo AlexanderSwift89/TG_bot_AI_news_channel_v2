@@ -60,6 +60,7 @@ from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel,
 from app.discovery.runs import DayRuns
 from app.discovery.search_client import SearchClient
 from app.discovery.store import open_store
+from app.dossier import DOSSIER_METADATA_KEY
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
 from app.edition import AI_EDITION
@@ -1300,6 +1301,10 @@ class AINewsService:
             # a review of this draft hands its context on again. A switched-off
             # or failed sheet leaves its reason; the offline writer leaves nothing.
             metadata[KNOWLEDGE_METADATA_KEY] = json.dumps(self.generator.last_knowledge, ensure_ascii=False)
+        if self.generator.last_dossier:
+            # The author's dossier (`post-author-dossier-v1`), or why there is
+            # none; nothing at all while the switch is off (design D14).
+            metadata[DOSSIER_METADATA_KEY] = json.dumps(self.generator.last_dossier, ensure_ascii=False)
         if image_error:
             metadata["image_generation_error"] = image_error
         if translation_error:

@@ -33,7 +33,7 @@ GNews), текстовая модель (DeepSeek или GigaChat) и генер
 | `DEEPSEEK_API_KEY` | DeepSeek Platform | раздел 3 |
 | `GIGACHAT_API_KEY` | Sber GigaChat | раздел 4 |
 | `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID` | Yandex Cloud | [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md), шаги 1 и 8 |
-| `EDITORIAL_REVIEW_*`, `EDITORIAL_FACT_CHECK_ENABLED`, `EDITORIAL_KNOWLEDGE_ENABLED` | работает на уже настроенной текстовой модели | ключ не нужен, раздел 6 |
+| `EDITORIAL_REVIEW_*`, `EDITORIAL_FACT_CHECK_ENABLED`, `EDITORIAL_KNOWLEDGE_ENABLED`, `EDITORIAL_DOSSIER_ENABLED` | работает на уже настроенной текстовой модели | ключ не нужен, раздел 6 |
 
 Выбор провайдеров задается тремя переменными:
 
@@ -306,6 +306,7 @@ EDITORIAL_REVIEW_MIN_SCORE=4
 EDITORIAL_REVIEW_PROVIDER=same
 EDITORIAL_FACT_CHECK_ENABLED=true
 EDITORIAL_KNOWLEDGE_ENABLED=true
+EDITORIAL_DOSSIER_ENABLED=false
 ```
 
 **Лист знаний.** Перед автором модель составляет по источникам лист знаний — факты с номером
@@ -313,6 +314,13 @@ EDITORIAL_KNOWLEDGE_ENABLED=true
 пишет с листом рядом с источниками (Generated Knowledge Prompting,
 `openspec/changes/post-knowledge-sheet-v1`). Это один структурный вызов на пост (≈ +5–10 % к стоимости
 поста); `EDITORIAL_KNOWLEDGE_ENABLED=false` выключает его без деплоя кода.
+
+**Досье автора.** `EDITORIAL_DOSSIER_ENABLED=true` добавляет ещё один структурный вызов на модели
+автора: лист задаёт пять вопросов к тезису, а `post_dossier` отвечает на них по источникам — цитаты,
+ответ, объяснение специалиста, проверка тезиса (`openspec/changes/post-author-dossier-v1`). Работает
+только вместе с листом знаний. Оценка прибавки на GigaChat-2-Max — ≈ +4 ₽ на пост, на DeepSeek —
+≈ +0,1 ₽. По умолчанию выключено: включать после замера на стенде (`docs/quality_lab.md`); при
+выключенном флаге промпты и черновики побайтно прежние.
 
 **Стоимость и задержка.** Каждый раунд добавляет 2–3 вызова текстовой модели
 поверх обычных пяти: редактор, фактчекер (читает каждую версию,

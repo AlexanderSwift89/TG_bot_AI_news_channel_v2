@@ -92,6 +92,7 @@ PROMPT_KIND_STAGES: dict[str, str] = {
     "topic_selection": STAGE_SELECT,
     "post_summary": STAGE_WRITE,
     "post_knowledge": STAGE_WRITE,
+    "post_dossier": STAGE_WRITE,
     "weekly_digest": STAGE_WRITE,
     "moderator_revision": STAGE_REVIEW,
     "editorial_review": STAGE_REVIEW,
