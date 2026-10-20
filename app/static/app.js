@@ -2005,6 +2005,98 @@ function renderKnowledgeSheet(panel, record) {
   return true;
 }
 
+// The author's dossier (`post-author-dossier-v1`), or why there was none: the
+// verdict on the thesis and how many questions kept an answer in the heading,
+// then the thesis, each answer with its status and sources, the quotes and
+// what the check dropped. Model text goes in through textContent only.
+function renderAuthorDossier(panel, record) {
+  if (!record || typeof record !== "object") return false;
+  const details = document.createElement("details");
+  details.className = "review-claims";
+  const summary = document.createElement("summary");
+  details.appendChild(summary);
+  const named = (prefix, value) => {
+    const key = `${prefix}.${value}`;
+    const text = t(key);
+    return text === key ? String(value) : text;
+  };
+  const dossier = record.dossier && typeof record.dossier === "object" ? record.dossier : null;
+  if (!dossier) {
+    summary.textContent = `${t("review.dossier.title")}: ${named("review.dossier.reason", record.reason || "no_answer")}`;
+    if (record.error) {
+      const line = document.createElement("div");
+      line.className = "review-meta";
+      line.textContent = record.error;
+      details.appendChild(line);
+    }
+    panel.appendChild(details);
+    return true;
+  }
+  const answers = Array.isArray(dossier.answers) ? dossier.answers : [];
+  const answered = answers.filter((answer) => answer.answer && answer.status !== "not_in_sources").length;
+  const dropped = dossier.dropped && typeof dossier.dropped === "object" ? Object.entries(dossier.dropped) : [];
+  const heading = [
+    named("review.dossier.verdict", dossier.verdict || "narrow"),
+    t("review.dossier.answered", { count: answered, total: answers.length }),
+  ];
+  const droppedTotal = dropped.reduce((sum, [, count]) => sum + Number(count || 0), 0);
+  if (droppedTotal) heading.push(t("review.dossier.droppedCount", { count: droppedTotal }));
+  summary.textContent = `${t("review.dossier.title")}: ${heading.join(" · ")}`;
+
+  const thesis = document.createElement("div");
+  thesis.className = "review-meta";
+  thesis.textContent = t(dossier.revised ? "review.dossier.thesisRevised" : "review.dossier.thesis", {
+    thesis: dossier.thesis || "",
+  });
+  details.appendChild(thesis);
+
+  if (answers.length) {
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    answers.forEach((answer) => {
+      const item = document.createElement("li");
+      const label = named("review.dossier.slot", answer.question);
+      const status = named("review.dossier.status", answer.answer ? answer.status : "not_in_sources");
+      const sources = Array.isArray(answer.sources) ? answer.sources.join(", ") : "";
+      item.textContent = answer.answer
+        ? t("review.dossier.answerLine", { label, status, sources, answer: answer.answer })
+        : t("review.dossier.noAnswerLine", { label, status });
+      if (answer.explain) {
+        const explain = document.createElement("div");
+        explain.className = "review-meta";
+        explain.textContent = t("review.dossier.explain", { explain: answer.explain });
+        item.appendChild(explain);
+      }
+      list.appendChild(item);
+    });
+    details.appendChild(list);
+  }
+
+  const quotes = Array.isArray(dossier.quotes) ? dossier.quotes : [];
+  if (quotes.length) {
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t("review.dossier.quotes");
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    quotes.forEach((quote) => {
+      const item = document.createElement("li");
+      item.textContent = t("review.dossier.quoteLine", { source: quote.source, quote: quote.quote || "" });
+      list.appendChild(item);
+    });
+    details.append(label, list);
+  }
+  if (dropped.length) {
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    const parts = dropped.map(([kind, count]) => `${named("review.dossier.kind", kind)} ${count}`);
+    line.textContent = t("review.dossier.dropped", { details: parts.join(", ") });
+    details.appendChild(line);
+  }
+  panel.appendChild(details);
+  return true;
+}
+
 function renderReviewChain(panel, review, extras) {
   const chain = Array.isArray(review.chain) ? review.chain : [];
   if (!chain.length) return;
@@ -2061,6 +2153,8 @@ function renderReviewChain(panel, review, extras) {
       : t("review.knowledgeNoAngle", numbers);
     panel.appendChild(line);
   }
+  // The author's dossier (`post-author-dossier-v1`); nothing for a draft without one.
+  renderAuthorDossier(panel, extras && extras.dossier);
 
   const steps = Array.isArray(review.post_loop) ? review.post_loop : [];
   steps.forEach((step) => {
@@ -4967,6 +5061,7 @@ function renderDraftDetails(draft) {
     content_generation_error: draft.content_generation_error,
     content_provider: draft.content_provider,
     knowledge: draft.knowledge,
+    dossier: draft.dossier,
   });
   renderDraftEditor(draft);
   updateActionButtons(draft);

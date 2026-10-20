@@ -85,6 +85,8 @@ DRAFT = {
     "image_prompt_source": "str|null", "image_provider": "str|null", "image_url": "str|null",
     # The knowledge sheet the author wrote with, or why there was none (`structured-answers-v1`).
     "knowledge": "dict|null",
+    # The author's dossier, or why there was none (`post-author-dossier-v1`).
+    "dossier": "dict|null",
     "manual_day_post": "bool", "manual_edit_at": "str|null", "manual_edit_by": "str|null",
     "manual_edit_count": "int|null", "moderation_deadline_at": "str|null",
     # Whose material it is, and whether the site is open to it: the console

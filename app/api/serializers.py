@@ -28,6 +28,7 @@ from app.discovery.disputes import Dispute, overturn_allowed
 from app.discovery.policy import decisions as journal
 from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL
+from app.dossier import dossier_record
 from app.knowledge import knowledge_record
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.policy_marks import material_marks, with_marks
@@ -353,6 +354,8 @@ class Serializers:
             "editorial_review": parse_editorial_review(metadata),
             # The sheet the author wrote with, or why there was none (`structured-answers-v1`).
             "knowledge": knowledge_record(metadata),
+            # The author's dossier, or why there was none (`post-author-dossier-v1`).
+            "dossier": dossier_record(metadata),
             "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
             "publication_visibility": visibility,
             "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,
