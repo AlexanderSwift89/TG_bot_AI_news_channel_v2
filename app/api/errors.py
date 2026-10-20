@@ -57,6 +57,9 @@ _RULES: list[tuple[Callable[[str], bool], int, str]] = [
     (lambda d: d == "password is too common or predictable", status.HTTP_422_UNPROCESSABLE_CONTENT, "password_common"),
     (lambda d: d == "password must not contain the login or the email address", status.HTTP_422_UNPROCESSABLE_CONTENT, "password_contains_identity"),
     (lambda d: d.startswith("language quota must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "quota_invalid"),
+    # The owner's length range «от и до» (`post-body-length-range-v1`): out of
+    # 600-5000, or closer together than the gap the author needs.
+    (lambda d: d.startswith("body length must"), status.HTTP_422_UNPROCESSABLE_CONTENT, "body_length_invalid"),
     # The month's ceiling is spent. A conflict rather than a payment error: the
     # request is well formed, the material is fine, and the answer changes by
     # itself next month or when the administrator raises the limit.

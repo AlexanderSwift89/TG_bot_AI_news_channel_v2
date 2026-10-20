@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from app.auth_accounts import AccountError, normalize_email
+from app.body_length import MAX_BODY_CHARS_CEILING, MIN_BODY_CHARS_FLOOR, MIN_BODY_LENGTH_GAP
 from app.discovery.brief import ANSWER_MAX_CHARS, MAX_ANSWERS, SOURCE_MAX_CHARS
 from app.discovery.disputes import COMMENT_MAX_CHARS as DISPUTE_COMMENT_MAX_CHARS
 from app.leads import (
@@ -41,8 +42,24 @@ class ModerationActionRequest(BaseModel):
     comment_text: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
 
 
+class BodyLengthRequest(BaseModel):
+    """The article's length range «от и до», in characters (`post-body-length-range-v1`).
+
+    Each bound is checked here against the owner's limits; that the two leave
+    the author room between them is the service's rule, so its refusal comes
+    back with a code (`body_length_invalid`).
+    """
+
+    min_chars: int = Field(ge=MIN_BODY_CHARS_FLOOR, le=MAX_BODY_CHARS_CEILING - MIN_BODY_LENGTH_GAP)
+    max_chars: int = Field(ge=MIN_BODY_CHARS_FLOOR + MIN_BODY_LENGTH_GAP, le=MAX_BODY_CHARS_CEILING)
+
+
 class GenerateDraftRequest(BaseModel):
     allow_skipped_day: bool = False
+    # A one-off range for this run; with `remember_body_length` it becomes the
+    # owner's range before the run starts.
+    body_length: BodyLengthRequest | None = None
+    remember_body_length: StrictBool = False
 
 
 class ModerationRequest(BaseModel):

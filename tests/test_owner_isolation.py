@@ -135,7 +135,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    207; a new one names its kind in the commit that adds it."""
+    210; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -201,9 +201,10 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # mark a source, rate it -- an owner's, the administrator's through `?owner=`.
         # 96 with the day of `live` on the desk (step DS-3.7): read it, «Искать
         # заново» and «Собрать всё равно» of one of the owner's runs.
-        OWNED: 96,
+        # 99 with the article length range: read, save, reset (`post-body-length-range-v1`).
+        OWNED: 99,
     }
-    assert sum(counted.values()) == 207
+    assert sum(counted.values()) == 210
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

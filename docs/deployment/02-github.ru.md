@@ -62,6 +62,12 @@ Yandex Cloud ВМ и выкладывает frontend на REG.RU.
 Кнопка Yandex ID на статическом сайте включается отдельной переменной
 `PRODUCTION_YANDEX_LOGIN_ENABLED` — см. [06-access-manual-setup.ru.md](06-access-manual-setup.ru.md).
 
+Публичный архив может быть пустым: после переноса ВМ снимка базы нет, и смоук
+не требует пост в `posts/latest`. Это значение по умолчанию. Когда на сайте
+появится первый публичный пост, задайте необязательную переменную
+`PRODUCTION_SMOKE_EXPECT_CONTENT` равной `true` — пустой ответ снова остановит
+выкладку. В таблице выше её нет, проверка «четыре строки» её не считает.
+
 Переменной для формы заявок на `/business/` нет: страницы спрашивают сервис при каждой загрузке, а
 приём включают страница в кабинете и `LEADS_ENABLED` в `.env` на ВМ
 ([deployment-guide.ru.md](deployment-guide.ru.md) §7.1). Оставшуюся от прежних релизов
@@ -85,6 +91,12 @@ Yandex Cloud ВМ и выкладывает frontend на REG.RU.
 | `REG_RU_USER` | SFTP-пользователь |
 | `REG_RU_PASSWORD` | SFTP-пароль |
 | `REG_RU_SSH_KNOWN_HOSTS` | строка host key хостинга |
+
+Ключ из [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md) создаётся без пароля.
+Если пароль у него всё же есть, добавьте необязательный секрет
+`YC_SSH_KEY_PASSPHRASE`: workflow снимает пароль на раннере и на ВМ ходит уже
+без него. В таблице выше этой строки нет — без пароля секрет не нужен, и
+проверка «восемь строк» его не считает.
 
 Строки host key снимаются локально (UI для этого нет):
 
@@ -174,6 +186,17 @@ Workflow делает checkout указанного SHA, поэтому frontend
   из шага 3.
 - Ошибка `Permission denied (publickey)` на *Prepare backend release files* —
   неверный `YC_SSH_PRIVATE_KEY` или ключ не добавлен на ВМ.
+- Ошибка на *Configure SSH trust* (`scripts/normalize_ssh_material.py`):
+  - `error in libcrypto` — файл не разобрался (нет перевода строки, CR, ключ
+    одной строкой, кавычки вокруг). Это workflow чинит сам. Если шаг всё равно
+    красный и текст говорит, что ключ обрезан, вставьте файл целиком, со
+    строками `BEGIN` и `END`.
+  - `YC_SSH_PRIVATE_KEY is encrypted` — у ключа есть пароль. Уберите его
+    (`ssh-keygen -p -N ""`) и вставьте ключ заново, либо задайте
+    `YC_SSH_KEY_PASSPHRASE`. 16 октября 2026 после починки перевода строки
+    OpenSSH написал `incorrect passphrase`: так он называет и пароль, и
+    испорченное тело. Скрипт эти два случая различает и пароль вслепую больше
+    не подставляет.
 - Ошибка `Host key verification failed` — устаревший `*_SSH_KNOWN_HOSTS`
   (host key меняется при пересоздании ВМ).
 - Ошибка `denied` при pull образа — не выдан Actions-доступ к пакету (шаг 5).
@@ -181,6 +204,14 @@ Workflow делает checkout указанного SHA, поэтому frontend
   или у пользователя нет прав на запись в каталог сайта.
 - Ошибка на *Verify public deployment* — backend поднялся, но публичный URL не
   отвечает: смотрите DNS, сертификат Caddy и раздел 14 сводного гайда.
+  Строка `posts/latest returned no item` значит, что архив пуст и при этом
+  задана `PRODUCTION_SMOKE_EXPECT_CONTENT=true`. Без этой переменной пустой
+  архив в логе отмечен `posts/latest: empty archive` и выкладку не останавливает.
+  Строка `a login POST with no Origin answered 401` значит, что в
+  `/opt/signal-desk/.env` не `APP_ENV=production`: правило источника выключено,
+  и смоук это ловит. Рядом должен быть `CORS_ALLOW_ORIGINS` с адресом сайта.
+  Минимум остальных полей production — [deployment-guide.ru.md](deployment-guide.ru.md) §5.4.
+  После правки `.env` контейнер нужно пересоздать, иначе процесс держит старые значения.
 
 ## Чеклист главы
 

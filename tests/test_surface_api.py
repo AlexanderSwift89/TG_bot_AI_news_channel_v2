@@ -372,6 +372,10 @@ def test_extra_messenger_review_cycles_are_idempotent(
 
     def complete(*, kind: str, **kwargs: object) -> str:
         calls.append(kind)
+        # The fact-checker reads every version of the short text since the
+        # chain change (`editorial-chain-handoff-v1`): a clean ledger here.
+        if kind.endswith("fact_check"):
+            return '{"claims": [], "advisory_notes": []}'
         return approval
 
     surface_service.generator._complete_text = complete  # type: ignore[method-assign]

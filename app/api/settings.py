@@ -23,6 +23,7 @@ from app.api.auth import moderator_auth
 from app.api.deps import get_service, get_settings
 from app.api.errors import moderation_error
 from app.api.owner_scope import ADMIN_SCOPE, MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
+from app.api.requests import BodyLengthRequest
 from app.config import Settings
 from app.content_generation import generated_by_label, provider_label
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT
@@ -280,6 +281,35 @@ def moderation_quota_reset(
 ) -> dict[str, object]:
     result = service.editorial_for(owner_of(scope)).reset_language_quota(actor=scope.auth.audit_actor)
     return {"message": "language quota restored from the configuration", **result}
+
+@router.get("/api/moderation/body-length")
+def moderation_body_length(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    return service.editorial_for(owner_of(scope)).body_length_card()
+
+@router.post("/api/moderation/body-length")
+def moderation_body_length_update(
+    payload: BodyLengthRequest,
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    try:
+        result = service.editorial_for(owner_of(scope)).update_body_length(
+            payload.min_chars, payload.max_chars, actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return {"message": "body length range updated", **result}
+
+@router.post("/api/moderation/body-length/reset")
+def moderation_body_length_reset(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    result = service.editorial_for(owner_of(scope)).reset_body_length(actor=scope.auth.audit_actor)
+    return {"message": "body length range restored from the configuration", **result}
 
 @router.get("/api/moderation/providers")
 def moderation_providers(

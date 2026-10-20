@@ -32,6 +32,7 @@ from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL
 from app.discovery.shadow import DAY_FAILED as SHADOW_DAY_FAILED
 from app.discovery.shadow import LIST_V2 as SHADOW_LIST_V2
 from app.discovery.shadow import Comparison, ShadowDay, ShadowSource
+from app.knowledge import knowledge_record
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
 from app.policy_marks import material_marks, with_marks
 from app.service import AINewsService
@@ -356,6 +357,8 @@ class Serializers:
             "timezone": self.settings.timezone,
             "prompt_logs": parse_prompt_logs(metadata),
             "editorial_review": parse_editorial_review(metadata),
+            # The sheet the author wrote with, or why there was none (`structured-answers-v1`).
+            "knowledge": knowledge_record(metadata),
             "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
             "publication_visibility": visibility,
             "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,

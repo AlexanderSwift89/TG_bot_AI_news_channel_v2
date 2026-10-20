@@ -17,7 +17,7 @@ PROMPT_KEYS = (
 REVIEW_KEYS = (
     "review.title",
     "review.empty",
-    "review.skipped",
+    "review.failed",
     "review.ready",
     "review.needsAttention",
     "review.rounds",
@@ -102,7 +102,7 @@ def test_the_quality_panel_renders_the_verdict_scores_and_unresolved_issues() ->
 
     assert "review.ready" in body
     assert "review.needsAttention" in body
-    assert "review.skipped" in body
+    assert "review.failed" in body
     assert "unresolved_issues" in body
     assert "review.scores" in body
     assert "advisory_notes" in body
@@ -138,6 +138,47 @@ def test_the_quality_panel_is_wired_into_the_draft_and_the_digest_views() -> Non
     assert "renderEditorialReview(editorialReviewBox, draft.editorial_review," in html
     assert "renderEditorialReview(digestEditorialReview, digest.editorial_review," in html
     assert "content_generation_error: draft.content_generation_error" in html
+
+
+CHAIN_KEYS = (
+    "review.factCheckEvery",
+    "review.chain.title",
+    "review.chain.round",
+    "review.chain.author.post_summary",
+    "review.chain.author.editorial_revision",
+    "review.chain.author.moderator_revision",
+    "review.chain.author.stored_text",
+    "review.chain.editorApprove",
+    "review.chain.editorRevise",
+    "review.chain.factCheck",
+    "review.chain.factCheckFailed",
+    "review.chain.factCheckOff",
+    "review.chain.published",
+    "review.chain.incomplete",
+    "review.chain.postTrimmed",
+    "review.chain.postPadded",
+    "review.claims.title",
+    "review.claims.status.unsupported",
+)
+
+
+def test_the_quality_panel_shows_the_chain_round_by_round() -> None:
+    """`openspec/changes/editorial-chain-handoff-v1`: who read which version, and what is published."""
+
+    html = _index_html()
+    for language in ("ru", "en"):
+        block = _i18n_block(html, language)
+        for key in CHAIN_KEYS:
+            assert f'"{key}"' in block, f"{key} missing from the {language} dictionary"
+
+    start = html.index("function renderReviewChain")
+    body = html[start : html.index("function uniqueSourceLinks", start)]
+    for field in ("review.chain", "published_round", "fact_check_complete", "post_loop", "review.claims"):
+        assert field in body, field
+    # Claims are the model's quotes: text nodes only, never markup.
+    assert "innerHTML" not in body
+    panel = html[html.index("function renderEditorialReview") : start]
+    assert "renderReviewChain(panel, review, extras);" in panel
     assert "content_generation_error: digest.content_generation_error" in html
     # Clearing the selection must clear the panel too.
     assert html.count("renderEditorialReview(editorialReviewBox, null)") == 1
@@ -147,8 +188,9 @@ def test_the_quality_panel_is_wired_into_the_draft_and_the_digest_views() -> Non
 def test_the_panel_styles_cover_every_verdict_state() -> None:
     html = fe.styles()
 
+    # A loop that read no verdict is a failure and uses `is-attention` (`structured-answers-v1`).
     for selector in (".review-panel", ".review-badge.is-ready", ".review-badge.is-attention",
-                     ".review-badge.is-skipped", ".review-score.is-low", ".review-list"):
+                     ".review-score.is-low", ".review-list"):
         assert selector in html, f"{selector} has no styling"
 
 
