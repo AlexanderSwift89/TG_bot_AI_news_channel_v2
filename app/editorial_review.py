@@ -587,6 +587,22 @@ KNOWLEDGE_RESEARCH_KEYS = {
         }
     ),
 }
+# The author's dossier (`post_dossier`). «ответ» and «ответы» name different keys.
+DOSSIER_KEYS = _aliases(
+    {
+        "evidence": ("доказательства", "цитаты"),
+        "answers": ("ответы",),
+        "thesis_check": ("проверка тезиса", "проверка_тезиса"),
+        "question": ("вопрос", "ключ вопроса"),
+        "source": ("источник", "номер источника"),
+        "quote": ("цитата",),
+        "status": ("статус",),
+        "answer": ("ответ",),
+        "explain": ("объяснение", "пояснение"),
+        "verdict": ("вердикт",),
+        "thesis": ("тезис", "уточнённый тезис", "уточненный тезис"),
+    }
+)
 
 _VERDICT_WORDS = {
     "approve": "approve",
