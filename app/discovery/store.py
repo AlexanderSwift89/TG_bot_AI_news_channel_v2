@@ -1085,8 +1085,12 @@ class DiscoveryStore:
     def _give_back(self) -> None:
         """The free pages to the disk and the log emptied: what was deleted stays in neither. Under the lock."""
 
-        # Both run to completion only when their rows are read.
-        self._conn.execute("PRAGMA incremental_vacuum").fetchall()
+        # The vacuum frees a page a row, and its rows have no columns: Python
+        # 3.11's cursor ends `fetchall()` after the first of them, one page
+        # freed. `executescript` steps a statement to its end on every release;
+        # each caller has committed, so it has no transaction to commit first.
+        self._conn.executescript("PRAGMA incremental_vacuum;")
+        # The checkpoint's one row has columns: read, it runs to completion.
         self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
 

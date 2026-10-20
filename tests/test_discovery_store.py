@@ -538,6 +538,50 @@ def test_the_search_file_keeps_each_row_for_its_term_and_gives_the_space_back(tm
     store.close()
 
 
+class _StoppedCursor:
+    def fetchall(self) -> list[object]:
+        return []
+
+
+class _Python311Connection:
+    """The search file's connection as Python 3.11's `sqlite3` reads `PRAGMA incremental_vacuum`.
+
+    The pragma frees a page a row, and its rows have no columns: the 3.11
+    cursor ends `fetchall()` before the second row, so one page is freed and
+    the statement is dropped. Every other call goes to the real connection.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, *args: object) -> object:
+        cursor = self._conn.execute(sql, *args)
+        if sql.lstrip().upper().startswith("PRAGMA INCREMENTAL_VACUUM"):
+            return _StoppedCursor()
+        return cursor
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._conn, name)
+
+
+def test_the_space_is_given_back_however_the_cursor_reads_the_vacuum(tmp_path: Path) -> None:
+    """On Python 3.11 a purge gave back one free page a run: the vacuum must not rest on `fetchall()`."""
+
+    store = DiscoveryStore.open(str(tmp_path / "discovery.sqlite3"), create=True)
+    assert store is not None
+    for age in (15, 13, 8, 6):
+        _fill_store(store, NOW - timedelta(days=age))
+    _text(store, "decided-long-ago", NOW - timedelta(days=5), NOW - timedelta(hours=1))
+    _text(store, "seven-days-old", NOW - timedelta(days=7, minutes=1), NOW + timedelta(days=1))
+    store._conn = _Python311Connection(store.conn)
+
+    store.purge(NOW)
+
+    with store.lock:
+        assert _pragma(store.conn, "freelist_count") == 0
+    store.close()
+
+
 def test_the_retention_runs_with_discovery_switched_off(settings: Settings, tmp_path: Path) -> None:
     """Plan §2.4: the texts of a file left by an earlier day of v2 go by their
     term whatever the switches say -- and the switch off makes no new file."""
