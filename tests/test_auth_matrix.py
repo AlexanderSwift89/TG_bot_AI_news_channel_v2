@@ -335,7 +335,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 49: the read of a topic's catalogue (step DS-2.8), beside the brief it is built from.
     # 50: the read of the shadow's comparison of a day (step DS-3.8b), beside the desk it stands on.
     # 51: the read of the day of `live` (step DS-3.7), beside the queue of the desk it stands in.
-    assert counts[frozenset({"moderator_auth"})] == 51
+    # 54 with the owner's article length range -- read, save, reset -- gated
+    # like the language quota it sits next to (`post-body-length-range-v1`).
+    assert counts[frozenset({"moderator_auth"})] == 54
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the

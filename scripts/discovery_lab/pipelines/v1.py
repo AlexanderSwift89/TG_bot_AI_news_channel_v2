@@ -72,9 +72,12 @@ def _generator_class() -> type:
             user_prompt: str,
             kind: str = "llm_completion",
             round: int = 0,
+            schema: object = None,
         ) -> str | None:
             # Same contract as the product's method: log the call, return the
-            # text or None (the caller then takes its keyword fallback).
+            # text or None (the caller then takes its keyword fallback). The
+            # answer schema only shapes a live request; a recorded answer is
+            # replayed as it was.
             entry = self._log_prompt(
                 kind=kind, provider=provider, system_prompt=system_prompt, user_prompt=user_prompt, round=round
             )

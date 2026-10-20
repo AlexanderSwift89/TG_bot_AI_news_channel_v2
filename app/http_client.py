@@ -135,14 +135,69 @@ class ResponseTooLarge(ValueError):
     """A response body past its limit, as it arrived or once inflated."""
 
 
+class MalformedBody(ValueError):
+    """A chunked body whose framing is not HTTP/1.1: a chunk size that is no hexadecimal number."""
+
+
+# A chunked body is framed by size lines the other side writes, and
+# `http.client` reads them with `int(line, 16)`, which also takes a sign, a
+# `0x` prefix and underscores. A size of `-1` turns its next read into "read
+# until the connection closes" whatever amount was asked for, so a feed server
+# that streams without end would fill the process's memory past any limit.
+# Chunked bodies are therefore unframed here: each size line must be plain
+# hexadecimal, and each chunk is checked against the limit before its bytes
+# are read. The line and trailer bounds are `http.client`'s own.
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]{1,16}")
+_MAX_CHUNK_LINE = 65536
+_MAX_TRAILER_LINES = 100
+
+
+def _read_chunked(response: http.client.HTTPResponse, limit: int) -> bytes:
+    """The body of a chunked `response` not yet read from, refused past `limit` bytes."""
+
+    fp = response.fp
+    parts: list[bytes] = []
+    size = 0
+    try:
+        while True:
+            line = fp.readline(_MAX_CHUNK_LINE + 1)
+            if not line:
+                raise http.client.IncompleteRead(b"".join(parts))
+            if len(line) > _MAX_CHUNK_LINE:
+                raise MalformedBody("chunk size line too long")
+            digits = line.split(b";", 1)[0].strip()
+            if not _CHUNK_SIZE.fullmatch(digits):
+                raise MalformedBody(f"invalid chunk size {line[:32]!r}")
+            chunk = int(digits, 16)
+            if chunk == 0:
+                break
+            if size + chunk > limit:
+                raise ResponseTooLarge(f"response body exceeds {limit} bytes")
+            data = fp.read(chunk)
+            if len(data) < chunk:
+                raise http.client.IncompleteRead(b"".join(parts) + data, chunk - len(data))
+            parts.append(data)
+            size += chunk
+            fp.read(2)  # the CRLF that closes a chunk
+        for _ in range(_MAX_TRAILER_LINES):
+            if fp.readline(_MAX_CHUNK_LINE + 1) in (b"\r\n", b"\n", b""):
+                break
+        else:
+            raise MalformedBody("chunked body trailer too long")
+    finally:
+        response.close()
+    return b"".join(parts)
+
+
 def _read_body(resp, limit: int) -> bytes:
     """The body of `resp`, refused as soon as it would pass `limit` bytes.
 
     A declared length -- `http.client` parses `Content-Length` into `length` --
     is checked before anything is read, and within the limit it bounds the
     read on its own, so a body cut short still raises `IncompleteRead`. A
-    chunked or close-delimited body declares nothing and is read one byte past
-    the limit, which tells "exactly at it" from "over it".
+    chunked body is unframed by `_read_chunked`. A close-delimited body
+    declares nothing and is read one byte past the limit, which tells "exactly
+    at it" from "over it".
     """
 
     declared = getattr(resp, "length", None)
@@ -150,6 +205,15 @@ def _read_body(resp, limit: int) -> bytes:
         if declared > limit:
             raise ResponseTooLarge(f"declared body of {declared} bytes exceeds {limit} bytes")
         return resp.read()
+    # An `HTTPError` carries its answer as `fp`.
+    response = resp if isinstance(resp, http.client.HTTPResponse) else getattr(resp, "fp", None)
+    if (
+        isinstance(response, http.client.HTTPResponse)
+        and response.chunked
+        and response.chunk_left is None
+        and response.fp is not None
+    ):
+        return _read_chunked(response, limit)
     body = resp.read(limit + 1)
     if len(body) > limit:
         raise ResponseTooLarge(f"response body exceeds {limit} bytes")
