@@ -42,7 +42,7 @@ from app.editorial_review import (
     ReviewVerdict,
     parse_json_object,
 )
-from app.knowledge import names_something
+from app.grounding import names_something
 
 # The shape of `editorial_review_json`: 2 adds the chain, the ledger of the
 # published version and the steps after the loop. A protocol without the key
