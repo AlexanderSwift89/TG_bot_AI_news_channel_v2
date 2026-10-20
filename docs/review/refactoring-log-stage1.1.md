@@ -521,3 +521,35 @@ DS-0.4a. В том же коммите — три правила `CLAUDE.md` о 
   800 знаков;
 - `Protocol` провайдера (`app/providers/`) вместо ветвей `if provider ==` в `_post_chat`;
 - версия промпта и хеш схемы в `PromptLogEntry`: это меняет журнал промптов, у такой правки свой коммит.
+
+### Проверки привязки к источникам — `app/grounding.py` (без изменения поведения)
+
+Из `app/knowledge.py` в новый модуль `app/grounding.py` переехали без изменения кода проверки, которыми
+вето листа знаний держит ответ модели на источниках: числа по значению (`numbers`), цитаты (`quotes`),
+латинские имена (`named_latin`, `is_acronym`), «утверждает, а не объясняет» (`names_something`), «факт
+стоит в своём источнике» (`fact_holds`), «тезис называет только то, что называют источники» (`grounded`),
+очистка и обрезка текста (`clean_text`, `clip`). Имена стали публичными: подчёркивание снято, тела
+побайтно прежние. `app/knowledge.py` и `app/editorial_chain.py` (правило `background` фактчекера)
+импортируют их из нового модуля; `names_something` по-прежнему импортируется и из `app.knowledge`.
+
+Зачем: досье автора (`post-author-dossier-v1`) проверяет цитаты и ответы теми же правилами, и второй
+копии правил быть не должно. Находки реестра нет (`Registry: none`).
+
+Защищают без правок: `tests/test_knowledge_sheet.py`, `tests/test_post_thesis.py`,
+`tests/test_structured_answers.py`, `tests/test_editorial_chain.py`; манифест каталога промптов и трейлы
+`tests/snapshots/prompts/` не меняются.
+
+### Строка источника в промптах — `source_line()` (без изменения текста)
+
+Строку источника «`[язык] заголовок. Кратко: описание`» с правилом «описание — не длиннее 400 знаков»
+собирали три копии кода: промпт листа знаний (`app/prompts/knowledge.py`), промпт автора
+(`app/prompts/author.py`) и строки доказательств редактора и фактчекера
+(`ContentGenerator._source_digest`). Теперь их собирает одна функция `source_line()` в
+`app/prompts/sources.py`; предел — константа `SNIPPET_MAX_CHARS`, обрезка — `source_snippet()`.
+
+Зачем: досье автора (`post-author-dossier-v1`) проверяет, что цитата модели стоит в тексте, который
+модель видела, и это должен быть ровно тот же текст. Находки реестра нет (`Registry: none`).
+
+Защищают без правок: `tests/test_prompt_snapshots.py` и `tests/test_owner_edition.py` (трейлы
+`tests/snapshots/prompts/` побайтно прежние), `tests/test_prompt_catalogue.py` (манифест не
+меняется), `tests/test_prompt_source_fence.py`.

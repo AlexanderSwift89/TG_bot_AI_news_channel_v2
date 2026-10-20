@@ -14,13 +14,15 @@ from app.editorial_review import (
     SUBHEADING_MAX_CHARS,
 )
 from app.models import NormalizedNewsItem
+from app.prompts.dossier import render_dossier_block
 from app.prompts.knowledge import render_knowledge_block
 from app.prompts.layout import render_block_budget, render_structure_template
-from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
+from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines, source_line
 from app.prompts.spec import PromptSpec
 from app.prompts.voice import analysis_frame_for, voice_for
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.dossier import AuthorDossier
     from app.knowledge import KnowledgeSheet
 
 
@@ -89,7 +91,18 @@ def build_post_summary_prompt(
     paragraphs_per_block: int = 1,
     knowledge: KnowledgeSheet | None = None,
     edition: Edition = AI_EDITION,
+    dossier: AuthorDossier | None = None,
 ) -> str:
+    # With the author's dossier the thesis is given, checked against the
+    # sources (`post-author-dossier-v1`, D11); without one the author picks it.
+    thesis_rule = (
+        "- выбери один главный тезис дня и 2–3 сюжета из источников, которые его доказывают; "
+        "остальные источники — не больше чем подтверждение одной фразой, источник не по теме не "
+        "упоминай;"
+        if dossier is None
+        else "- главный тезис дня — из досье ниже; 2–3 сюжета из источников его доказывают; остальные "
+        "источники — не больше чем подтверждение одной фразой, источник не по теме не упоминай;"
+    )
     lines = [
         f"Подготовь русскоязычный аналитический пост по теме: {topic_label}.",
         "",
@@ -105,9 +118,7 @@ def build_post_summary_prompt(
         f"(«Технологии: {topic_label}» — ошибка);",
         # One thesis instead of «all N sources» (`post-thesis-analysis-v1`): a
         # retelling of every item, one per block, was what the brief asked for.
-        "- выбери один главный тезис дня и 2–3 сюжета из источников, которые его доказывают; "
-        "остальные источники — не больше чем подтверждение одной фразой, источник не по теме не "
-        "упоминай;",
+        thesis_rule,
         "- заголовок формулирует тезис или вопрос, а не общее «что меняется»;",
         analysis_frame_for(edition),
         "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
@@ -117,17 +128,15 @@ def build_post_summary_prompt(
         "- факты бери только из заголовков и кратких описаний источников ниже, не выдумывай.",
         # Generated Knowledge Prompting, step two: the sheet written from these
         # sources beside them (`app/knowledge.py`); nothing without a sheet.
-        *render_knowledge_block(knowledge),
+        *render_knowledge_block(knowledge, with_dossier=dossier is not None),
+        # Step three: the thesis's questions answered from the sources
+        # (`app/dossier.py`); nothing without a dossier.
+        *render_dossier_block(dossier, edition),
         "",
         "Новости:",
     ]
     news_start = len(lines)
-    for idx, item in enumerate(items, start=1):
-        snippet = " ".join((item.summary or "").split())
-        if len(snippet) > 400:
-            snippet = f"{snippet[:397]}..."
-        extra = f" Кратко: {snippet}" if snippet else ""
-        lines.append(f"{idx}. [{item.language}] {item.title}.{extra}")
+    lines += [f"{idx}. {source_line(item)}" for idx, item in enumerate(items, start=1)]
 
     # The news lines are the one part a feed wrote: fenced as data (R-50).
     return "\n".join([*lines[:news_start], *fenced_lines(lines[news_start:])])
@@ -137,7 +146,8 @@ POST_SUMMARY = PromptSpec(
     name="post_summary",
     # v7: a niche's brief adds its audience and vocabulary (U-12, step DS-1.6) to
     # the one-thesis brief of v6; every edition without a brief reads as v6 did.
-    version=7,
+    # v8: the author's dossier (`post-author-dossier-v1`); without one, v7's text.
+    version=8,
     system=post_summary_system,
     build_user=build_post_summary_prompt,
 )

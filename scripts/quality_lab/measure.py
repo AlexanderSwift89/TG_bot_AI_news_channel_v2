@@ -37,7 +37,7 @@ from app.editorial_review import (
 FALLBACK_TITLE = "Что меняется в теме сегодня"
 
 # Calls whose answer is JSON a parser has to read.
-STRUCTURED_KINDS = ("editorial_review", "editorial_fact_check", "post_knowledge")
+STRUCTURED_KINDS = ("editorial_review", "editorial_fact_check", "post_knowledge", "post_dossier")
 # What `_complete_text` writes into the log when there was no answer to read.
 _NO_ANSWER = ("(no answer", "(not called")
 # A trim that removed more than this share of the text is a defect of the loop:
@@ -80,6 +80,22 @@ class PostMeasure:
     knowledge_reason: str = ""
     thesis_kept: bool | None = None
     knowledge_dropped: dict[str, int] = field(default_factory=dict)
+    # The author's dossier (`post-author-dossier-v1`): "" without a record (the
+    # switch off), "ok" or "failed" with its reason, the verdict on the thesis,
+    # how many questions kept an answer and how many the sources did not answer.
+    dossier_state: str = ""
+    dossier_reason: str = ""
+    dossier_verdict: str = ""
+    dossier_answered: int = 0
+    dossier_not_in_sources: int = 0
+    dossier_dropped: dict[str, int] = field(default_factory=dict)
+    # Claims the fact-checker found unsupported or contradicted, in the first
+    # round and in the published one; `None` without a readable fact-check.
+    unsupported_first: int | None = None
+    unsupported_published: int | None = None
+    ready_first_round: bool | None = None
+    # Rubles by kind of call, by the prompts' `call_id`.
+    cost_by_kind: dict[str, float] = field(default_factory=dict)
     single_source_blocks: int = 0
     blocks_with_sources: int = 0
     parsed: dict[str, list[int]] = field(default_factory=dict)
@@ -242,6 +258,18 @@ def replay_parsers(logs: Iterable[Mapping[str, Any]]) -> tuple[dict[str, list[in
     return parsed, unknown_severities, unknown_statuses
 
 
+def _unsupported(entry: Mapping[str, Any]) -> int | None:
+    """Unsupported and contradicted claims of one round's fact-check; `None` when it was not read."""
+
+    checked = entry.get("fact_check")
+    if not isinstance(checked, Mapping) or not checked.get("ran") or not checked.get("ok"):
+        return None
+    counts = checked.get("counts")
+    if not isinstance(counts, Mapping):
+        return None
+    return int(counts.get("unsupported") or 0) + int(counts.get("contradicted") or 0)
+
+
 def _review_numbers(measure: PostMeasure, review: Mapping[str, Any]) -> None:
     measure.review_ran = bool(review.get("enabled"))
     measure.rounds = int(review.get("rounds") or 0)
@@ -256,6 +284,13 @@ def _review_numbers(measure: PostMeasure, review: Mapping[str, Any]) -> None:
         measure.closest_round = min(gaps, key=lambda round_no: (gaps[round_no], -round_no))
         published = gaps.get(measure.published_round)
         measure.picked_farther = published is not None and published > gaps[measure.closest_round]
+        by_round = {int(entry.get("round") or 0): entry for entry in chain}
+        first = by_round.get(min(by_round))
+        if first is not None:
+            measure.unsupported_first = _unsupported(first)
+            measure.ready_first_round = bool(first.get("ready"))
+        if measure.published_round in by_round:
+            measure.unsupported_published = _unsupported(by_round[measure.published_round])
     for step in review.get("post_loop") or []:
         if isinstance(step, Mapping) and step.get("step") == "length":
             measure.length_action = str(step.get("action") or "")
@@ -286,6 +321,25 @@ def _knowledge_numbers(measure: PostMeasure, record: Mapping[str, Any] | None) -
         measure.thesis_kept = False
 
 
+def _dossier_numbers(measure: PostMeasure, record: Mapping[str, Any] | None) -> None:
+    if not isinstance(record, Mapping):
+        return
+    dossier = record.get("dossier")
+    if not isinstance(dossier, Mapping):
+        measure.dossier_state = "failed"
+        measure.dossier_reason = str(record.get("reason") or "")
+        return
+    measure.dossier_state = "ok"
+    measure.dossier_verdict = str(dossier.get("verdict") or "")
+    answers = [answer for answer in dossier.get("answers") or [] if isinstance(answer, Mapping)]
+    with_answer = [a for a in answers if a.get("answer") and a.get("status") != "not_in_sources"]
+    measure.dossier_answered = len(with_answer)
+    measure.dossier_not_in_sources = len(answers) - len(with_answer)
+    dropped = dossier.get("dropped")
+    if isinstance(dropped, Mapping):
+        measure.dossier_dropped = {str(key): int(value) for key, value in dropped.items()}
+
+
 def measure_post(
     *,
     draft_id: str,
@@ -314,6 +368,7 @@ def measure_post(
     measure.fallback_headline, measure.orphan_title = headline_defects(text)
     _review_numbers(measure, review)
     _knowledge_numbers(measure, _json(metadata, "knowledge_json"))
+    _dossier_numbers(measure, _json(metadata, "dossier_json"))
     sources = _json(metadata, "source_digest_json")
     if isinstance(sources, list):
         measure.single_source_blocks, measure.blocks_with_sources = source_coverage(
@@ -325,6 +380,13 @@ def measure_post(
     if costs is not None:
         spent = [costs[str(entry.get("call_id"))] for entry in logs if str(entry.get("call_id")) in costs]
         measure.cost_rub = round(sum(spent), 2) if spent else None
+        by_kind: dict[str, float] = {}
+        for entry in logs:
+            call_id = str(entry.get("call_id"))
+            if call_id in costs:
+                kind = str(entry.get("kind") or "")
+                by_kind[kind] = round(by_kind.get(kind, 0.0) + costs[call_id], 6)
+        measure.cost_by_kind = by_kind
     return measure
 
 
@@ -357,6 +419,22 @@ def summarize(measures: Sequence[PostMeasure]) -> dict[str, Any]:
         if m.knowledge_state == "failed":
             key = m.knowledge_reason or "unknown"
             reasons[key] = reasons.get(key, 0) + 1
+    dossiers = [m for m in measures if m.dossier_state in {"ok", "failed"}]
+    dossier_reasons: dict[str, int] = {}
+    dossier_dropped: dict[str, int] = {}
+    for m in dossiers:
+        if m.dossier_state == "failed":
+            key = m.dossier_reason or "unknown"
+            dossier_reasons[key] = dossier_reasons.get(key, 0) + 1
+        for kind, count in m.dossier_dropped.items():
+            dossier_dropped[kind] = dossier_dropped.get(kind, 0) + count
+    first_checked = [m.unsupported_first for m in measures if m.unsupported_first is not None]
+    published_checked = [m.unsupported_published for m in measures if m.unsupported_published is not None]
+    first_rounds = [m for m in reviewed if m.ready_first_round is not None]
+    kind_costs: dict[str, list[float]] = {}
+    for m in measures:
+        for kind, rub in m.cost_by_kind.items():
+            kind_costs.setdefault(kind, []).append(rub)
     covered = sum(m.blocks_with_sources for m in measures)
     costs = [m.cost_rub for m in measures if m.cost_rub is not None]
     return {
@@ -378,11 +456,24 @@ def summarize(measures: Sequence[PostMeasure]) -> dict[str, Any]:
         "single_source_blocks": _share(sum(m.single_source_blocks for m in measures), covered),
         "cost_rub_mean": round(statistics.fmean(costs), 2) if costs else None,
         "cost_rub_median": round(statistics.median(costs), 2) if costs else None,
+        "cost_by_kind_mean": {kind: round(statistics.fmean(rubs), 2) for kind, rubs in sorted(kind_costs.items())},
+        "ready_first_round": _share(sum(1 for m in first_rounds if m.ready_first_round), len(first_rounds)),
+        "unsupported_first_mean": round(statistics.fmean(first_checked), 2) if first_checked else None,
+        "unsupported_published_mean": round(statistics.fmean(published_checked), 2) if published_checked else None,
+        "dossier_ok": _share(sum(1 for m in dossiers if m.dossier_state == "ok"), len(dossiers)),
+        "dossier_answered_mean": (
+            round(statistics.fmean(m.dossier_answered for m in dossiers if m.dossier_state == "ok"), 2)
+            if any(m.dossier_state == "ok" for m in dossiers)
+            else None
+        ),
+        "dossier_reasons": dossier_reasons,
+        "dossier_dropped": dossier_dropped,
         "bases": {
             "reviewed": len(reviewed),
             "length_steps": len(trimmed),
             "ranged": len(ranged),
             "sheets": len(sheets),
+            "dossiers": len(dossiers),
             "answers": answers,
             "covered_blocks": covered,
             "priced": len(costs),

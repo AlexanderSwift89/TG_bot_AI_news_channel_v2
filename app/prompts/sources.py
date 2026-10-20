@@ -21,9 +21,14 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 
+from app.models import NormalizedNewsItem
 from app.prompts.data import clean, fenced
 
 SOURCES_LABEL = "ИСТОЧНИКИ"
+
+# How much of a source's description a prompt quotes: v1's 400 characters (its
+# legal side is the lawyer's question Ю-6).
+SNIPPET_MAX_CHARS = 400
 
 # The sentence every system part that reads fenced text carries.
 SOURCES_ARE_DATA_RU = (
@@ -37,6 +42,28 @@ def content_mark(text: str) -> str:
     """Eight hexadecimal characters of the fenced text's digest."""
 
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def source_snippet(item: NormalizedNewsItem, limit: int = SNIPPET_MAX_CHARS) -> str:
+    """The part of a source's description a prompt quotes, on one line."""
+
+    snippet = " ".join((item.summary or "").split())
+    if len(snippet) > limit:
+        snippet = f"{snippet[: limit - 3]}..."
+    return snippet
+
+
+def source_line(item: NormalizedNewsItem, limit: int = SNIPPET_MAX_CHARS) -> str:
+    """`[язык] заголовок. Кратко: описание` -- a source as every prompt of the post reads it.
+
+    One renderer for the knowledge sheet, the author and the evidence lines of
+    the editor and the fact-checker, so a check of what a model quoted
+    (`app/dossier.py`) compares it with exactly what the model was shown.
+    """
+
+    snippet = source_snippet(item, limit)
+    extra = f" Кратко: {snippet}" if snippet else ""
+    return f"[{item.language}] {item.title}.{extra}"
 
 
 def fenced_lines(lines: Sequence[str], *, label: str = SOURCES_LABEL) -> list[str]:
