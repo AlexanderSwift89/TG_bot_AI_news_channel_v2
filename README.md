@@ -41,6 +41,8 @@ hash generation, and local/external-integration parity are documented in
 - [`docs/deployment/deployment-guide.ru.md`](docs/deployment/deployment-guide.ru.md) —
   Yandex Cloud VM, persistent SQLite disk, REG.RU SFTP, GitHub Environment,
   first deploy, backups, rollback, and incident diagnostics.
+- [`docs/quality_lab.md`](docs/quality_lab.md) — article quality lab: the
+  report over a database copy and the measurement stand.
 
 Production delivery uses a single API replica:
 
@@ -276,11 +278,12 @@ whether the deployed console shows the Yandex button — is collected in
 1. Ingestion and normalization of source news.
 2. LLM-first thematic selection for the day topic (with keyword fallback).
 3. Deduplication and quota-aware selection.
-4. RU article generation as one coherent summary/review of the selected source articles, not a link list, laid out according to the structure contract (see "Post structure" below).
+4. RU article generation as one coherent summary/review of the selected source articles, not a link list, laid out according to the structure contract (see "Post structure" below). Before the author writes, a knowledge sheet is generated from the sources (Generated Knowledge Prompting: facts with their source number, context, terms, implications, a thesis, the reader's questions), checked by Python against the sources and handed to the author beside them; the AI edition's author writes in a tech blogger's voice (`openspec/changes/post-knowledge-sheet-v1`, `EDITORIAL_KNOWLEDGE_ENABLED`).
 5. Multi-agent editorial review of the generated body (see "Editorial review" below): an
-   editor agent scores it against explicit quality criteria and the author agent revises,
+   editor agent scores it against explicit quality criteria, the fact-checker checks every
+   version against the sources, and the author agent revises with both agents' output,
    for at most `EDITORIAL_REVIEW_MAX_ROUNDS` exchanges.
-6. `body_ru` is cleaned of model Markdown artifacts, its block layout is restored by `normalize_structure()`, and it is enforced to 900–1400 characters; the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
+6. `body_ru` is cleaned of model Markdown artifacts, its block layout is restored by `normalize_structure()`, and it is brought into the length range it was written to -- the owner's, a one-off one from "Generate now", else `POST_BODY_MIN_CHARS`–`POST_BODY_MAX_CHARS` (900–1400 by default; `openspec/changes/post-body-length-range-v1`); the UI safely renders editorial paragraphs and subheadings. Sources are stored as `{title, url, language}` plus `title_en` for a translated headline, and rendered as a numbered list of title hyperlinks.
 7. English edition of the approved `body_ru` through one extra call to the
    selected text provider; it is mandatory unless `TRANSLATION_REQUIRED=false`.
    The headlines of non-English sources are translated in one batched call and
@@ -402,11 +405,22 @@ editor agent in that gap.
 - **Order matters.** The review runs *before* `enforce_body_length()`, so the
   editor sees the real length and a short body is expanded with content the
   author writes rather than with `_LENGTH_FILLER`.
-- **Fact check.** A focused grounding pass runs only when the editor doubts the
-  sourcing. A claim the supplied sources do not carry becomes a blocker; a doubt
-  the model raises from its own knowledge is advisory and shown to the moderator
-  without blocking. There is no external verification in this service, so a
-  plausible error faithfully copied from a source will not be caught.
+- **Length is Python's.** The program measures the length and states an overrun
+  or a shortfall once; the editor does not judge it, the version nearest the
+  range is published when none is ready, and an overrun left after the loop is
+  cut by structure, never the headline or the conclusion
+  (`openspec/changes/post-length-fit-v1`).
+- **Fact check of every version.** With `EDITORIAL_FACT_CHECK_ENABLED` on, the
+  fact-checker reads every version the editor reads, in every round; a version is
+  ready only when the editor approves it and its own fact-check came back readable
+  without a claim the sources do not carry. Each agent's output is the next one's
+  input: issues carry ids, the fact-checker gets the editor's sourcing doubts as
+  hints, the author gets both agents' issues plus the claims the sources confirm,
+  the next editor reports which issues were fixed
+  (`openspec/changes/editorial-chain-handoff-v1`, `app/editorial_chain.py`). A
+  doubt the model raises from its own knowledge is advisory and shown to the
+  moderator without blocking. There is no external verification in this service,
+  so a plausible error faithfully copied from a source will not be caught.
 - **Reviewer model.** `EDITORIAL_REVIEW_PROVIDER=same` reviews with the model
   that wrote the post; naming a different provider gives a stronger review but
   needs that provider's credentials, and falls back to the author without them.
@@ -416,13 +430,15 @@ editor agent in that gap.
   the reason lands in `metadata_json.editorial_review_error`.
 - **Only reviewed versions ship.** When the loop breaks right after a revision,
   that unreviewed revision is dropped, so the published body always matches the
-  verdict the moderator sees.
+  verdict and the fact-check the moderator sees; the steps after the loop (rubric
+  prefix, length) are recorded beside them.
 - **Audit.** The protocol is stored in `metadata_json.editorial_review_json`
   (plus flat `editorial_review_verdict` / `_rounds` / `_ready` / `_error` keys)
   and rendered as a quality panel in the Editorial desk. Every exchange -- the
   prompt *and the agent's answer*, tagged with its round -- appears under
   "Generation prompts" as `editorial_review`, `editorial_fact_check` and
-  `editorial_revision` entries. `PromptLogEntry` gained `response` and `round`
+  `editorial_revision` entries, and the panel's "Цепочка проверки" lists the
+  rounds: whose version, the editor's verdict, the fact-checker's counts. `PromptLogEntry` gained `response` and `round`
   for this; drafts generated before the change have neither and render as they
   did.
 - **Scope.** Daily posts and the Sunday digest. The English edition is not
@@ -437,8 +453,8 @@ finished post may judge it worth more work, so **Editorial desk -> Дополн�
 lets them say how many cycles to spend.
 
 - **The count is a ceiling, not a quota.** The loop stops as soon as the editor
-  approves, so asking for three cycles on a text the editor passes on the second
-  costs two. The response and the console both report what was actually spent.
+  approves and the fact-check of that version is clean, so asking for three cycles
+  on a text that passes on the second costs two. The response and the console both report what was actually spent.
 - **Between 1 and 5 per request** (`MAX_MANUAL_REVIEW_ROUNDS`). The looser ceiling is
   deliberate: `EDITORIAL_REVIEW_MAX_ROUNDS` bounds a run nobody is watching, while this
   one is asked for by a person who is. Repeating the request is how you go further; the
@@ -446,9 +462,11 @@ lets them say how many cycles to spend.
 - **The evidence does not change.** The post is re-read against the sources it was
   written from -- this is another pass over the same material, not a new selection. The
   cover is left alone for the same reason: the review revises text.
-- **The fact-checker rejoins the cycle.** A manual run starts at round one, so the
-  grounding pass is eligible again on the same rule as during generation: it runs when
-  the editor doubts the sourcing.
+- **The fact-checker reads every version here too**, on the same rule as during
+  generation, and against the same evidence: a draft keeps the source lines it was
+  written and checked against (`metadata_json.source_digest_json`). A draft generated
+  before they were kept has its headlines only; there a claim the headlines do not
+  carry is shown as unverifiable instead of being cut, and only a contradiction blocks.
 - **Russian is the source of truth.** When the text changes, the English edition is
   rebuilt after it. If that rebuild fails, the reviewed Russian text still stands and
   the response says the English edition is behind, rather than discarding the work.

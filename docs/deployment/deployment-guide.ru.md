@@ -488,6 +488,7 @@ apex, и отправка формы с `www` упала бы на preflight. Д
 | `PRODUCTION_API_BASE_URL` | `https://api.ainewsdesk.ru` |
 | `PRODUCTION_FRONTEND_URL` | `https://ainewsdesk.ru` |
 | `PRODUCTION_YANDEX_LOGIN_ENABLED` | `true` или не задана (`false`) |
+| `PRODUCTION_SMOKE_EXPECT_CONTENT` | необязательно; см. [02-github.ru.md](02-github.ru.md) §3 |
 | `REG_RU_REMOTE_PATH` | `/var/www/<пользователь>/data/www/ainewsdesk.ru` |
 | `REG_RU_SFTP_PORT` | `22` |
 
@@ -498,6 +499,7 @@ apex, и отправка формы с `www` упала бы на preflight. Д
 | `YC_HOST` | public IP или SSH hostname VM |
 | `YC_USER` | `yc-user` или отдельный deploy user |
 | `YC_SSH_PRIVATE_KEY` | private SSH key GitHub Actions → VM |
+| `YC_SSH_KEY_PASSPHRASE` | необязательно; см. [02-github.ru.md](02-github.ru.md) §4 |
 | `YC_SSH_KNOWN_HOSTS` | проверенная host-key строка VM |
 | `REG_RU_HOST` | SFTP host |
 | `REG_RU_USER` | SFTP user |
@@ -1378,6 +1380,12 @@ YANDEX_LOGIN_ENABLED=true sh deploy/smoke-test.sh \
 так и останется без раскрытия: деплой его не исправит. Поэтому откат по постороннему поводу — на
 образ с раскрытием, а если такого нет — с паузой публикаций в каналы до возврата (поверхность
 выключается в кабинете).
+
+Откат backend на образ до change `startup-keeps-material-text-v1` возвращает выравнивание длины
+текстов при старте: первый же старт старого образа обрежет тексты черновиков и опубликованных постов
+длиннее `POST_BODY_MAX_CHARS` и допишет шаблонный абзац к коротким — правки модераторов и посты,
+написанные под собственный диапазон длины владельца (`post-body-length-range-v1`), в том числе.
+Такой откат — только вместе с восстановлением pre-deploy бэкапа (§11).
 
 ### 12.4 Frontend rollback
 

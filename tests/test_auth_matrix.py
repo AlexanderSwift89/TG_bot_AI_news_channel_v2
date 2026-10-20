@@ -332,7 +332,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 48: the two reads of Discovery v2 (step DS-1.7) -- the cabinet «Тематики»
     # and the versions of one brief -- sit with the topic plan they stand next
     # to; what costs money or asks the administrator is a named person's below.
-    assert counts[frozenset({"moderator_auth"})] == 48
+    # 51 with the owner's article length range -- read, save, reset -- gated
+    # like the language quota it sits next to (`post-body-length-range-v1`).
+    assert counts[frozenset({"moderator_auth"})] == 51
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the

@@ -237,6 +237,30 @@ TEXT_GUIDANCE_METADATA_KEY = "moderator_text_guidance"
 # it was written under (`app.topic_plan.topic_snapshot`).
 TOPIC_KEYWORDS_METADATA_KEY = "topic_keywords_json"
 
+# `metadata_json` key of the source lines the author, the editor and the
+# fact-checker read when the draft was generated: a JSON list of strings, each
+# a title and the excerpt the prompt carried. A stored draft keeps its sources
+# as title and URL only, so without these an extra review cycle checks the text
+# against headlines, and every figure the author took from an excerpt comes
+# back "unsupported" and is cut (`editorial-chain-handoff-v1`). The same lines
+# already stand in `prompt_logs_json`; this is their readable copy.
+SOURCE_DIGEST_METADATA_KEY = "source_digest_json"
+
+
+def stored_source_digest(metadata: dict[str, str] | None) -> list[str] | None:
+    """The evidence lines a draft was generated with; `None` for an older draft."""
+
+    raw = (metadata or {}).get(SOURCE_DIGEST_METADATA_KEY)
+    if not raw:
+        return None
+    try:
+        lines = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(lines, list) or not lines:
+        return None
+    return [str(line) for line in lines]
+
 # Ceiling for one free-text recommendation and for a hand-written image prompt.
 # The recommendation is repeated into every editor and author prompt of a review,
 # so an unbounded one multiplies across the whole loop; the image prompt is cut to

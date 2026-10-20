@@ -18,6 +18,9 @@ from app.auth_accounts import (
     reconcile_admin_email,
     reset_account_from_env,
 )
+from app.body_length import BODY_LENGTH_METADATA_KEY, normalize_body_length
+from app.body_length import ORIGIN_OVERRIDE as BODY_LENGTH_OVERRIDE
+from app.body_length import metadata_value as body_length_metadata
 from app.budget import BUDGET_FX_SETTING_KEY, BudgetExhausted, BudgetState, budget_state, ensure_budget
 from app.calendar_logic import (
     day_decision,
@@ -75,6 +78,7 @@ from app.job_progress import (
     report_stage,
     set_result,
 )
+from app.knowledge import KNOWLEDGE_METADATA_KEY
 from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normalize_source_links are re-exported
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_DIGEST,
@@ -82,6 +86,7 @@ from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normali
     MAX_MANUAL_BODY_CHARS,
     MAX_MANUAL_REVIEW_ROUNDS,
     MAX_MODERATOR_NOTE_CHARS,
+    SOURCE_DIGEST_METADATA_KEY,
     TEXT_GUIDANCE_METADATA_KEY,
     TOPIC_KEYWORDS_METADATA_KEY,
     apply_note_metadata,
@@ -953,27 +958,15 @@ class AINewsService:
                     f"UPDATE {table} SET source_links_json = ? WHERE rowid = ?",
                     (json.dumps(enriched, ensure_ascii=False), row["_rowid"]),
                 )
-        for table in ("post_drafts", "published_posts"):
-            rows = self.db.conn.execute(
-                f"SELECT rowid AS _rowid, body_ru, body_en FROM {table}"
-            ).fetchall()
-            for row in rows:
-                body = self.generator.enforce_body_length(row["body_ru"])
-                if body != row["body_ru"]:
-                    self.db.conn.execute(
-                        f"UPDATE {table} SET body_ru = ? WHERE rowid = ?",
-                        (body, row["_rowid"]),
-                    )
-                # Rows written before the bilingual feature keep `body_en` NULL and
-                # are never translated here: startup must not call a provider.
-                if not row["body_en"]:
-                    continue
-                body_en = self.generator.enforce_body_length(row["body_en"], language="en")
-                if body_en != row["body_en"]:
-                    self.db.conn.execute(
-                        f"UPDATE {table} SET body_en = ? WHERE rowid = ?",
-                        (body_en, row["_rowid"]),
-                    )
+        # The bodies are deliberately left alone. This loop used to pass every
+        # `post_drafts` and `published_posts` body through `enforce_body_length`
+        # with the `.env` range on every start. Every row an older version wrote
+        # was normalised by the first start that ran it, so all the loop still
+        # did was break promises: a moderator's text `edit_draft` stores as
+        # typed was padded or cut on the next deploy, published site text
+        # changed with it, and a post written under an owner's own length range
+        # would be cut back to the `.env` maximum
+        # (`openspec/changes/startup-keeps-material-text-v1`).
         self.db.conn.commit()
 
     def resolve_source_links_json(self, value: str | None) -> list[SourceLink]:
@@ -1216,6 +1209,11 @@ class AINewsService:
             # was actually built to -- otherwise a stored fallback reason would be
             # read against a quota that never produced it.
             "quota_ru_percent": str(editorial.ru_percent),
+            # The length range this text was written to, frozen like the quota:
+            # a review, a regeneration or a translation of this material keeps
+            # working to it after the owner changes their range
+            # (`post-body-length-range-v1`).
+            BODY_LENGTH_METADATA_KEY: body_length_metadata(self.generator.body_length),
             "feed_ru": str(sum(1 for item in normalized if item.language == "ru")),
             "feed_en": str(sum(1 for item in normalized if item.language == "en")),
             "pool_ru": str(sum(1 for item in candidate_pool if item.language == "ru")),
@@ -1227,6 +1225,8 @@ class AINewsService:
             "selected_count": str(len(source_links)),
             "source_warnings": " | ".join(source_warnings or [])[:1000],
             "prompt_logs_json": json.dumps(prompt_logs, ensure_ascii=False),
+            # The evidence a later review checks this draft against (`editorial-chain-handoff-v1`).
+            SOURCE_DIGEST_METADATA_KEY: json.dumps(self.generator.last_source_digest, ensure_ascii=False),
             "content_provider": self.generator.last_content_provider
             or self.generator.resolve_content_provider(),
             "image_provider": self.generator.last_image_provider
@@ -1243,6 +1243,11 @@ class AINewsService:
         }
         if self.generator.last_content_error:
             metadata["content_generation_error"] = self.generator.last_content_error
+        if self.generator.last_knowledge:
+            # The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`):
+            # a review of this draft hands its context on again. A switched-off
+            # or failed sheet leaves its reason; the offline writer leaves nothing.
+            metadata[KNOWLEDGE_METADATA_KEY] = json.dumps(self.generator.last_knowledge, ensure_ascii=False)
         if image_error:
             metadata["image_generation_error"] = image_error
         if translation_error:
@@ -1598,6 +1603,8 @@ class AINewsService:
         allow_skipped_day: bool = False,
         actor: str | None = None,
         owner_account_id: str | None = None,
+        body_length: tuple[int, int] | None = None,
+        remember_body_length: bool = False,
     ) -> dict[str, str]:
         """Create the daily draft on moderator demand, without waiting for PUBLISH_TIME.
 
@@ -1609,10 +1616,20 @@ class AINewsService:
         `allow_skipped_day=True` is the moderator's explicit decision to also run on a day
         the calendar skips (Saturday). The scheduler still skips that day, so such a post
         is prepared and published manually. Sunday stays reserved for the digest.
+
+        `body_length` is a one-off length range for this run
+        (`post-body-length-range-v1`); with `remember_body_length` it is saved as
+        the owner's range first, so this run and every later one use it. It is
+        checked before anything is spent.
         """
         # The draft lands on the desk of whoever asked for it; a request with no
         # account behind it (the operations token) is the administrator's.
         owner = owner_account_id or self.admin_account_id
+        one_off = (
+            normalize_body_length(*body_length, origin=BODY_LENGTH_OVERRIDE)
+            if body_length is not None
+            else None
+        )
         # Before the day check too: on a Saturday the console would otherwise
         # ask to confirm an off-schedule post only to be refused for this. And
         # before the budget, the job and the sources: an empty plan costs nothing.
@@ -1629,7 +1646,15 @@ class AINewsService:
         # the budget, the job and the sources (clarification U-4).
         self.topic_level.refuse_if_suspended(owner, self.resolve_topic_for_date(post_date, owner))
         previous_draft_id = self._existing_daily_draft(post_date, owner)
-        with self.owner_generation(owner), job_progress(
+        if one_off is not None and remember_body_length:
+            # Saved before the run: `owner_generation` then applies it like any
+            # owner setting, and the scope below has nothing left to hold.
+            self.editorial_for(owner).update_body_length(one_off.min_chars, one_off.max_chars, actor=actor)
+            one_off = None
+        # The scope is entered once around the whole job: the nested
+        # `owner_generation` inside `_create_daily_draft` re-applies the owner's
+        # settings, which a one-off range must survive.
+        with self.owner_generation(owner), self.generator.body_length_scope(one_off), job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,
             provider=self.generator.resolve_content_provider(),
             rounds=self.settings.editorial_review_max_rounds,

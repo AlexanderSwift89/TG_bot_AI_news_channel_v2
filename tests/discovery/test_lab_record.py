@@ -105,7 +105,9 @@ def test_dry_run_records_replays_and_measures_offline(lab_root: Path, tmp_path: 
     capsys.readouterr()
     assert main([*common, "metrics", "--dry-run", "--run", "one", "--bootstrap", "200"]) == 0
     report = capsys.readouterr().out
-    assert "| v1 | 1 | 1.00 | 1.00 | 0.91 | 1.00 | 0.89 |" in report
+    # nDCG@10 0.91 -> 0.96: the product's quota keeps the relevance order
+    # (`source-relevance-order-v1`), which is what the v1 baseline replays.
+    assert "| v1 | 1 | 1.00 | 1.00 | 0.96 | 1.00 | 0.89 |" in report
     assert "| control | v1 | 1 |" in report
 
 

@@ -7,8 +7,16 @@ FRONTEND_URL=${2:-}
 # scripts/build_frontend.py when --yandex-login-enabled is omitted.
 YANDEX_LOGIN_ENABLED=${YANDEX_LOGIN_ENABLED:-false}
 
-curl --fail --silent --show-error --max-time 20 --retry 5 --retry-delay 3 \
-  "$API_BASE_URL/healthz" | python -c "import json,sys; assert json.load(sys.stdin) == {'status': 'ok'}"
+# curl does not retry "connection refused" unless asked, so a closed port
+# failed this probe in one attempt. The body is captured before Python sees
+# it: piping a failed curl into json.load raised JSONDecodeError on an empty
+# stdin and hid the connection error (2026-10-16, curl exit 7).
+healthz=$(curl --fail --silent --show-error --max-time 20 --retry 5 --retry-connrefused --retry-delay 3 \
+  "$API_BASE_URL/healthz") || {
+  echo "FAIL: $API_BASE_URL/healthz did not answer" >&2
+  exit 1
+}
+printf '%s\n' "$healthz" | python -c "import json,sys; assert json.load(sys.stdin) == {'status': 'ok'}"
 
 # /healthz answers without touching SQLite by design, so on its own it cannot
 # tell a working release from one whose database is unreachable. /readyz is the
@@ -22,8 +30,8 @@ curl --fail --silent --show-error --max-time 20 --retry 5 --retry-delay 3 \
 # The body also carries the marks of the three background jobs (surface
 # dispatch, price check, editorial tick). They are printed, never asserted: the
 # deploy has just recreated the container, so they are fresh by construction.
-if curl --fail --silent --show-error --max-time 20 --retry 2 --retry-delay 3 \
-  "$API_BASE_URL/readyz" | python -c "
+if readyz=$(curl --fail --silent --show-error --max-time 20 --retry 2 --retry-connrefused --retry-delay 3 \
+  "$API_BASE_URL/readyz") && printf '%s\n' "$readyz" | python -c "
 import json, sys
 payload = json.load(sys.stdin)
 assert payload['status'] == 'ok', payload
@@ -47,12 +55,13 @@ curl --fail --silent --show-error --max-time 20 --retry 3 \
   "$API_BASE_URL/api/auth/session" | python -c \
   "import json,sys; payload=json.load(sys.stdin); assert set(payload) == {'authenticated', 'role', 'password_reset'} and payload['authenticated'] is False and payload['role'] == 'guest' and isinstance(payload['password_reset'], bool), payload"
 
-# A release on a service that publishes daily must have a latest post; a
-# `null` item here is a regression (empty archive, broken serializer) that a
-# 200 hides. A brand-new instance has nothing yet: SMOKE_EXPECT_CONTENT=false.
+# A null item is an empty archive. This VM started that way: there was no
+# snapshot (2026-10-17), and deploy.yml sets SMOKE_EXPECT_CONTENT=false until
+# PRODUCTION_SMOKE_EXPECT_CONTENT is true. With the flag true, the null fails
+# the release -- a 200 that hides a query no longer returning the public post.
 curl --fail --silent --show-error --max-time 20 --retry 3 \
   "$API_BASE_URL/api/public/posts/latest" | python -c \
-  "import json,os,sys; payload=json.load(sys.stdin); assert os.environ.get('SMOKE_EXPECT_CONTENT','true') == 'false' or payload.get('item') is not None, 'posts/latest returned no item'"
+  "import json,os,sys; payload=json.load(sys.stdin); item=payload.get('item'); print('posts/latest: empty archive' if item is None else 'posts/latest: item present'); assert os.environ.get('SMOKE_EXPECT_CONTENT','true') == 'false' or payload.get('item') is not None, 'posts/latest returned no item'"
 
 # The checks above prove the process is up and serving static content. These
 # three prove the product is assembled -- each one used to pass while the service
@@ -82,6 +91,11 @@ bare_post_status=$(curl --silent --show-error --max-time 20 --output /dev/null \
   --data '{"login":"smoke-test-no-such-user","password":"smoke-test-wrong-password"}')
 if [ "$bare_post_status" != "403" ]; then
   echo "FAIL: a login POST with no Origin answered $bare_post_status, expected 403" >&2
+  if [ "$bare_post_status" = "401" ]; then
+    echo "      The origin rule did not run. APP_ENV in /opt/signal-desk/.env must be production;" >&2
+    echo "      any other value checks the password and answers 401. CORS_ALLOW_ORIGINS must" >&2
+    echo "      list ${FRONTEND_URL:-the console origin}, or sign-in from the site answers 403." >&2
+  fi
   exit 1
 fi
 

@@ -26,7 +26,13 @@ from app.api.accounts import (
     RegisterRequest,
     UnlinkIdentityRequest,
 )
-from app.api.requests import DraftEditRequest, ModerationActionRequest, ModerationRequest, ReviewAgainRequest
+from app.api.requests import (
+    BodyLengthRequest,
+    DraftEditRequest,
+    ModerationActionRequest,
+    ModerationRequest,
+    ReviewAgainRequest,
+)
 from app.api.settings import GenerationPresetRequest, LanguageQuotaRequest, TopicDefinitionRequest
 from app.api.surfaces import SurfaceAccountRequest, SurfaceContentRequest, SurfaceReviewRequest
 from app.api.usage import UsageRateRequest
@@ -147,6 +153,10 @@ STATIC_NUMBER_BOUNDS = {
     "digestReviewRoundsInput": (ReviewAgainRequest, "rounds"),
     "surfaceReviewRoundsInput": (SurfaceReviewRequest, "rounds"),
     "quotaInput": (LanguageQuotaRequest, "ru_percent"),
+    "bodyLengthMinInput": (BodyLengthRequest, "min_chars"),
+    "bodyLengthMaxInput": (BodyLengthRequest, "max_chars"),
+    "generateMinCharsInput": (BodyLengthRequest, "min_chars"),
+    "generateMaxCharsInput": (BodyLengthRequest, "max_chars"),
 }
 
 # Emailed codes are six digits by design; the service allows a little more, so
