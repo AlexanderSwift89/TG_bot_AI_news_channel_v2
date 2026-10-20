@@ -27,6 +27,7 @@ from app.prompts.author import POST_SUMMARY, POST_SUMMARY_EMPTY, WEEKLY_DIGEST
 from app.prompts.brief import TOPIC_BRIEF
 from app.prompts.channel import DZEN_ADAPT, MESSENGER_ADAPT, MESSENGER_REVIEW, MESSENGER_REVISION
 from app.prompts.cover import IMAGE_PROMPT, LOCAL_COVER
+from app.prompts.dossier import POST_DOSSIER
 from app.prompts.knowledge import POST_KNOWLEDGE, POST_KNOWLEDGE_RESEARCH
 from app.prompts.plan import QUERY_PLAN
 from app.prompts.policy import POLICY_VERDICT
@@ -44,6 +45,7 @@ CATALOGUE: dict[str, PromptSpec] = {
         POST_SUMMARY_EMPTY,
         POST_KNOWLEDGE,
         POST_KNOWLEDGE_RESEARCH,
+        POST_DOSSIER,
         WEEKLY_DIGEST,
         EDITORIAL_REVIEW,
         FACT_CHECK,
@@ -76,6 +78,7 @@ __all__ = [
     "MESSENGER_REVISION",
     "MODERATOR_REVISION",
     "POLICY_VERDICT",
+    "POST_DOSSIER",
     "POST_KNOWLEDGE",
     "POST_KNOWLEDGE_RESEARCH",
     "POST_SUMMARY",

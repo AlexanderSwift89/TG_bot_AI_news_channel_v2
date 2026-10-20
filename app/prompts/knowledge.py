@@ -143,13 +143,19 @@ def _knowledge_prompt(
     )
 
 
-def render_knowledge_block(sheet: KnowledgeSheet | None) -> list[str]:
-    """The sheet as the author reads it, with the rules of its use; nothing without a sheet."""
+def render_knowledge_block(sheet: KnowledgeSheet | None, *, with_dossier: bool = False) -> list[str]:
+    """The sheet as the author reads it, with the rules of its use; nothing without a sheet.
+
+    `with_dossier` -- the author's dossier follows (`post-author-dossier-v1`,
+    D11): it carries the thesis, checked against the sources, and the answers
+    to the questions, so the sheet leaves out its thesis, its questions and
+    the rule about them.
+    """
 
     if sheet is None:
         return []
     lines: list[str] = []
-    if sheet.angle:
+    if sheet.angle and not with_dossier:
         lines.append(f"Главный тезис: {sheet.angle}")
     if sheet.facts:
         lines.append("Факты из источников (номер — где проверить):")
@@ -163,9 +169,17 @@ def render_knowledge_block(sheet: KnowledgeSheet | None) -> list[str]:
     if sheet.implications:
         lines.append("Что это меняет для практиков:")
         lines += [f"- {line}" for line in sheet.implications]
-    if sheet.questions:
+    if sheet.questions and not with_dossier:
         lines.append("Вопросы читателя:")
         lines += [f"- {line}" for line in sheet.questions]
+    thesis_rule = (
+        []
+        if with_dossier
+        else [
+            "- главный тезис задаёт заголовок и вывод; на вопросы читателя отвечай там, где источники это "
+            "позволяют;"
+        ]
+    )
     return [
         "",
         "Лист знаний — подготовлен до статьи; это подсказка, а не источник:",
@@ -176,8 +190,7 @@ def render_knowledge_block(sheet: KnowledgeSheet | None) -> list[str]:
         "- цифры, даты, компании, продукты, имена и цитаты бери только из источников; факты листа "
         "лишь показывают, где они;",
         "- контекст и термины — только для объяснения, без новых цифр и названий;",
-        "- главный тезис задаёт заголовок и вывод; на вопросы читателя отвечай там, где источники это "
-        "позволяют;",
+        *thesis_rule,
         "- если лист и источник расходятся, прав источник.",
     ]
 

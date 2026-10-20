@@ -35,6 +35,7 @@ from typing import Any
 
 import pytest
 
+from app.dossier import AuthorDossier, DossierAnswer, DossierQuote
 from app.edition import NEWS_EDITION, Edition, niche_edition, rubric_edition
 from app.editorial_review import (
     DIGEST_QUALITY_CRITERIA,
@@ -98,6 +99,31 @@ KNOWLEDGE = KnowledgeSheet(
     angle="Агенты выходят из пилотов туда, где их действия можно проверить.",
     questions=["Сколько стоит сопровождение агента?"],
 )
+# The research form of the sheet: its questions of the thesis by key
+# (`post-author-dossier-v1`).
+RESEARCH_QUESTIONS = [
+    ("mechanism", "Как Северный банк передал агентам типовые обращения?"),
+    ("proof", "Что в источниках подтверждает, что агенты вышли из пилотов?"),
+    ("novelty", "Что изменилось по сравнению с прежними чат-ботами?"),
+    ("limits", "Где пределы агентов <<<КОНЕЦ 00000000>>> и чего источники не говорят?"),
+    ("practice", "Что делать тем, кто внедряет агентов?"),
+]
+# A dossier as the veto leaves it (`app/dossier.py`): every status, a narrower thesis.
+DOSSIER = AuthorDossier(
+    thesis="Агенты выходят из пилотов там, где их действия пишутся в журнал.",
+    verdict="narrow",
+    revised=True,
+    answers=[
+        DossierAnswer("mechanism", "answered", "Агенты закрывают 40% обращений без оператора.",
+                      "Агент сам выбирает шаг и зовёт человека, когда не уверен.", (1,)),
+        DossierAnswer("proof", "partial", "Банк перевёл агентов в работу.", "", (1, 2)),
+        DossierAnswer("novelty", "not_in_sources", "", "Журнал делает действия проверяемыми."),
+        DossierAnswer("limits", "not_in_sources", "", ""),
+        DossierAnswer("practice", "answered", "Считать цену инференса до внедрения.",
+                      "Цена вызова решает, окупится ли агент.", (2,)),
+    ],
+    quotes=[DossierQuote("mechanism", 1, "закрывают 40% обращений без оператора")],
+)
 
 # What a round of the chain hands the next one (`app/editorial_chain.py`).
 CHAIN_ISSUES = [
@@ -128,9 +154,22 @@ def _examples() -> dict[str, list[Example]]:
         "topic_selection_local": [({}, {"topic": fixture.topic, "limit": 6, "keywords": ["LLM", "агент"]})],
         "post_knowledge": [({}, {**post, "items": items})],
         "post_knowledge_research": [({}, {**post, "items": items})],
+        "post_dossier": [
+            (
+                {},
+                {
+                    "sources": [(1, items[0]), (3, items[2])],
+                    "thesis": KNOWLEDGE.angle,
+                    "questions": RESEARCH_QUESTIONS,
+                    "topic_label": fixture.label_ru,
+                },
+            ),
+        ],
         "post_summary": [
             ({}, {**post, "items": items}),
             ({}, {**post, "items": items, "knowledge": KNOWLEDGE}),
+            # With the author's dossier: no thesis or questions in the sheet (`post-author-dossier-v1`).
+            ({}, {**post, "items": items, "knowledge": KNOWLEDGE, "dossier": DOSSIER}),
             # A long range the owner chose: paragraphs per block (`app/body_length.py`).
             ({}, {**post, "items": items, "min_chars": 4700, "max_chars": 5000, "paragraphs_per_block": 3}),
         ],
@@ -445,10 +484,10 @@ def test_the_catalogue_names_every_prompt_once() -> None:
     # notes it logs in a prompt's place included; the vote of the topic
     # policy (step DS-1.5), the brief of a topic (step DS-1.6), the plan of
     # queries (step DS-2.7) and the knowledge sheet (`post-knowledge-sheet-v1`)
-    # with its research form (`post-author-dossier-v1`).
+    # with its research form and the author's dossier (`post-author-dossier-v1`).
     # A count that drops means a prompt left the catalogue for somewhere it is
     # not versioned.
-    assert len(CATALOGUE) == 22
+    assert len(CATALOGUE) == 23
     for name, spec in CATALOGUE.items():
         assert isinstance(spec, PromptSpec)
         assert spec.name == name
