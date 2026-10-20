@@ -339,6 +339,64 @@ def test_a_topic_prefixed_headline_is_not_split_off_as_a_subheading() -> None:
     assert analyze_structure(body).headline == headline
 
 
+# The first line of a GigaChat-2-Max draft of 2026-10-19: the title after the
+# rubric opens in lowercase, so the capital-only exception cut it off as a
+# subheading, the headline became the rubric alone and the title an orphan
+# paragraph (`headline-title-case-v1`).
+LOWERCASE_HEADLINE = "LLM и агенты: контроль и ответственность в эпоху автономного ИИ"
+
+
+def test_a_lowercase_title_after_the_rubric_stays_in_the_headline() -> None:
+    intro = "Агенты берут на себя действия, а не только ответы. Кто отвечает за их ошибки?"
+    body = f"{LOWERCASE_HEADLINE}\n\n{intro}"
+
+    assert normalize_structure(body) == body
+    report = analyze_structure(body)
+    assert report.headline == LOWERCASE_HEADLINE
+    assert "ЗАГОЛОВКА НЕТ" not in " ".join(structure_checks(body))
+
+
+def test_a_glued_paragraph_in_the_first_block_is_still_split() -> None:
+    # A sentence with its full stop is a paragraph, not a headline, whatever its case.
+    first = "Рост агентов в банках: банки переводят поддержку на агентов, и это меняет экономику."
+
+    assert normalize_structure(f"{first}\n\nДальше.").split("\n\n")[:2] == [
+        "Рост агентов в банках:",
+        "банки переводят поддержку на агентов, и это меняет экономику.",
+    ]
+
+
+def test_the_site_and_the_showcase_keep_a_lowercase_headline_whole() -> None:
+    import json
+
+    body = (
+        f"{LOWERCASE_HEADLINE}\n\nВводный абзац.\n\n"
+        "Кто отвечает за действие: команда, которая выпустила агента, и владелец процесса"
+    )
+    expected = normalize_structure(body)
+    site = fe.function_body(fe.app_js(), "const DISPLAY_SUBHEADING_MAX", "function cleanDisplayText(")
+    showcase = fe.function_body(
+        (fe.STATIC_DIR / "channel-showcase.js").read_text(encoding="utf-8"),
+        "  var SUBHEADING_MAX",
+        "  function cleanText(",
+    )
+    call = f"console.log(JSON.stringify(%s({json.dumps(body, ensure_ascii=False)})));"
+
+    assert json.loads(fe.run_node(site + "\n" + call % "normalizeDisplayStructure")) == expected
+    assert json.loads(fe.run_node(showcase + "\n" + call % "normalizeStructure")) == expected
+
+
+def test_a_lowercase_glued_subheading_after_the_first_block_is_still_split() -> None:
+    body = (
+        f"{LOWERCASE_HEADLINE}\n\nВводный абзац.\n\n"
+        "Кто отвечает за действие: команда, которая выпустила агента, и владелец процесса"
+    )
+
+    blocks = normalize_structure(body).split("\n\n")
+    assert blocks[0] == LOWERCASE_HEADLINE
+    assert blocks[2] == "Кто отвечает за действие:"
+
+
 def test_the_author_prompt_asks_for_the_rubric_prefix(settings: Settings) -> None:
     generator = ContentGenerator(settings=settings)
     items = normalize_items(

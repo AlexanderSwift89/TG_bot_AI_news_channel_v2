@@ -333,7 +333,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # and the versions of one brief -- sit with the topic plan they stand next
     # to; what costs money or asks the administrator is a named person's below.
     # 49: the read of a topic's catalogue (step DS-2.8), beside the brief it is built from.
-    assert counts[frozenset({"moderator_auth"})] == 49
+    # 52 with the owner's article length range -- read, save, reset -- gated
+    # like the language quota it sits next to (`post-body-length-range-v1`).
+    assert counts[frozenset({"moderator_auth"})] == 52
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the

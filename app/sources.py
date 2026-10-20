@@ -130,6 +130,11 @@ _JSON_HEADERS = {
 }
 _REQUEST_HEADERS = _RSS_HEADERS
 _MAX_ITEMS_PER_FEED = 8
+# One ceiling for a source's description, whatever channel brought it. An RSS
+# summary was always cut here; a GNews `description`/`content` was not, and an
+# uncapped text from outside is both a longer prompt and a longer place to
+# hide an instruction to the model in (R-50).
+SUMMARY_MAX_CHARS = 800
 
 
 def _localname(tag: str) -> str:
@@ -190,7 +195,7 @@ def _item_summary(node: ET.Element) -> str:
             continue
         text = _plain_text("".join(child.itertext()))
         if text:
-            return text[:800]
+            return text[:SUMMARY_MAX_CHARS]
     return ""
 
 
@@ -333,7 +338,9 @@ class SourceClient:
             if not title or not _is_web_url(url) or _looks_like_feed_url(url):
                 continue
             published_at = self._parse_datetime(str(article.get("publishedAt") or ""))
-            summary = _plain_text(str(article.get("description") or article.get("content") or ""))
+            summary = _plain_text(str(article.get("description") or article.get("content") or ""))[
+                :SUMMARY_MAX_CHARS
+            ]
             language = self._guess_language(f"{title} {summary}", url)
             items.append(
                 RawNewsItem(

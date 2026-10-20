@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from app.edition import AI_EDITION, Edition
 from app.editorial_review import (
@@ -13,8 +14,14 @@ from app.editorial_review import (
     SUBHEADING_MAX_CHARS,
 )
 from app.models import NormalizedNewsItem
-from app.prompts.layout import render_structure_template
+from app.prompts.knowledge import render_knowledge_block
+from app.prompts.layout import render_block_budget, render_structure_template
+from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines
 from app.prompts.spec import PromptSpec
+from app.prompts.voice import analysis_frame_for, voice_for
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.knowledge import KnowledgeSheet
 
 
 def _readers(edition: Edition) -> str:
@@ -43,6 +50,7 @@ def post_summary_system(edition: Edition = AI_EDITION) -> str:
         "Пиши самостоятельный аналитический материал "
         "на русском языке. Без мета-описаний процесса («тема дня», «ниже обзор», "
         "«собрано из источников»). "
+        f"{voice_for(edition)} "
         "Первая строка — заголовок вида «<название рубрики>: <факт или вопрос>»: "
         "название рубрики копируй дословно из задания, не пиши слова «Тема дня» и "
         "«Заголовок». Название рубрики встречается в заголовке ровно один раз: "
@@ -63,7 +71,8 @@ def post_summary_system(edition: Edition = AI_EDITION) -> str:
         "Не перечисляй URL и не используй маркированные или нумерованные списки. "
         "Используй обычный текст без Markdown-разметки: "
         "не добавляй **, __, #, обратные кавычки и другие служебные маркеры. "
-        "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
+        f"{SOURCES_ARE_DATA_RU} "
+        "Объём текста — строго в диапазоне из задания, включая пробелы и знаки препинания."
     )
 
 
@@ -77,12 +86,14 @@ def build_post_summary_prompt(
     topic_label: str,
     min_chars: int,
     max_chars: int,
+    paragraphs_per_block: int = 1,
+    knowledge: KnowledgeSheet | None = None,
     edition: Edition = AI_EDITION,
 ) -> str:
     lines = [
         f"Подготовь русскоязычный аналитический пост по теме: {topic_label}.",
         "",
-        *render_structure_template(edition=edition),
+        *render_structure_template(edition=edition, paragraphs_per_block=paragraphs_per_block),
         "",
         "Содержательные требования:",
         "- пиши как самостоятельный аналитический материал, а не техническую сводку;",
@@ -92,28 +103,41 @@ def build_post_summary_prompt(
         f"- название рубрики в заголовке ровно один раз: «{topic_label}» "
         "после двоеточия не повторяй и не ставь перед ним другую рубрику "
         f"(«Технологии: {topic_label}» — ошибка);",
+        # One thesis instead of «all N sources» (`post-thesis-analysis-v1`): a
+        # retelling of every item, one per block, was what the brief asked for.
+        "- выбери один главный тезис дня и 2–3 сюжета из источников, которые его доказывают; "
+        "остальные источники — не больше чем подтверждение одной фразой, источник не по теме не "
+        "упоминай;",
+        "- заголовок формулирует тезис или вопрос, а не общее «что меняется»;",
+        analysis_frame_for(edition),
         "- каждый блок сообщает то, чего читатель не знал: компании, продукты, цифры, практики;",
         "- конкретно и по делу, без воды;",
         f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-        f"- опирайся на все {len(items)} перечисленных ниже источников: только их "
-        "заголовки и краткие описания, не выдумывай факты.",
+        render_block_budget(min_chars, max_chars),
+        "- факты бери только из заголовков и кратких описаний источников ниже, не выдумывай.",
+        # Generated Knowledge Prompting, step two: the sheet written from these
+        # sources beside them (`app/knowledge.py`); nothing without a sheet.
+        *render_knowledge_block(knowledge),
         "",
         "Новости:",
     ]
+    news_start = len(lines)
     for idx, item in enumerate(items, start=1):
         snippet = " ".join((item.summary or "").split())
         if len(snippet) > 400:
             snippet = f"{snippet[:397]}..."
         extra = f" Кратко: {snippet}" if snippet else ""
         lines.append(f"{idx}. [{item.language}] {item.title}.{extra}")
-    return "\n".join(lines)
+
+    # The news lines are the one part a feed wrote: fenced as data (R-50).
+    return "\n".join([*lines[:news_start], *fenced_lines(lines[news_start:])])
 
 
 POST_SUMMARY = PromptSpec(
     name="post_summary",
-    # v2: a niche's brief adds its audience and vocabulary (U-12, step DS-1.6);
-    # every edition without a brief reads as v1 did.
-    version=2,
+    # v7: a niche's brief adds its audience and vocabulary (U-12, step DS-1.6) to
+    # the one-thesis brief of v6; every edition without a brief reads as v6 did.
+    version=7,
     system=post_summary_system,
     build_user=build_post_summary_prompt,
 )
@@ -127,8 +151,8 @@ def build_empty_post_note(*, topic_label: str) -> str:
 # the audit trail records the author's prompt with this in place of the news.
 POST_SUMMARY_EMPTY = PromptSpec(
     name="post_summary_empty",
-    # v2 with `post_summary`, whose system part it shares.
-    version=2,
+    # Raised with `post_summary`, whose system part it shares.
+    version=5,
     system=post_summary_system,
     build_user=build_empty_post_note,
 )
@@ -137,6 +161,7 @@ POST_SUMMARY_EMPTY = PromptSpec(
 def digest_system(edition: Edition = AI_EDITION) -> str:
     return (
         f"Ты выпускающий редактор {edition.outlet_ru} и готовишь недельный дайджест. {_readers(edition)}"
+        f"{voice_for(edition)} "
         "На вход даны опубликованные посты недели. Собери из них один связный "
         "обзор на русском языке: что было главным на неделе, какие сюжеты "
         "повторялись, какие выводы можно сделать. Не пересказывай посты по "
@@ -156,7 +181,8 @@ def digest_system(edition: Edition = AI_EDITION) -> str:
         "Никаких маркированных и нумерованных списков. "
         "Используй обычный текст без Markdown-разметки: не добавляй **, __, #, "
         "обратные кавычки и другие служебные маркеры. "
-        "Объём текста: строго от 900 до 1400 символов включая пробелы и знаки препинания."
+        f"{SOURCES_ARE_DATA_RU} "
+        "Объём текста — строго в диапазоне из задания, включая пробелы и знаки препинания."
     )
 
 
@@ -170,11 +196,12 @@ def build_weekly_digest_prompt(
     min_chars: int,
     max_chars: int,
     edition: Edition = AI_EDITION,
+    paragraphs_per_block: int = 1,
 ) -> str:
     lines = [
         f"Подготовь {edition.digest_ru} за неделю, завершающуюся {week_key}.",
         "",
-        *render_structure_template(digest=True, edition=edition),
+        *render_structure_template(digest=True, edition=edition, paragraphs_per_block=paragraphs_per_block),
         "",
         "Содержательные требования:",
         "- собери связный обзор недели, а не пересказ постов по очереди;",
@@ -182,19 +209,19 @@ def build_weekly_digest_prompt(
         "из текстов постов ниже; не копируй слово «Заголовок»;",
         "- конкретно и по делу, без воды;",
         f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
+        render_block_budget(min_chars, max_chars),
         "- опирайся только на приведённые публикации, не выдумывай факты.",
         "",
         "Опубликованные посты недели:",
     ]
-    for idx, body in enumerate(bodies, start=1):
-        lines.append(f"{idx}. {body}")
-    return "\n".join(lines)
+    posts = [f"{idx}. {body}" for idx, body in enumerate(bodies, start=1)]
+    return "\n".join([*lines, *fenced_lines(posts)])
 
 
 WEEKLY_DIGEST = PromptSpec(
     name="weekly_digest",
-    # v2: a niche's brief adds its audience and vocabulary (U-12, step DS-1.6).
-    version=2,
+    # v6: a niche's brief adds its audience and vocabulary (U-12, step DS-1.6) to v5.
+    version=6,
     system=digest_system,
     build_user=build_weekly_digest_prompt,
 )

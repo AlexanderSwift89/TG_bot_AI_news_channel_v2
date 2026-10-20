@@ -147,6 +147,44 @@ def test_a_body_cut_short_of_its_content_length_still_fails(serve) -> None:
         http_client.get_bytes(URL)
 
 
+@pytest.mark.parametrize("size_line", [b"-1", b"-001", b"-1;ext=1", b"+10", b"0x10", b"1_0", b"", b"zz"])
+def test_a_chunk_size_that_is_no_hexadecimal_number_is_refused_unread(serve, size_line) -> None:
+    """`http.client` reads a chunk size with `int(line, 16)`: `-1` then reads to the end of
+    the stream whatever was asked, so a server streaming without end filled the memory
+    past any limit. A size line must be plain hexadecimal, and nothing after it is read."""
+
+    limit = 64 * 1024
+    wire = serve(_Wire(size_line + b"\r\n" + b"x" * (8 * MiB), "Transfer-Encoding: chunked"))
+
+    with pytest.raises(http_client.MalformedBody):
+        http_client.get_bytes(URL, max_bytes=limit)
+    assert wire.body_read() <= len(size_line) + 2, "the body was read past its size line"
+
+
+def test_a_chunk_larger_than_what_is_left_of_the_limit_is_refused_before_it_is_read(serve) -> None:
+    limit = 64 * 1024
+    wire = serve(_Wire(b"%x\r\n" % (8 * MiB) + b"x" * (8 * MiB), "Transfer-Encoding: chunked"))
+
+    with pytest.raises(http_client.ResponseTooLarge):
+        http_client.get_bytes(URL, max_bytes=limit)
+    assert wire.body_read() < 64, "the chunk was read before its size was checked"
+
+
+def test_a_chunked_body_with_extensions_and_a_trailer_reads_as_before(serve) -> None:
+    body = b"<rss>" + b"<item/>" * 100 + b"</rss>"
+    wire = b"%x;name=value\r\n%s\r\n0\r\nExpires: never\r\n\r\n" % (len(body), body)
+    serve(_Wire(wire, "Transfer-Encoding: chunked"))
+
+    assert http_client.get_bytes(URL, max_bytes=len(body)) == body
+
+
+def test_a_chunked_body_cut_short_still_fails(serve) -> None:
+    serve(_Wire(b"400\r\n" + b"x" * 100, "Transfer-Encoding: chunked"))
+
+    with pytest.raises(http.client.IncompleteRead):
+        http_client.get_bytes(URL)
+
+
 # -- the body once inflated ---------------------------------------------------
 
 
@@ -292,6 +330,17 @@ def test_an_error_body_is_read_under_the_same_limit() -> None:
     exc = _http_error(500, "Internal Server Error", _zeros(http_client.MAX_RESPONSE_BYTES + MiB), "gzip")
 
     assert http_client.short_error(exc) == "HTTP 500 Internal Server Error"
+
+
+def test_a_chunked_error_body_with_a_negative_chunk_size_is_not_read_to_its_end() -> None:
+    """The error path reads its body as every other answer does: an `HTTPError` carries the
+    answer as `fp`, and its chunked body is unframed under the same rules."""
+
+    wire = _Wire(b"-1\r\n" + b"x" * (8 * MiB), "Transfer-Encoding: chunked")
+    exc = HTTPError(URL, 500, "Internal Server Error", http.client.HTTPMessage(), _answer(wire))
+
+    assert http_client.short_error(exc) == "HTTP 500 Internal Server Error"
+    assert wire.body_read() <= 4
 
 
 def test_an_error_body_within_the_limit_still_gives_its_snippet() -> None:

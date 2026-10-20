@@ -81,6 +81,16 @@ class Settings(BaseSettings):
     # it needs that provider's credentials, so it stays opt-in.
     editorial_review_provider: Literal["same", "deepseek", "gigachat"] = "same"
     editorial_fact_check_enabled: bool = True
+    # The knowledge sheet before the author (Generated Knowledge Prompting,
+    # `app/knowledge.py`): one structured call per post. `false` writes from the
+    # sources alone, as before -- the switch for an operational rollback.
+    editorial_knowledge_enabled: bool = True
+    # Ask the provider for JSON where a parser reads the answer -- the editor,
+    # the fact-checker, the knowledge sheet, topic selection, source titles
+    # (`structured-answers-v1`): DeepSeek's `json_object`, GigaChat's
+    # `json_schema` with `strict`. A provider that refuses the format is asked
+    # again without it. `false` sends the requests as before.
+    llm_structured_output: bool = True
     # Unattended editorial budget for a Telegram/MAX adaptation. Independent of
     # the site post's `editorial_review_max_rounds`: a channel version is shorter
     # and needs a dedicated round count. `0` restores the single-shot rewrite.

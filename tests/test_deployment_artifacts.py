@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -593,6 +594,8 @@ def test_smoke_login_probe_expects_what_production_actually_answers(service) -> 
 
     script = _deploy_script("smoke-test.sh")
     assert '"$bare_post_status" != "403"' in script
+    assert "The origin rule did not run" in script
+    assert "APP_ENV" in script
     assert "Origin: $FRONTEND_URL" in script
     assert "Sec-Fetch-Site: same-origin" in script
 
@@ -1003,3 +1006,176 @@ def test_production_documents_run_the_operator_cli_with_the_production_compose_f
         assert PRODUCTION_OPERATOR_COMMAND in text, name
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert PRODUCTION_OPERATOR_COMMAND in readme
+
+
+def test_the_deploy_runner_stays_on_ubuntu_24_04_and_repairs_the_ssh_key() -> None:
+    """ubuntu-latest moves to Ubuntu 26.04 on 2026-10-19. The deploy of
+    2026-10-16 failed before that, on the key: GitHub stores a secret without
+    its final newline, OpenSSH said ``error in libcrypto``, and the smoke test
+    then parsed the empty body of a refused connection as JSON."""
+
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "runs-on: ubuntu-latest" not in deploy
+    assert "runs-on: ubuntu-latest" not in ci
+    assert deploy.count("runs-on: ubuntu-24.04") == 1
+    assert ci.count("runs-on: ubuntu-24.04") == 3
+    assert "scripts/normalize_ssh_material.py" in deploy
+    assert "printf '%s' \"$YC_SSH_PRIVATE_KEY\"" not in deploy
+    assert "YC_SSH_KEY_PASSPHRASE" in deploy
+    assert "steps.backend.outcome != 'skipped'" in deploy
+    assert "vars.PRODUCTION_SMOKE_EXPECT_CONTENT || 'false'" in deploy
+
+    smoke = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+    assert '"$API_BASE_URL/healthz" | python' not in smoke
+    assert "--retry-connrefused" in smoke
+    assert "did not answer" in smoke
+
+
+def test_ssh_material_repairs_the_forms_a_github_secret_stores(tmp_path: Path) -> None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from normalize_ssh_material import normalize_ssh_material
+
+    pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nABC\n-----END OPENSSH PRIVATE KEY-----\n"
+    assert normalize_ssh_material(pem[:-1]) == pem
+    assert normalize_ssh_material(pem.replace("\n", "\r\n")) == pem
+    assert normalize_ssh_material(pem.strip("\n").replace("\n", "\\n")) == pem
+    assert normalize_ssh_material('"' + pem.strip("\n") + '"') == pem
+    assert normalize_ssh_material("\ufeff" + pem) == pem
+
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not available")
+    key_file = tmp_path / "id_ed25519"
+    subprocess.run(
+        [ssh_keygen, "-t", "ed25519", "-N", "", "-q", "-f", str(key_file)],
+        check=True,
+    )
+    original = key_file.read_bytes()
+    stored = original.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
+    env = os.environ.copy()
+    env["YC_SSH_PRIVATE_KEY"] = stored.decode("ascii")
+    env["YC_SSH_KNOWN_HOSTS"] = "vm.example ssh-ed25519 AAAAtest\r\n"
+    env["REG_RU_SSH_KNOWN_HOSTS"] = "sftp.example ssh-ed25519 BBBBtest"
+    out_key = tmp_path / "yc_deploy"
+    out_hosts = tmp_path / "known_hosts"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "normalize_ssh_material.py"),
+            "--private-key",
+            str(out_key),
+            "--known-hosts",
+            str(out_hosts),
+        ],
+        check=False,
+        capture_output=True,
+        env=env,
+    )
+    assert out_key.read_bytes() == original
+    hosts = out_hosts.read_bytes()
+    assert b"\r" not in hosts
+    assert hosts == b"vm.example ssh-ed25519 AAAAtest\nsftp.example ssh-ed25519 BBBBtest\n"
+    # OpenSSH on Windows rejects the POSIX 0600 this writer sets, before it
+    # reads the key. The runner is Linux, where that mode is what ssh-keygen
+    # requires; there the load has to succeed.
+    if result.returncode != 0 and os.name == "nt" and b"bad permissions" in result.stderr:
+        return
+    assert result.returncode == 0, result.stderr
+    loaded = subprocess.run(
+        [ssh_keygen, "-y", "-P", "", "-f", str(out_key)],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert loaded.stdout.startswith(b"ssh-ed25519 ")
+
+
+def test_an_encrypted_deploy_key_is_named_and_unlocked_only_with_its_passphrase(
+    tmp_path: Path,
+) -> None:
+    """OpenSSH reports a truncated body and a real passphrase with the same
+    sentence. The deploy of 2026-10-16 19:58 hit that sentence after the
+    newline repair. The cipher name in the key is what tells them apart."""
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from normalize_ssh_material import normalize_ssh_material, private_key_protection
+
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not available")
+    encrypted = tmp_path / "encrypted"
+    subprocess.run(
+        [ssh_keygen, "-t", "ed25519", "-N", "desk-pass", "-q", "-f", str(encrypted)],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    plain = tmp_path / "plain"
+    subprocess.run(
+        [ssh_keygen, "-t", "ed25519", "-N", "", "-q", "-f", str(plain)],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    encrypted_text = encrypted.read_text(encoding="ascii")
+    plain_text = plain.read_text(encoding="ascii")
+    assert private_key_protection(encrypted_text) == "encrypted"
+    assert private_key_protection(plain_text) == "unencrypted"
+
+    lines = plain_text.strip().splitlines()
+    one_line = f"{lines[0]} {' '.join(lines[1:-1])} {lines[-1]}"
+    assert normalize_ssh_material(one_line) == normalize_ssh_material(plain_text)
+
+    public = subprocess.run(
+        [ssh_keygen, "-y", "-P", "desk-pass", "-f", str(encrypted)],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+
+    def run(passphrase: str | None) -> subprocess.CompletedProcess[bytes]:
+        env = os.environ.copy()
+        env["YC_SSH_PRIVATE_KEY"] = encrypted_text
+        env["YC_SSH_KNOWN_HOSTS"] = "vm.example ssh-ed25519 AAAAtest"
+        env.pop("YC_SSH_KEY_PASSPHRASE", None)
+        env.pop("REG_RU_SSH_KNOWN_HOSTS", None)
+        if passphrase is not None:
+            env["YC_SSH_KEY_PASSPHRASE"] = passphrase
+        out_key = tmp_path / ("yc_deploy" if passphrase else "yc_deploy_locked")
+        return subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "normalize_ssh_material.py"),
+                "--private-key",
+                str(out_key),
+                "--known-hosts",
+                str(tmp_path / ("hosts" if passphrase else "hosts_locked")),
+            ],
+            check=False,
+            capture_output=True,
+            env=env,
+        )
+
+    refused = run(None)
+    assert refused.returncode != 0
+    assert b"encrypted" in refused.stderr
+    assert b"BEGIN" not in refused.stderr
+    assert b"desk-pass" not in refused.stderr
+
+    # OpenSSH on Windows rejects the POSIX 0600 this writer sets, before it
+    # reads the key. Classifying the key does not need that read; unlocking it
+    # does, and that is what the Linux runner does.
+    if os.name == "nt":
+        return
+    unlocked = run("desk-pass")
+    assert unlocked.returncode == 0, unlocked.stderr
+    loaded = subprocess.run(
+        [ssh_keygen, "-y", "-P", "", "-f", str(tmp_path / "yc_deploy")],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert loaded.stdout == public.stdout
+    wrong = run("not-the-passphrase")
+    assert wrong.returncode != 0
+    assert b"did not unlock" in wrong.stderr
+    assert b"not-the-passphrase" not in wrong.stderr

@@ -28,12 +28,14 @@ API-ключом Alice AI ART.
    ключ вставляется вручную:
 
    ```bash
-   ssh-keygen -t ed25519 -C "signal-desk-deploy" -f ~/.ssh/signal-desk
+   ssh-keygen -t ed25519 -C "signal-desk-deploy" -N "" -f ~/.ssh/signal-desk
    ```
 
+   `-N ""` оставляет ключ без пароля: раннер деплоя сам пароль не спрашивает.
    `~/.ssh/signal-desk.pub` понадобится на шаге 4, приватный ключ
-   `~/.ssh/signal-desk` — для GitHub secret `YC_SSH_PRIVATE_KEY`
-   (см. [02-github.ru.md](02-github.ru.md)).
+   `~/.ssh/signal-desk` — для GitHub secret `YC_SSH_PRIVATE_KEY`.
+   Ключ, у которого пароль уже есть, тоже подходит — пароль задаётся отдельным
+   секретом ([02-github.ru.md](02-github.ru.md) §4).
 
 ## 1. Выберите облако и каталог
 
