@@ -7,9 +7,10 @@ and the snippet, which the caller is told. The robot introduces itself as
 `AINewsDeskBot/1.0 (+https://ainewsdesk.ru/bot)`, and that page says who it is
 and how to refuse it.
 
-The parser is checked against the RFC's rules where `urllib.robotparser` breaks
-them (the first match instead of the longest, no `*` and `$`); the fetcher's
-part runs on the made-up network of `tests/discovery/_fetch.py`.
+The parser is checked against the RFC's rules where `urllib.robotparser` broke
+them before CPython gh-138907 and still does on 3.11 (the first match instead
+of the longest, no `*` and `$`); the fetcher's part runs on the made-up network
+of `tests/discovery/_fetch.py`.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ from __future__ import annotations
 import json
 import re
 import time
-import urllib.robotparser
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -58,17 +58,15 @@ def _allowed(text: str, path: str, agent: str = AGENT) -> bool:
 # --- RFC 9309: groups, rules, matching ---------------------------------------------------------
 
 
-def test_the_longest_rule_wins_where_robotparser_takes_the_first() -> None:
-    """§2.2.2: the most specific match decides. `urllib.robotparser` takes the
-    first rule in the order of the file and closes what the site opened."""
+def test_the_longest_rule_wins_where_robotparser_took_the_first() -> None:
+    """§2.2.2: the most specific match decides. `urllib.robotparser` before
+    gh-138907 -- and on 3.11 -- takes the first rule in the order of the file
+    and closes what the site opened; the answer here is the same on every release."""
 
     text = "User-agent: *\nDisallow: /news\nAllow: /news/today\n"
 
     assert _allowed(text, "/news/today/story") is True
     assert _allowed(text, "/news/yesterday") is False
-    stdlib = urllib.robotparser.RobotFileParser()
-    stdlib.parse(text.splitlines())
-    assert stdlib.can_fetch(AGENT, "https://news.example/news/today/story") is False
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,10 @@ socket itself is counted against the body's limit, so whatever `http.client`
 reads on its own ends there (`too_large`). The second is tested with the first
 taken out, as an older or a newer `http.client` might leave it.
 
+The trailer is counted by its lines, as `http.client` counts it since
+gh-150743 (2026): past 100 lines the answer is broken (`protocol`) on every
+release, not read on to the wire's budget where an older one would.
+
 The made-up network of `tests/discovery/_fetch.py`, and a real socket on
 loopback with the real `http.client` for the memory.
 """
@@ -108,6 +112,30 @@ def test_the_strict_size_is_read_where_http_client_reads_one() -> None:
     assert "self._read_next_chunk_size()" in inspect.getsource(http.client.HTTPResponse._get_chunk_left)
 
 
+def test_the_trailer_is_counted_where_http_client_reads_it() -> None:
+    """The fetcher's answer counts the trailer's lines in the method `http.client` calls after the last chunk.
+
+    Should a release of Python rename it, an older `http.client` reads an
+    endless trailer on to the wire's budget again -- this test is how that is noticed.
+    """
+
+    assert callable(getattr(http.client.HTTPResponse, "_read_and_discard_trailer", None))
+    assert "self._read_and_discard_trailer()" in inspect.getsource(http.client.HTTPResponse._get_chunk_left)
+
+
+@pytest.mark.parametrize(("lines", "refused"), [(100, False), (101, True)])
+def test_a_trailer_holds_at_most_a_hundred_lines(net: Net, lines: int, refused: bool) -> None:
+    trailer = b"".join(b"X-T%d: 1\r\n" % index for index in range(lines))
+    net.serve(PUBLIC_V4, HEAD + b"4\r\n<p>x\r\n0\r\n" + trailer + b"\r\n")
+
+    if refused:
+        error = _refused(net)
+        assert (error.reason, error.gate) == ("protocol", "answer")
+    else:
+        result = fake.fetcher(net).fetch("http://news.example/a", kind="page", scope=SCOPE, permit=allow)
+        assert result.ok and result.body == b"<p>x"
+
+
 # --- the socket counted: whatever http.client reads on its own ----------------------------------
 
 
@@ -123,14 +151,15 @@ def test_without_the_strict_size_a_negative_chunk_ends_at_the_limit(net: Net) ->
     )
 
 
-def test_an_endless_trailer_ends_at_the_limit_not_at_the_deadline(net: Net) -> None:
+def test_an_endless_trailer_ends_at_its_line_count_not_at_the_deadline(net: Net) -> None:
     trailer = b"X-Pad: " + b"y" * 1000 + b"\r\n"
     net.serve(PUBLIC_V4, [(0.0, HEAD + b"4\r\n<p>x\r\n0\r\n")] + [(0.0, trailer * 1000) for _ in range(12)])
 
     error = _refused(net)
 
-    assert error.reason == "too_large"
+    assert (error.reason, error.gate) == ("protocol", "answer")
     assert net.clock.now - 1000.0 < 1.0
+    assert net.connections[0].received < 256 * 1024, f"{net.connections[0].received} bytes read for 101 trailer lines"
 
 
 def test_a_body_within_its_limit_in_small_chunks_still_reads(net: Net) -> None:
