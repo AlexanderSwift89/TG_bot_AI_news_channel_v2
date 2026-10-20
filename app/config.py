@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import os
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -12,6 +14,23 @@ from app.auth_passwords import describe_hash_problem
 from app.calendar_logic import normalize_publish_time
 from app.generation_profile import MODEL_ID_PATTERN
 from app.surface_secrets import KEY_BYTES as SURFACE_KEY_BYTES
+
+
+def _same_file(first: str, second: str) -> bool:
+    """Whether two paths name one file: resolved -- `..` folded, links followed -- and, when both are there, by inode."""
+
+    try:
+        one, two = Path(first).resolve(), Path(second).resolve()
+    except (OSError, RuntimeError):
+        # A path that cannot be resolved is no proof of two files.
+        return True
+    if os.path.normcase(one) == os.path.normcase(two):
+        return True
+    try:
+        return os.path.samefile(one, two)
+    except OSError:
+        # One of them is not there yet: the resolved names above decided.
+        return False
 
 
 class Settings(BaseSettings):
@@ -175,6 +194,16 @@ class Settings(BaseSettings):
     discovery_yandex_folder_id: str = ""
     discovery_alice_url: str = "https://llm.api.cloud.yandex.net/v1/chat/completions"
     discovery_alice_model: str = "aliceai-llm-flash"
+    # Yandex Search API for Discovery v2 (step DS-2.6, `app/discovery/search_client.py`):
+    # web search, deferred and synchronous, and Wordstat, under the same key and
+    # folder of `signal-desk-discovery` -- one account with the role
+    # `search-api.webSearch.user` beside the AI one, one key with the scope
+    # `yc.search-api.execute` beside the AI ones (R-D37, plan §6). The hosts are
+    # the ones Yandex Cloud's registry of endpoints names for the services
+    # `searchapi` and `operation`; the paths are the proto's and live in the
+    # client. Without the key or the folder nothing is sent (`not_configured`).
+    discovery_search_url: str = "https://searchapi.api.cloud.yandex.net"
+    discovery_operation_url: str = "https://operation.api.cloud.yandex.net"
     gigachat_api_key: str = ""
     # Since 2026-07-17 Sber's target address for every client is api.giga.chat;
     # the old gigachat.devices.sberbank.ru keeps serving earlier connections
@@ -333,6 +362,11 @@ class Settings(BaseSettings):
     # frontend is a separate static host, so this is not the API's own origin.
     frontend_base_url: str = ""
     sqlite_path: str = "data/service.sqlite3"
+    # The search file of Discovery v2 (ADR-D03, `app/discovery/store.py`): the
+    # candidates, texts, vectors and caches of the runs, in a second SQLite
+    # file outside the backup. Made only while `discovery_enabled` is on,
+    # opened whenever it exists; `:memory:` in the tests.
+    discovery_sqlite_path: str = "data/discovery.sqlite3"
 
     # Publication surfaces -- Telegram, Dzen and MAX. Off by default: an
     # installation that has not configured a surface must behave exactly as it
@@ -520,6 +554,24 @@ class Settings(BaseSettings):
         for topic in self.daily_topics:
             if topic not in self.topic_keywords:
                 raise ValueError(f"topic_keywords must contain config for topic: {topic}")
+        return self
+
+    @model_validator(mode="after")
+    def validate_discovery_sqlite_path(self) -> "Settings":
+        # The search file is a second file with a connection, a lock and a
+        # version of its own, and it is made again whenever its version is not
+        # its code's (ADR-D03): pointed at the main database it would delete
+        # the service's data on the first start. Compared as files, not as
+        # spellings: `data/../data/service.sqlite3`, a link to the directory, a
+        # hard link or another case on a disk that ignores it name the same
+        # file (G-S2, finding A-5; the store refuses a file without its mark too).
+        memory = ":memory:"
+        if (
+            self.discovery_sqlite_path != memory
+            and self.sqlite_path != memory
+            and _same_file(self.discovery_sqlite_path, self.sqlite_path)
+        ):
+            raise ValueError("discovery_sqlite_path must name another file than sqlite_path")
         return self
 
     @model_validator(mode="after")

@@ -11,7 +11,8 @@ list; this module is how the rest of the policy reads them:
 - `host_key` and `address_key` -- a domain and a URL as level S compares them:
   lower case, no `www.`, no port, no `user:pass@`, an internationalised name in
   its ASCII form; a URL prefix is the host and the path, without the query and
-  the trailing slash (`docs/discovery/07-topic-policy.md` §7.2).
+  the trailing slash, its dot segments resolved and its empty ones dropped
+  (`docs/discovery/07-topic-policy.md` §7.2).
 - `PolicyIndex` -- one snapshot of the rows in force: which address is
   excluded, by which register, and which names and titles there are.
   `load_index` reads it under `db.lock`; the gates of step 1.4 and level P of
@@ -25,6 +26,7 @@ page on a platform is a URL prefix, and only that page is excluded.
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -91,7 +93,9 @@ def address_key(url: str) -> tuple[str, str] | None:
     percent-escapes are decoded -- a register writes a Cyrillic path as it
     reads, a search result escapes it -- and it is compared in lower case: the
     handles of the platforms a register names (`youtube.com/@...`, `vk.com/...`)
-    do not depend on case, and a deny list errs on the side of matching.
+    do not depend on case, and a deny list errs on the side of matching. Its
+    dot segments are resolved and its empty ones dropped (`normal_path`): the
+    path compared is the one a server serves.
     """
 
     text = (url or "").strip()
@@ -108,7 +112,106 @@ def address_key(url: str) -> tuple[str, str] | None:
     host = host_key(parts.netloc)
     if host is None:
         return None
-    return host, unquote(parts.path).rstrip("/").lower()
+    return host, normal_path(unquote(parts.path)).lower()
+
+
+def normal_path(path: str) -> str:
+    """A decoded path as a web server resolves it: `.` and `..` gone, empty segments dropped, no trailing slash.
+
+    `/x/../news/1`, `/./news/1` and `//news/1` are all `/news/1` to the
+    server that answers them -- RFC 3986 §5.2.4 resolves the dot segments,
+    nginx merges the slashes by default, IIS reads a backslash as one -- so
+    a URL prefix of a register or of a publisher's refusal compared with the
+    path as written was a prefix any of them walked around (red team G-S2,
+    N-4). A `..` above the root stays at the root, as RFC 3986 has it.
+    Ordinary paths are unchanged, but for the trailing slash, as before.
+    """
+
+    segments: list[str] = []
+    for segment in path.replace("\\", "/").split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    return "/" + "/".join(segments) if segments else ""
+
+
+# Names that no one publisher owns whole (G-S2, findings I-4 and I-7): the
+# public suffixes under which unrelated publishers register their sites --
+# those of the Russian and the old Soviet zones, and a few common elsewhere --
+# and the platforms that host many publishers, each under a subdomain or a
+# path of its own. A publisher's refusal never takes one of them whole
+# (`app/discovery/publishers.py`), and a feed on a subdomain of one never
+# speaks for the platform's own pages (`same_site`). Not the whole public
+# suffix list: what a news service of this market meets. A name missing here
+# only goes without the guard; a name here that is somebody's site would keep
+# its publisher from refusing it whole, so nothing doubtful is listed.
+PUBLIC_SUFFIXES = frozenset(
+    {
+        # .ru: the zone's own and the registries' second levels, generic and geographic.
+        "ac.ru", "edu.ru", "gov.ru", "int.ru", "mil.ru", "test.ru",
+        "com.ru", "net.ru", "org.ru", "pp.ru",
+        "adygeya.ru", "bashkiria.ru", "bir.ru", "cbg.ru", "dagestan.ru", "grozny.ru", "kalmykia.ru",
+        "kustanai.ru", "marine.ru", "mordovia.ru", "msk.ru", "mytis.ru", "nalchik.ru", "nov.ru",
+        "pyatigorsk.ru", "spb.ru", "vladikavkaz.ru", "vladimir.ru",
+        # .su: the second levels of the old Soviet zone.
+        "abkhazia.su", "adygeya.su", "aktyubinsk.su", "arkhangelsk.su", "armenia.su", "ashgabad.su",
+        "azerbaijan.su", "balashov.su", "bashkiria.su", "bryansk.su", "bukhara.su", "chimkent.su",
+        "dagestan.su", "east-kazakhstan.su", "exnet.su", "georgia.su", "grozny.su", "ivanovo.su",
+        "jambyl.su", "kalmykia.su", "kaluga.su", "karacol.su", "karaganda.su", "karelia.su",
+        "khakassia.su", "krasnodar.su", "kurgan.su", "kustanai.su", "lenug.su", "mangyshlak.su",
+        "mordovia.su", "msk.su", "murmansk.su", "nalchik.su", "navoi.su", "north-kazakhstan.su",
+        "nov.su", "obninsk.su", "penza.su", "pokrovsk.su", "sochi.su", "spb.su", "tashkent.su",
+        "termez.su", "togliatti.su", "troitsk.su", "tselinograd.su", "tula.su", "tuva.su",
+        "vladikavkaz.su", "vladimir.su", "vologda.su",
+        # Neighbours and the usual second levels elsewhere.
+        "com.ua", "net.ua", "org.ua", "in.ua", "kiev.ua", "com.by", "net.by", "org.by",
+        "com.kz", "org.kz", "gov.kz", "edu.kz", "co.uk", "org.uk", "me.uk", "ac.uk", "gov.uk",
+        "co.il", "com.tr", "com.cn", "com.au", "co.jp", "co.kr", "com.br", "co.in",
+        "ru.com", "ru.net", "eu.com", "uk.com", "us.com",
+    }
+)
+SHARED_PLATFORMS = frozenset(
+    {
+        # Blogs and site builders: a publisher at a subdomain or a path of the platform.
+        "blogspot.com", "blogger.com", "wordpress.com", "tumblr.com", "medium.com", "substack.com",
+        "ghost.io", "teletype.in", "telegra.ph", "narod.ru", "ucoz.ru", "ucoz.net", "ucoz.com",
+        "ucoz.ua", "ucoz.org", "tilda.ws", "wixsite.com", "nethouse.ru", "ukit.me", "turbo.site",
+        "diary.ru", "liveinternet.ru", "jimdofree.com", "weebly.com", "webflow.io", "sites.google.com",
+        # Hosting under the provider's name.
+        "github.io", "gitlab.io", "netlify.app", "vercel.app", "pages.dev", "web.app",
+        "firebaseapp.com", "herokuapp.com", "appspot.com",
+    }
+)
+
+
+def broad_name(host: str, catalogue: Catalogue = CATALOGUE) -> bool:
+    """Whether a host (`host_key` form) is no one publisher's site: a public suffix or a shared platform.
+
+    The platforms of the catalogue (`07` §7.4) are among them: a social
+    network is many publishers too.
+    """
+
+    return host in PUBLIC_SUFFIXES or host in SHARED_PLATFORMS or host in catalogue.excluded_platforms
+
+
+def same_site(host: str | None, other: str | None) -> bool:
+    """Whether two hosts (`host_key` forms) are one publisher's site: the same, or one a subdomain of the other.
+
+    The shorter of the two must not be a broad name (`broad_name`): two blogs
+    of one platform, or two sites under `msk.ru`, are two publishers, and a
+    blog does not speak for its platform.
+    """
+
+    if not host or not other:
+        return False
+    if host == other:
+        return True
+    shorter, longer = sorted((host, other), key=len)
+    return longer.endswith("." + shorter) and not broad_name(shorter)
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +272,10 @@ def _index(denylist: list[tuple[str, str, str]], names: list[IndexedName], catal
         if kind == DOMAIN:
             domains.setdefault(address, register)
         elif kind == URL_PREFIX:
-            prefixes.add((address, register))
+            # A row written before the paths were resolved (`normal_path`) is
+            # read as it is written now: decoded already, so only resolved.
+            host, _slash, path = address.partition("/")
+            prefixes.add((host + normal_path("/" + path) if path else address, register))
     return PolicyIndex(
         domains=MappingProxyType(domains),
         prefixes=tuple(sorted(prefixes)),
@@ -180,6 +286,29 @@ def _index(denylist: list[tuple[str, str, str]], names: list[IndexedName], catal
 
 
 EMPTY_INDEX = _index([], [], CATALOGUE)
+
+
+# The rows in force changed in this process: a register applied, a publisher
+# refused. Whatever keeps an index for a while -- the search client keeps its
+# gates five minutes -- reads it again at once, so a site refused or newly
+# listed is not let through by an index of before (G-S2, finding A-3).
+_changes = threading.Lock()
+_epoch = 0
+
+
+def index_changed() -> None:
+    """Say the rows in force have changed: the next reader of a kept index reads them again."""
+
+    global _epoch
+    with _changes:
+        _epoch += 1
+
+
+def index_epoch() -> int:
+    """How many times the rows in force have changed in this process -- the mark a kept index is read under."""
+
+    with _changes:
+        return _epoch
 
 
 def load_index(db: Database, catalogue: Catalogue = CATALOGUE) -> PolicyIndex:

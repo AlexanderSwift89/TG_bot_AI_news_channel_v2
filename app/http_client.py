@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import http.client
+import io
 import ipaddress
 import json
 import logging
 import re
 import ssl
+import time
 import zlib
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
-from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener, urlopen
+from urllib.request import HTTPHandler, HTTPSHandler, ProxyHandler, Request, build_opener, urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -311,7 +314,132 @@ def _default_context() -> ssl.SSLContext:
     return context
 
 
-def _opener(proxy: str, direct: bool = False):
+def tls_context() -> ssl.SSLContext:
+    """The verified context of this process: the system store plus `TLS_CA_BUNDLE` (`configure_tls`).
+
+    For the fetcher of Discovery v2, which opens its own sockets to connect to
+    the very address it checked (`app/discovery/fetcher.py`) and must trust
+    what every call here trusts -- the root of НУЦ Минцифры included, nothing
+    unverified.
+    """
+
+    return _default_context()
+
+
+# --- a deadline for the whole call ------------------------------------------------------------
+#
+# `timeout` bounds each operation of a socket, so a server that keeps sending a
+# little -- DeepSeek holds a busy request open up to ten minutes with empty
+# lines, each of which starts the timeout again -- keeps a call alive for as
+# long as it likes. A deadline bounds the call: every send and every read of
+# the connection is given what is left of it (`_DeadlineSocket`), the way the
+# fetcher of Discovery v2 reads a page (`app/discovery/fetcher.py`, `_Wire`).
+# It is asked for by the clients of `app/discovery/*` (`DirectTransport`); a
+# call that names none is opened exactly as before.
+
+
+class _DeadlineSocket:
+    """A connected socket every send and read of which is given what is left of a deadline (monotonic seconds).
+
+    `http.client` sends through `sendall` and reads through the file
+    `makefile` gives it; the rest of the socket is the socket's own. The
+    connection closes its socket as soon as the answer's head is read
+    (`AbstractHTTPHandler.do_open`), while its body is still to be read
+    through that file: as `socket.makefile` does, the socket stays open
+    until the file is closed too.
+    """
+
+    def __init__(self, sock: Any, deadline: float) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._readers = 0
+        self._closing = False
+
+    def _arm(self) -> None:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("the deadline of the call has passed")
+        self._sock.settimeout(remaining)
+
+    def sendall(self, data: Any, *args: Any) -> Any:
+        self._arm()
+        return self._sock.sendall(data, *args)
+
+    def recv_into(self, buffer: Any, *args: Any) -> int:
+        self._arm()
+        return self._sock.recv_into(buffer, *args)
+
+    def makefile(self, mode: str = "r", *args: Any, **kwargs: Any) -> io.BufferedReader:
+        if mode != "rb":
+            raise ValueError(f"a connection with a deadline is read as bytes, not {mode!r}")
+        self._readers += 1
+        return io.BufferedReader(_DeadlineReader(self))
+
+    def close(self) -> None:
+        self._closing = True
+        if not self._readers:
+            self._sock.close()
+
+    def _reader_closed(self) -> None:
+        self._readers -= 1
+        if self._closing and not self._readers:
+            self._sock.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sock, name)
+
+
+class _DeadlineReader(io.RawIOBase):
+    """The file `_DeadlineSocket.makefile` gives: each read through the deadline."""
+
+    def __init__(self, owner: _DeadlineSocket) -> None:
+        super().__init__()
+        self._owner = owner
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        return self._owner.recv_into(buffer)
+
+    def close(self) -> None:
+        if not self.closed:
+            super().close()
+            self._owner._reader_closed()
+
+
+def _deadline_connection(base: type[http.client.HTTPConnection], deadline: float) -> type[http.client.HTTPConnection]:
+    """`base` whose socket, once connected -- and wrapped in TLS -- is a `_DeadlineSocket`."""
+
+    class _Connection(base):  # type: ignore[valid-type, misc]
+        def connect(self) -> None:
+            super().connect()
+            self.sock = _DeadlineSocket(self.sock, deadline)
+
+    return _Connection
+
+
+class _DeadlineHTTPHandler(HTTPHandler):
+    def __init__(self, deadline: float) -> None:
+        super().__init__()
+        self._deadline = deadline
+
+    def http_open(self, req: Request) -> Any:
+        return self.do_open(_deadline_connection(http.client.HTTPConnection, self._deadline), req)
+
+
+class _DeadlineHTTPSHandler(HTTPSHandler):
+    def __init__(self, deadline: float) -> None:
+        super().__init__()
+        self._deadline = deadline
+
+    def https_open(self, req: Request) -> Any:
+        return self.do_open(
+            _deadline_connection(http.client.HTTPSConnection, self._deadline), req, context=self._context
+        )
+
+
+def _opener(proxy: str, direct: bool = False, deadline: float | None = None):
     """An opener that reaches the destination through `proxy`, directly, or the default one.
 
     Scoped to a single call rather than set through `HTTP_PROXY`/`HTTPS_PROXY`,
@@ -331,16 +459,30 @@ def _opener(proxy: str, direct: bool = False):
     reads `HTTP_PROXY`/`HTTPS_PROXY`, and a call that must never leave through
     a proxy -- every client of `app/discovery/*`, gate Q5 of the topic policy
     (`app/discovery/transport.py`) -- gets `ProxyHandler({})` in its place.
+
+    `deadline` -- the monotonic moment the whole call ends at -- gives the
+    connections of the opener a `_DeadlineSocket`; without one the opener is
+    what it always was.
     """
 
+    handlers: list[Any] = []
     if proxy:
-        return build_opener(ProxyHandler({"http": proxy, "https": proxy}))
-    if direct:
-        return build_opener(ProxyHandler({}))
-    return None
+        handlers.append(ProxyHandler({"http": proxy, "https": proxy}))
+    elif direct:
+        handlers.append(ProxyHandler({}))
+    if deadline is not None:
+        handlers += [_DeadlineHTTPHandler(deadline), _DeadlineHTTPSHandler(deadline)]
+    return build_opener(*handlers) if handlers else None
 
 
-def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False, proxy: str = "", direct: bool = False):
+def _urlopen(
+    req: Request,
+    timeout: int,
+    allow_insecure_retry: bool = False,
+    proxy: str = "",
+    direct: bool = False,
+    deadline: float | None = None,
+):
     """Open `req`, optionally retrying an untrusted certificate without verification.
 
     The retry exists because some news feeds serve broken chains, and losing a
@@ -353,9 +495,16 @@ def _urlopen(req: Request, timeout: int, allow_insecure_retry: bool = False, pro
     losing the run). GigaChat OAuth and chat opt in because Sber's chain is
     signed by Минцифры НУЦ, which Python's default CA store often lacks.
     Everything else carrying a credential fails closed.
+
+    `deadline` -- seconds the whole call may take, the body's read included:
+    every operation of its socket waits what is left of it, never `timeout`
+    past it. `None` opens the call as every v1 caller always has.
     """
 
-    opener = _opener(proxy, direct)
+    if deadline is not None:
+        timeout = min(timeout, deadline)  # type: ignore[assignment]
+        deadline = time.monotonic() + deadline
+    opener = _opener(proxy, direct, deadline)
 
     def _open(context: ssl.SSLContext):
         if opener is None:
@@ -397,6 +546,14 @@ def _merge_headers(headers: dict[str, str] | None) -> dict[str, str]:
     return merged
 
 
+def _open_request(req: Request, timeout: int, allow_insecure_retry: bool, proxy: str, direct: bool, deadline: float | None):
+    """`_urlopen` as every caller without a deadline has always called it, and with one when it is named."""
+
+    if deadline is None:
+        return _urlopen(req, timeout, allow_insecure_retry, proxy, direct)
+    return _urlopen(req, timeout, allow_insecure_retry, proxy, direct, deadline=deadline)
+
+
 def get_bytes(
     url: str,
     headers: dict[str, str] | None = None,
@@ -405,9 +562,10 @@ def get_bytes(
     proxy: str = "",
     max_bytes: int = MAX_RESPONSE_BYTES,
     direct: bool = False,
+    deadline: float | None = None,
 ) -> bytes:
     req = Request(url, headers=_merge_headers(headers))
-    with _urlopen(req, timeout, allow_insecure_retry, proxy, direct) as resp:
+    with _open_request(req, timeout, allow_insecure_retry, proxy, direct, deadline) as resp:
         return decode_payload(_read_body(resp, max_bytes), getattr(resp, "headers", None), max_bytes)
 
 
@@ -420,9 +578,10 @@ def post_bytes(
     proxy: str = "",
     max_bytes: int = MAX_RESPONSE_BYTES,
     direct: bool = False,
+    deadline: float | None = None,
 ) -> bytes:
     req = Request(url, data=data, method="POST", headers=_merge_headers(headers))
-    with _urlopen(req, timeout, allow_insecure_retry, proxy, direct) as resp:
+    with _open_request(req, timeout, allow_insecure_retry, proxy, direct, deadline) as resp:
         return decode_payload(_read_body(resp, max_bytes), getattr(resp, "headers", None), max_bytes)
 
 
@@ -536,12 +695,25 @@ class DirectTransport:
       RSS ingestion of v1, which retries without verification.
     - **Limits the caller names.** `max_bytes`, checked as the body arrives
       and once inflated, and `timeout` are required: a client says how much it
-      expects.
+      expects. A call may also name a `deadline` -- the seconds the whole of
+      it may take, the body's read included --, and a transport made with
+      `whole_call=True` takes its `timeout` for one: the model of a task waits
+      for its answer that long and no longer, whatever the server sends to
+      keep the connection up (G-S2 F-1). The module's `direct` has none: each
+      operation of a socket waits `timeout`, as it always has.
 
     Plain `http` is refused, except on loopback, where only a test's own server
     listens. The methods keep the names of the transports, so the inventory of
     the paid modules sees a call through them (`tests/test_owner_billing.py`).
     """
+
+    def __init__(self, *, whole_call: bool = False) -> None:
+        self.whole_call = whole_call
+
+    def _deadline(self, timeout: float, deadline: float | None) -> dict[str, float]:
+        if deadline is None and self.whole_call:
+            deadline = timeout
+        return {} if deadline is None else {"deadline": deadline}
 
     @staticmethod
     def check_address(url: str) -> str:
@@ -555,7 +727,15 @@ class DirectTransport:
             return url
         raise InsecureAddress(f"{parts.scheme or 'no'} scheme: only https leaves the service")
 
-    def get_bytes(self, url: str, *, max_bytes: int, timeout: float, headers: dict[str, str] | None = None) -> bytes:
+    def get_bytes(
+        self,
+        url: str,
+        *,
+        max_bytes: int,
+        timeout: float,
+        headers: dict[str, str] | None = None,
+        deadline: float | None = None,
+    ) -> bytes:
         """The body of a GET: no proxy, verified TLS without a second try, `max_bytes` at most."""
 
         return get_bytes(
@@ -565,10 +745,18 @@ class DirectTransport:
             allow_insecure_retry=False,
             max_bytes=max_bytes,
             direct=True,
+            **self._deadline(timeout, deadline),
         )
 
     def post_bytes(
-        self, url: str, data: bytes, *, max_bytes: int, timeout: float, headers: dict[str, str] | None = None
+        self,
+        url: str,
+        data: bytes,
+        *,
+        max_bytes: int,
+        timeout: float,
+        headers: dict[str, str] | None = None,
+        deadline: float | None = None,
     ) -> bytes:
         """The body of a POST, under the same three rules."""
 
@@ -580,6 +768,7 @@ class DirectTransport:
             allow_insecure_retry=False,
             max_bytes=max_bytes,
             direct=True,
+            **self._deadline(timeout, deadline),
         )
 
 

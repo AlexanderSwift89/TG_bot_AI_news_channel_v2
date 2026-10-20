@@ -51,6 +51,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.discovery.journal import (
+    CHANNEL_GNEWS,
+    GATE_MODE_ENFORCE,
+    GATE_MODE_LOG,
+    KIND_QUERY,
+    OUTCOME_BLOCKED,
+    OUTCOME_SENT,
+    OUTCOME_WOULD_BLOCK,
+    PURPOSE_V1_DAY,
+)
 from app.discovery.policy.catalogue import POLICY_VERSION
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gates import QueryGates
@@ -65,18 +75,11 @@ logger = logging.getLogger(__name__)
 
 POLICY_GNEWS_MODE_KEY = "policy_gnews_mode"
 MODE_OFF = "off"
-MODE_LOG = "log"
-MODE_ENFORCE = "enforce"
+# A mode that journals is written as the row's gate mode, by the journal's words.
+MODE_LOG = GATE_MODE_LOG
+MODE_ENFORCE = GATE_MODE_ENFORCE
 MODES = (MODE_OFF, MODE_LOG, MODE_ENFORCE)
 DEFAULT_MODE = MODE_LOG
-
-OUTCOME_SENT = "sent"
-OUTCOME_WOULD_BLOCK = "would_block"
-OUTCOME_BLOCKED = "blocked"
-
-CHANNEL_GNEWS = "gnews"
-KIND_QUERY = "query"
-PURPOSE_V1 = "v1_day"
 
 # What the desk shows when a query was held back: that it was, not why -- the
 # words that matched are the administrator's (step 1.7).
@@ -195,7 +198,7 @@ class GnewsGuard:
                         now.isoformat(),
                         KIND_QUERY,
                         CHANNEL_GNEWS,
-                        PURPOSE_V1,
+                        PURPOSE_V1_DAY,
                         owner,
                         topic,
                         POLICY_VERSION,

@@ -332,9 +332,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # 48: the two reads of Discovery v2 (step DS-1.7) -- the cabinet «Тематики»
     # and the versions of one brief -- sit with the topic plan they stand next
     # to; what costs money or asks the administrator is a named person's below.
-    # 51 with the owner's article length range -- read, save, reset -- gated
+    # 49: the read of a topic's catalogue (step DS-2.8), beside the brief it is built from.
+    # 52 with the owner's article length range -- read, save, reset -- gated
     # like the language quota it sits next to (`post-body-length-range-v1`).
-    assert counts[frozenset({"moderator_auth"})] == 51
+    assert counts[frozenset({"moderator_auth"})] == 52
     # 31 ungated: the public feed, the health probes, the static assets,
     # `/api/images/{image_id}` -- which serves cover bytes (GET and HEAD) and is
     # deliberately open, the cover being part of every published post -- and the
@@ -376,7 +377,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # `/channel-showcase.js`. The static host serves the same page; a reader
     # from a messenger has no session, and the token in the address is read
     # by the page, never by these routes.
-    assert counts[frozenset()] == 55
+    # 59: the page of the crawler of Discovery v2 on the API origin for local
+    # development (step DS-2.3b) -- `/bot` and `/en/bot`, each with and without
+    # the slash: the address its User-Agent names, read by whoever looks it up.
+    assert counts[frozenset()] == 59
     assert counts[frozenset({"account_auth"})] == 12
     # 16 = 9 plus the four surface-credential routes, plus the three that change
     # what the console reports as money: repricing the spend ledger, entering a
@@ -413,7 +417,9 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # queries, the acceptance of a refused synchronisation. Each changes what
     # the policy lets out, or reads what a moderator may not -- a named
     # administrator, never the operations token `moderator_auth` would admit.
-    assert counts[frozenset({"account_auth", "admin_auth"})] == 42
+    # 43: a publisher's refusal (step DS-2.8) -- a site into the manual register
+    # of the policy and its texts out of the search file: the administrator's.
+    assert counts[frozenset({"account_auth", "admin_auth"})] == 43
     # The four spend reads (tiles, summary, chart series, rates) are the first
     # routes on the named-moderator gate: a moderator sees their own bill, the
     # ownerless operations token sees none. 26 = 10 plus the sixteen tier-2
@@ -434,7 +440,10 @@ def test_the_gate_inventory_matches_the_recorded_shape(app) -> None:
     # never the shared operations token.
     # 32: the parse of a description and the save of a brief's version, which
     # spend money on the models, and the dispute of a refusal (step DS-1.7).
-    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 32
+    # 37: the five actions on a topic's catalogue (step DS-2.8) -- «Добавить свой»,
+    # «Не подходит», «Исключить сайт» and its cancellation change what the
+    # service fetches, a rebuild spends money: a named person, never the token.
+    assert counts[frozenset({"account_auth", "moderator_account_auth"})] == 37
 
 
 def test_the_admin_gate_always_carries_its_base_gate(app) -> None:

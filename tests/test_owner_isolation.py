@@ -89,6 +89,11 @@ PUBLIC_PATHS = frozenset(
         # The showcase page of a channel and its script (`channel-showcase-v1`).
         "/c",
         "/channel-showcase.js",
+        # The page the crawler's User-Agent names (Discovery v2, step DS-2.3b).
+        "/bot",
+        "/bot/",
+        "/en/bot",
+        "/en/bot/",
     }
 )
 # Global by decision, not by omission: each is either the operations token's
@@ -130,7 +135,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    192; a new one names its kind in the commit that adds it."""
+    203; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -164,7 +169,9 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # `GET /api/public/showcases/{token}` (`channel-showcase-v1`).
         # 55 with the showcase page for local development: `/c`, `/c/`,
         # `/c/{slug}/{token}` and `/channel-showcase.js`.
-        PUBLIC: 55,
+        # 59 with the crawler's page, `/bot` and `/en/bot`, each with and
+        # without the slash (Discovery v2, step DS-2.3b).
+        PUBLIC: 59,
         # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
         ACCOUNT: 12,
         # `/api/admin/*`: accounts, roles, the service-wide session history,
@@ -174,7 +181,8 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # 26 with the ten administrator routes of Discovery v2 (step DS-1.7):
         # the queue, the decisions on a brief and a dispute, modes, the switch,
         # three journals and the acceptance of a refused synchronisation.
-        PLATFORM: 26,
+        # 27 with a publisher's refusal (step DS-2.8): the manual register of the policy.
+        PLATFORM: 27,
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
@@ -185,10 +193,13 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # its AI top-up (step DS-0b.2).
         # 84 with the owner's routes of Discovery v2 (step DS-1.7): the cabinet,
         # the versions of a brief, the parse, the save and the dispute.
-        # 87 with the article length range: read, save, reset (`post-body-length-range-v1`).
-        OWNED: 87,
+        # 90 with the catalogue of a topic's sources (step DS-2.8): read, add,
+        # reject, exclude a site, cancel the exclusion, rebuild -- an owner's
+        # catalogue, the administrator's through `?owner=`.
+        # 93 with the article length range: read, save, reset (`post-body-length-range-v1`).
+        OWNED: 93,
     }
-    assert sum(counted.values()) == 192
+    assert sum(counted.values()) == 203
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:

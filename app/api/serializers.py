@@ -18,7 +18,12 @@ from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
-from app.discovery.brief import STATE_ACTIVE, BriefVersion
+from app.discovery.brief import STATE_ACTIVE, BriefVersion, held_for_review
+from app.discovery.catalog import ERROR_SITE_EXCLUDED, CatalogSource, CatalogView, rub_text
+from app.discovery.catalog import MAX_EXCLUDED as CATALOG_MAX_EXCLUDED
+from app.discovery.catalog import MAX_SOURCES as CATALOG_MAX_SOURCES
+from app.discovery.catalog import SEARCH_AWAITING as CATALOG_SEARCH_AWAITING
+from app.discovery.catalog import STATE_REFUSED as CATALOG_STATE_REFUSED
 from app.discovery.disputes import Dispute, overturn_allowed
 from app.discovery.policy import decisions as journal
 from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
@@ -700,9 +705,14 @@ class Serializers:
 
 VERDICT_STATUSES = {"allowed": "allowed", "pending_approval": "pending", "refused": "refused"}
 # A wait the moderator is told about: under a restricted category, or for the
-# administrator to look at (disputed votes, a failed vote, a stale register...).
+# administrator to look at (disputed votes, a failed vote, a stale register...),
+# or a version in force the gates of its plan sent back (`07` §1.2): the
+# verdict of level T still allows it, and neither its queries nor the gates
+# that stopped them are named -- they would tell how near the words came to a
+# refusal (POL-02). The administrator reads the gates in the queue (`hold`).
 WAIT_CATEGORY = "category"
 WAIT_REVIEW = "review"
+WAIT_HELD = "held"
 
 
 def category_card(code: str | None, catalogue: Catalogue = CATALOGUE) -> dict[str, str] | None:
@@ -741,9 +751,14 @@ def moderator_verdict(
     conditions: Sequence[str],
     *,
     decision_id: str | None = None,
+    held: bool = False,
     catalogue: Catalogue = CATALOGUE,
 ) -> dict[str, object] | None:
-    """A verdict as its moderator may read it; `None` for a version never classified."""
+    """A verdict as its moderator may read it; `None` for a version never classified.
+
+    `held` -- the version in force waits for the administrator because the
+    gates of its plan sent it back: its status stays level T's, its wait says why.
+    """
 
     if not outcome:
         return None
@@ -754,6 +769,9 @@ def moderator_verdict(
     wait = None
     if status == "pending":
         wait = WAIT_CATEGORY if card is not None else WAIT_REVIEW
+    elif held and status == "allowed":
+        wait = WAIT_HELD
+        card = None
     return {
         "status": status,
         "category": card,
@@ -769,16 +787,37 @@ def journal_row(row: Mapping[str, object] | None) -> dict[str, object] | None:
     return dict(row) if row is not None else None
 
 
+def hold_view(row: Mapping[str, object] | None) -> dict[str, object] | None:
+    """Why a version in force is back on the administrator's queue (`query_review`): when, and the gates that stopped its queries."""
+
+    if row is None:
+        return None
+    comment = str(row.get("comment") or "")
+    return {
+        "kind": row.get("kind"),
+        "decision_id": row.get("decision_id"),
+        "held_at": row.get("created_at"),
+        "actor": row.get("actor"),
+        "gates": [part.strip() for part in comment.split(",") if part.strip()],
+    }
+
+
 def brief_version_view(
     version: BriefVersion,
     *,
     admin: bool = False,
     admin_comment: str | None = None,
     decision: Mapping[str, object] | None = None,
+    hold: Mapping[str, object] | None = None,
     catalogue: Catalogue = CATALOGUE,
 ) -> dict[str, object]:
-    """One version of a brief: the owner's words and fields, its state and its verdict for whoever reads it."""
+    """One version of a brief: the owner's words and fields, its state and its verdict for whoever reads it.
 
+    `hold` -- the administrator's: the journal's row of the version's return by
+    the gates of its plan (`query_review`), shown while the version waits.
+    """
+
+    held = held_for_review(version, catalogue.version)
     payload: dict[str, object] = {
         "topic_slug": version.topic_slug,
         "level": version.level,
@@ -791,7 +830,9 @@ def brief_version_view(
         # Given under the policy in force: otherwise nothing goes out on it
         # until level T classifies it again (POL-07, I-D4).
         "verdict_current": version.verdict_holds(catalogue.version),
-        "verdict": moderator_verdict(version.verdict, version.primary_code, version.conditions, catalogue=catalogue),
+        "verdict": moderator_verdict(
+            version.verdict, version.primary_code, version.conditions, held=held, catalogue=catalogue
+        ),
         "brief": dict(version.brief),
         # The administrator's comment on a version returned or not approved: written for the moderator.
         "admin_comment": admin_comment,
@@ -809,6 +850,7 @@ def brief_version_view(
             "category": category_card(version.primary_code, catalogue),
         }
         payload["decision"] = journal_row(decision)
+        payload["hold"] = hold_view(hold) if held else None
     return payload
 
 
@@ -911,4 +953,105 @@ def owner_label(service: AINewsService, account_id: str | None) -> dict[str, str
         "account_id": account_id,
         "login": str(row["login"]) if row is not None else None,
         "display_name": row["display_name"] if row is not None else None,
+    }
+
+
+def catalog_source_view(source: CatalogSource, *, publisher_refused: bool = False) -> dict[str, object]:
+    """A row of a topic's catalogue, or an excluded site, as the window reads it (step 2.10).
+
+    `refusal` -- why a source is out beyond its `error`: `owner` for a site the
+    owner excluded, `publisher` for one whose publisher refused; the window
+    gives each its own chip, not «Не прошёл проверку».
+
+    `title`, the feed's address and the source's own are strings of the open
+    web: the window prints them as text (`tests/test_frontend_gates.py`).
+    `why` -- why the source is there, a code and its numbers or the brief's
+    words -- is phrased by the window's dictionary.
+    """
+
+    feed = None
+    if source.feed_url or source.feed_status:
+        feed = {
+            "url": source.feed_url,
+            "kind": source.feed_kind,
+            "status": source.feed_status,
+            "last_entry_at": source.feed_last_entry_at,
+        }
+    refusal = None
+    if source.state == CATALOG_STATE_REFUSED:
+        refusal = "publisher" if publisher_refused else "owner" if source.error == ERROR_SITE_EXCLUDED else None
+    return {
+        "id": source.id,
+        "url": source.url,
+        "host": source.host,
+        "scope": "niche" if source.niche else "topic",
+        "state": source.state,
+        "member": source.member,
+        "origin": source.origin,
+        "title": source.title,
+        "why": dict(source.why),
+        "tier": source.tier,
+        "language": source.language,
+        "feed": feed,
+        "error": source.error,
+        "refusal": refusal,
+        "checked_at": source.checked_at,
+        "next_check_at": source.next_check_at,
+        "added_at": source.added_at,
+        "added_by": source.added_by,
+    }
+
+
+def catalog_view(view: CatalogView) -> dict[str, object]:
+    """A topic's catalogue: how its build stands, its sources and excluded sites, the limits, the rebuild and its price.
+
+    The price of a build, by the contract of its bookkeeping (G-S2, R-D48):
+    `build.price_rub` -- the most the build may spend, the price its owner
+    confirmed or the one in force when the platform started it;
+    `build.awaiting_confirmation` -- the build waits for its owner to confirm
+    a price (the first one in `live`, or one whose price rose); `rebuild.kind`
+    -- what a confirmation of `rebuild.price_rub` starts, the first build
+    (`initial`) or a rebuild.
+    """
+
+    build = view.build
+    return {
+        "topic_slug": view.topic_slug,
+        "state": view.state,
+        "allowed": view.allowed,
+        # Not allowed because the gates of its plan sent it to the administrator.
+        "held": view.held,
+        "official_only": view.official_only,
+        "brief_version": view.brief_version,
+        "build": None
+        if build is None
+        else {
+            "number": build.build,
+            "reason": build.reason,
+            "brief_version": build.brief_version,
+            "requested_at": build.requested_at,
+            "search": build.search,
+            "note": build.note,
+            "searched_at": build.searched_at,
+            "found": build.found,
+            "done_at": build.done_at,
+            "awaiting_confirmation": build.search == CATALOG_SEARCH_AWAITING,
+            "price_rub": rub_text(build.price_micros),
+        },
+        "sources": [catalog_source_view(source, publisher_refused=source.id in view.publisher_refused) for source in view.sources],
+        "excluded": [catalog_source_view(source) for source in view.excluded],
+        "limits": {
+            "sources": {"counted": view.counted, "limit": CATALOG_MAX_SOURCES},
+            "excluded": {"counted": len(view.excluded), "limit": CATALOG_MAX_EXCLUDED},
+            "additions": {"used": view.additions_used, "limit": view.additions_limit},
+            "rebuilds": {"used": view.rebuild.used, "limit": view.rebuild.limit},
+        },
+        "rebuild": {
+            "available": view.rebuild.available,
+            "reason": view.rebuild.reason,
+            "price_rub": view.rebuild.price_rub,
+            # The offer's kind is the bookkeeping's (`RebuildOffer.kind`, G-S2
+            # F-2): read so until its branch joins this one.
+            "kind": getattr(view.rebuild, "kind", None),
+        },
     }

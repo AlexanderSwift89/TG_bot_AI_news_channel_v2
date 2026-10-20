@@ -28,6 +28,8 @@ from app.api.accounts import (
 )
 from app.api.requests import (
     BodyLengthRequest,
+    CatalogExcludeRequest,
+    CatalogSourceRequest,
     DraftEditRequest,
     ModerationActionRequest,
     ModerationRequest,
@@ -144,6 +146,9 @@ STATIC_MAXLENGTH = {
     # shares the field; the password rule, not a silent cut, holds it there.
     "passwordInput": (LoginRequest, "password"),
     "authRegisterEmail": (RegisterRequest, "email"),
+    # The catalogue of a topic's sources (step DS-2.10): «Добавить свой» and «Исключить сайт».
+    "catalogAddInput": (CatalogSourceRequest, "address"),
+    "catalogExcludeInput": (CatalogExcludeRequest, "address"),
 }
 
 # Whole numbers typed into `type=number`: `min`/`max` are the service's

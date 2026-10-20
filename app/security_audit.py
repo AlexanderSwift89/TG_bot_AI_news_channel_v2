@@ -151,6 +151,31 @@ EVENT_POLICY_SYNC_ACCEPTED = "policy_sync_accepted"
 # for 24 hours (POL-08, decision R-D21; `app/discovery/refusal_pause.py`): the
 # administrator's notice. In the filter list: the administrator looks for it.
 EVENT_TOPIC_INPUT_PAUSED = "topic_input_paused"
+# Three queries of a topic's plan in a row stopped by the gates sent its
+# version in force back to the administrator (`07` §1.2, step DS-2.9;
+# `BriefDesk.hold_for_review`): the administrator's notice beside the queue,
+# under the owner's account. The payload names the topic by its slug and its
+# version -- never a query nor a gate (POL-02). In the filter list, as the
+# paused input is.
+EVENT_TOPIC_HELD_FOR_REVIEW = "topic_held_for_review"
+# The catalogue of a topic's sources (Discovery v2, step DS-2.8;
+# `app/discovery/catalog.py`): the owner's «Добавить свой», «Не подходит»,
+# «Исключить сайт» and its cancellation, a rebuild at its confirmed price. They
+# explain a catalogue that shrank -- the counters act counts `owner_sources`
+# among the tables the service lowers itself from the next release (plan §4).
+# Kept out of `EVENT_TYPES` like the showcase events; the payload names the
+# topic by its slug, the site by its domain -- a public address -- and the row
+# by its number, never a word of a brief.
+EVENT_CATALOG_SOURCE_ADDED = "catalog_source_added"
+EVENT_CATALOG_SOURCE_REJECTED = "catalog_source_rejected"
+EVENT_CATALOG_SITE_EXCLUDED = "catalog_site_excluded"
+EVENT_CATALOG_SITE_RESTORED = "catalog_site_restored"
+EVENT_CATALOG_REBUILD_REQUESTED = "catalog_rebuild_requested"
+# A publisher's refusal (step DS-2.8, `app/discovery/publishers.py`): the
+# administrator entered a site into the manual register of the policy, and the
+# service forgot what the search file kept of it. Out of `EVENT_TYPES` like the
+# catalogue's events; the payload is the site's address -- public -- and counts.
+EVENT_PUBLISHER_REFUSED = "publisher_refused"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -207,6 +232,7 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_DISCOVERY_SWITCH_SET,
     EVENT_POLICY_SYNC_ACCEPTED,
     EVENT_TOPIC_INPUT_PAUSED,
+    EVENT_TOPIC_HELD_FOR_REVIEW,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

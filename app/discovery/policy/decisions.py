@@ -43,11 +43,16 @@ KIND_ADMIN_DECISION = "admin_decision"
 # refusal, the review to the dispute.
 KIND_DISPUTE = "dispute"
 KIND_DISPUTE_REVIEW = "dispute_review"
+# A version in force sent back to the administrator by the gates of its own
+# plan: three queries of it in a row stopped (`07` §1.2, step DS-2.9,
+# `BriefDesk.hold_for_review`).
+KIND_QUERY_REVIEW = "query_review"
 TRIGGER_PARSE = "parse"
 TRIGGER_SAVE = "save"
 TRIGGER_RECLASSIFY = "reclassify"
 TRIGGER_PLAN_SAVE = "plan_save"
 TRIGGER_PLAN_PASS = "plan_pass"
+TRIGGER_QUERY_GATES = "query_gates"
 
 # Outcomes beyond the verdicts of `verdict.py`: a v1 rubric found forbidden
 # once saved is suspended, one that touches a category is flagged, and the
@@ -60,6 +65,8 @@ OUTCOME_CLEAR = "clear"
 OUTCOME_OPEN = "open"
 OUTCOME_UPHELD = "upheld"
 OUTCOME_OVERTURNED = "overturned"
+# The version is the administrator's to look at again: «на ручную проверку».
+OUTCOME_HELD = "held_for_review"
 
 INPUT_RETENTION_DAYS = 90
 JOURNAL_RETENTION_DAYS = 365
@@ -205,6 +212,18 @@ def journal_rows(
     with db.lock:
         rows = db.conn.execute(query, tuple(params)).fetchall()
     return [_row(row) for row in rows]
+
+
+def latest_hold(db: Database, account_id: str, topic_slug: str, brief_version: int) -> dict[str, Any] | None:
+    """The newest «на ручную проверку» of one version of a brief (`KIND_QUERY_REVIEW`): when, and the gates' codes in `comment`."""
+
+    with db.lock:
+        row = db.conn.execute(
+            "SELECT * FROM policy_decisions WHERE account_id = ? AND topic_slug = ? AND brief_version = ? AND kind = ?"
+            " AND outcome = ? ORDER BY id DESC LIMIT 1",
+            (account_id, topic_slug, brief_version, KIND_QUERY_REVIEW, OUTCOME_HELD),
+        ).fetchone()
+    return _row(row) if row is not None else None
 
 
 def latest_admin_decisions(db: Database, account_id: str, topic_slug: str) -> dict[int, dict[str, Any]]:

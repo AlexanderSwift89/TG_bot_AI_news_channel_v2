@@ -63,6 +63,9 @@ PAGES: dict[str, str] = {
     "en/business": "business/index.html",
     "privacy": "privacy/index.html",
     "en/privacy": "privacy/index.html",
+    # The page of the crawler of Discovery v2, which its User-Agent names.
+    "bot": "bot/index.html",
+    "en/bot": "bot/index.html",
     "c": "c/index.html",
 }
 

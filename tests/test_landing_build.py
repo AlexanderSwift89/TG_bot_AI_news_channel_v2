@@ -27,6 +27,7 @@ ROOT = fe.ROOT
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_frontend as build_module  # noqa: E402
 from build_frontend import (  # noqa: E402
+    BOT_PAGE,
     CONTACT_EMAIL,
     LANDING_DICTIONARY,
     LANDING_PAGE,
@@ -42,14 +43,17 @@ from build_frontend import (  # noqa: E402
 STATIC = ROOT / "app" / "static"
 LANDING = STATIC / LANDING_PAGE
 POLICY = STATIC / POLICY_PAGE
+BOT = STATIC / BOT_PAGE
 SCRIPT = STATIC / "landing.js"
 STYLES = STATIC / "landing.css"
 CYRILLIC = re.compile(r"[А-Яа-яЁё]")
-# The two public pages: the source, the path of each edition under the site,
-# the prefix of the page's own dictionary keys.
+# The public pages: the source, the path of each edition under the site, the
+# prefix of the page's own dictionary keys. The crawler's page (Discovery v2,
+# step DS-2.3b) is the policy's sibling.
 PUBLIC_PAGES = (
     (LANDING_PAGE, "business/", "landing"),
     (POLICY_PAGE, "privacy/", "privacy"),
+    (BOT_PAGE, "bot/", "bot"),
 )
 
 # The page may name Telegram and Dzen only as "on request"; everything else on
@@ -157,14 +161,14 @@ def test_the_landing_and_policy_pages_are_rows_of_the_pages_table() -> None:
         assert page.english == f"en/{source}", "both public pages have an English edition"
         assert page.assets == ("styles.css", "landing.css", "landing.js")
         assert page.dictionary == LANDING_DICTIONARY
-    assert sources[LANDING_PAGE].graph and not sources[POLICY_PAGE].graph
-    for name in (LANDING_PAGE, POLICY_PAGE, "landing.css", "landing.js", "og-business.png", "llms.txt"):
+    assert sources[LANDING_PAGE].graph and not sources[POLICY_PAGE].graph and not sources[BOT_PAGE].graph
+    for name in (LANDING_PAGE, POLICY_PAGE, BOT_PAGE, "landing.css", "landing.js", "og-business.png", "llms.txt"):
         assert name in STATIC_ASSETS, name
     assert LANDING_DICTIONARY not in STATIC_ASSETS, "the dictionary is for the build, not for the visitor"
 
 
 def test_the_artifact_carries_every_page_with_the_site_url_and_stamps(artifact: Path) -> None:
-    editions = (LANDING_PAGE, f"en/{LANDING_PAGE}", POLICY_PAGE, f"en/{POLICY_PAGE}")
+    editions = (LANDING_PAGE, f"en/{LANDING_PAGE}", POLICY_PAGE, f"en/{POLICY_PAGE}", BOT_PAGE, f"en/{BOT_PAGE}")
     for name in (*editions, "landing.css", "landing.js", "og-business.png", "llms.txt"):
         assert (artifact / name).exists(), name
     css_hash = fe.sha256_prefix((artifact / "landing.css").read_bytes())
@@ -185,8 +189,9 @@ def test_the_artifact_carries_every_page_with_the_site_url_and_stamps(artifact: 
     assert "https://site.example.test/" in _text(artifact / "llms.txt")
     assert "https://site.example.test/en/privacy/" in _text(artifact / "llms.txt")
     sitemap = _text(artifact / "sitemap.xml")
-    for path in ("business/", "en/business/", "privacy/", "en/privacy/"):
+    for path in ("business/", "en/business/", "privacy/", "en/privacy/", "bot/", "en/bot/"):
         assert f"<loc>https://site.example.test/{path}</loc>" in sitemap, path
+    assert "https://site.example.test/en/bot/" in _text(artifact / "llms.txt")
 
 
 def test_the_runtime_config_carries_no_intake_switch(tmp_path: Path) -> None:
@@ -257,7 +262,7 @@ def test_the_links_of_an_edition_lead_to_pages_of_its_language(artifact: Path, s
 
 
 def test_every_site_link_of_the_sources_is_marked_to_follow_the_language() -> None:
-    for page in (LANDING, POLICY):
+    for page in (LANDING, POLICY, BOT):
         for tag, href in _site_links(_text(page)):
             if "lang-btn" in tag:
                 assert "data-localized-href" not in tag and "hreflang=" in tag, tag
@@ -304,7 +309,7 @@ def test_every_translatable_node_is_a_leaf_with_its_russian_text_in_the_dictiona
     en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
     assert set(ru) == set(en), sorted(set(ru) ^ set(en))
     used: set[str] = set()
-    for page in (LANDING, POLICY):
+    for page in (LANDING, POLICY, BOT):
         html = _text(page)
         elements = _i18n_elements(html)
         assert elements, f"{page.name} carries translatable text"
@@ -319,8 +324,9 @@ def test_every_translatable_node_is_a_leaf_with_its_russian_text_in_the_dictiona
                 used.add(key)
     for key in ("landing.meta.title", "landing.meta.description", "landing.meta.ogImageAlt", "landing.def.text"):
         assert key in ru, key
-    for key in ("privacy.meta.title", "privacy.meta.description", "privacy.meta.ogImageAlt"):
-        assert key in ru, key
+    for prefix in ("privacy", "bot"):
+        for key in (f"{prefix}.meta.title", f"{prefix}.meta.description", f"{prefix}.meta.ogImageAlt"):
+            assert key in ru, key
     for index in range(1, 9):
         assert f"landing.faq.q{index}" in ru and f"landing.faq.a{index}" in ru
     for state in ("sent", "failed", "throttled", "offline", "disabled"):
@@ -334,7 +340,7 @@ def test_every_translatable_node_is_a_leaf_with_its_russian_text_in_the_dictiona
 
 def test_the_head_names_the_page_the_dictionary_names() -> None:
     ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
-    for page, prefix in ((LANDING, "landing"), (POLICY, "privacy")):
+    for page, prefix in ((LANDING, "landing"), (POLICY, "privacy"), (BOT, "bot")):
         html = _text(page)
         assert f"<title>{ru[f'{prefix}.meta.title']}</title>" in html, page.name
         description = ru[f"{prefix}.meta.description"]
@@ -349,7 +355,7 @@ def test_both_pages_carry_the_showcases_language_switch() -> None:
     """The switch of `index.html` (`.lang-btn`, RU/EN), made of links: the two
     editions are two documents, so it works before -- and without -- the script."""
 
-    for page, path in ((LANDING, "business/"), (POLICY, "privacy/")):
+    for page, path in ((LANDING, "business/"), (POLICY, "privacy/"), (BOT, "bot/")):
         html = _text(page)
         group = re.search(r'<div class="lang-switch" role="group"[^>]*>(.*?)</div>', html, re.S)
         assert group, page.name
@@ -684,14 +690,14 @@ def test_the_consent_names_the_fields_and_the_transfer_through_gmail() -> None:
 def test_every_public_file_carries_the_operators_contact_and_not_the_old_one() -> None:
     graph_source = (ROOT / "scripts" / "build_frontend.py").read_text(encoding="utf-8")
     assert f'CONTACT_EMAIL = "{CONTACT_EMAIL}"' in graph_source
-    for path in (LANDING, POLICY, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
+    for path in (LANDING, POLICY, BOT, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
         text = _text(path)
         assert "sales@ainewsdesk.ru" not in text, path.name
         assert CONTACT_EMAIL in text, path.name
 
 
 def test_the_pages_and_the_dictionary_use_lf() -> None:
-    for path in (LANDING, POLICY, SCRIPT, STYLES, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
+    for path in (LANDING, POLICY, BOT, SCRIPT, STYLES, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
         assert b"\r\n" not in path.read_bytes(), path.name
 
 

@@ -74,6 +74,21 @@ from tests import _frontend as fe
         ("sync run is not refused", 409, "sync_not_refused"),
         ("an empty list is never accepted", 409, "sync_empty"),
         ("sync run is superseded by a later synchronisation", 409, "sync_superseded"),
+        # A day limit of Discovery v2, and the platform's ceiling of the day
+        # (step DS-2.2, `app/discovery/limits.py`).
+        ("search limit reached: search, synchronous, 30 a day", 409, "search_limit_reached"),
+        ("platform limit reached: 300.000000 of 300.000000 RUB spent on search today", 409, "platform_limit_reached"),
+        # The catalogue of a topic's sources (step DS-2.8, `app/discovery/catalog.py`).
+        ("catalog not found", 404, "not_found"),
+        ("source not found", 404, "not_found"),
+        ("excluded site not found", 404, "not_found"),
+        ("catalog is full: 40 sources at most", 409, "catalog_full"),
+        ("catalog address must be a site's address: a domain name, with a path for a section", 422, "catalog_address_invalid"),
+        ("source is excluded by the topic policy: its site cannot be a source", 409, "source_excluded"),
+        ("site is excluded from this topic or its niche: restore it first", 409, "catalog_site_excluded"),
+        ("catalog rebuild is unavailable: brief_unchanged", 409, "catalog_rebuild_unavailable"),
+        ("catalog price changed: 0.55 RUB at most now", 409, "catalog_price_changed"),
+        ("search limit reached: catalog_add, 10 a day for topic housing", 409, "search_limit_reached"),
         (
             "window for yandexsearch web-async must be one of day, night: "
             "the pair is sold by window and has no price round the clock",

@@ -37,6 +37,9 @@ def pytest_configure(config: pytest.Config) -> None:
 
     Settings.model_config["env_file"] = None
     os.environ.setdefault("SQLITE_PATH", ":memory:")
+    # The search file of Discovery v2 (ADR-D03) likewise: a test that enables
+    # v2 makes it in memory, never as `data/discovery.sqlite3` of the checkout.
+    os.environ.setdefault("DISCOVERY_SQLITE_PATH", ":memory:")
     os.environ.setdefault("SCHEDULER_ENABLED", "false")
     # And from the network, for the same reason: a module that reached out at
     # import would do it during collection, before any fixture exists.

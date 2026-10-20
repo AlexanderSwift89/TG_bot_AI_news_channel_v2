@@ -177,8 +177,10 @@ jobs:
           -mkdir en
           -mkdir en/business
           -mkdir en/privacy
+          -mkdir en/bot
           -mkdir business
           -mkdir privacy
+          -mkdir bot
           -mkdir news
           -mkdir digest
           -mkdir c
@@ -187,6 +189,8 @@ jobs:
           put dist/frontend/en/business/index.html en/business/index.html
           put dist/frontend/en/privacy/index.html en/privacy/index.html
           put dist/frontend/privacy/index.html privacy/index.html
+          put dist/frontend/en/bot/index.html en/bot/index.html
+          put dist/frontend/bot/index.html bot/index.html
           put dist/frontend/business/index.html business/index.html
           put dist/frontend/news/.htaccess news/.htaccess
           put dist/frontend/digest/.htaccess digest/.htaccess

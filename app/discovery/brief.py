@@ -38,6 +38,11 @@ nothing. The brief lives here and not in the topic plan:
 `validate_plan_payload` drops the keys it does not know, and saving a plan
 must neither lose nor change a brief.
 
+**Day limits** (R-D21, step DS-2.2, `app/discovery/limits.py`): a parse and a
+save are steps of the owner's day -- 20 and 10 by default -- taken before any
+paid call; past them `search_limit_reached`. The platform's brief of an
+existing topic (R-D23) is not one of the owner's.
+
 **What goes out** (`query_basis`, gate Q1): the version in force, and only
 while its own verdict holds -- given under the policy in force (I-D4,
 `verdict_staleness`) and «разрешено», or «на одобрении» and approved under
@@ -55,7 +60,9 @@ nor sends every topic to the administrator.
 **The edition** (U-12): the niche's `edition_hint` makes the moderator's
 `Edition` (`app/edition.py`) -- subject, audience, style of the covers,
 vocabulary -- once the niche's version in force may go out. The
-administrator's prompts stay the AI niche's, byte for byte.
+administrator's prompts stay the AI niche's, byte for byte. A niche the gates
+of its own plan sent back to the administrator keeps it (`last_allowed`): the
+hold is about the queries of v2, and v1 in the shadow works as it did (I-D5).
 
 **`channel_mix`** by rule P-1 (`docs/discovery/99-conclusion.md` §1): `both`
 when the topic is narrow or medium or its geography names a region or a city,
@@ -75,12 +82,12 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from app.budget import BudgetExhausted
-from app.discovery import modes, refusal_pause
+from app.discovery import limits, modes, refusal_pause
 from app.discovery.llm_client import ERROR_EMPTY, ERROR_NOT_JSON
 from app.discovery.paid import discovery_billing
 from app.discovery.policy import decisions as journal
@@ -100,7 +107,13 @@ from app.edition import Edition, niche_edition
 from app.editorial_review import parse_json_object
 from app.prompts.brief import ANSWER_KEYS, TOPIC_BRIEF
 from app.prompts.data import clean, new_mark
-from app.security_audit import EVENT_TOPIC_INPUT_PAUSED, EVENT_TOPIC_INSTRUCTIONS, OUTCOME_DENIED, record_event
+from app.security_audit import (
+    EVENT_TOPIC_HELD_FOR_REVIEW,
+    EVENT_TOPIC_INPUT_PAUSED,
+    EVENT_TOPIC_INSTRUCTIONS,
+    OUTCOME_DENIED,
+    record_event,
+)
 from app.time_utils import utc_now_naive
 from app.topic_plan import MAX_KEYWORD_CHARS, MAX_KEYWORDS_PER_TOPIC, MAX_LABEL_CHARS, SLUG_PATTERN
 from app.usage_tracking import usage_owner, usage_scope
@@ -834,6 +847,24 @@ class BriefVersion:
         )
 
 
+def verdict_allows(version: BriefVersion, policy_version: int = CATALOGUE.version) -> bool:
+    """Whether the version's own verdict lets it go out -- level T's «разрешено», or an approval -- whatever its state."""
+
+    return replace(version, state=STATE_ACTIVE).may_go_out(policy_version)
+
+
+def held_for_review(version: BriefVersion, policy_version: int = CATALOGUE.version) -> bool:
+    """Whether the version waits for the administrator only because the gates of its plan sent it back (`07` §1.2).
+
+    On the queue while its own verdict still lets it go out: nothing else
+    leaves a version level T allowed awaiting a decision -- a save or a
+    reclassification that allows a version puts it in force, and an approved
+    one is never sent back (`BriefDesk.hold_for_review`).
+    """
+
+    return version.state == STATE_PENDING and verdict_allows(version, policy_version)
+
+
 def source_text_checked(source_text: str) -> str:
     text = str(source_text or "").strip()
     if not SOURCE_MIN_CHARS <= len(text) <= SOURCE_MAX_CHARS:
@@ -968,6 +999,11 @@ class BriefDesk:
     def _excluded(self) -> Callable[[str], str | None]:
         return load_index(self.db, self.topic_level.catalogue).excluded
 
+    def _take(self, account: str, kind: str) -> None:
+        """A step of the owner's day (R-D21), taken before any paid call: `search_limit_reached` past it."""
+
+        limits.reserve(self.db, account, [limits.Spend(kind)], timezone=self.service.settings.timezone)
+
     # --- parsing --------------------------------------------------------------------------
 
     def parse(
@@ -994,6 +1030,9 @@ class BriefDesk:
         self._refuse_if_paused(account)
         text = source_text_checked(source_text)
         extra = answers_checked(answers)
+        # A parse is a step of the owner's day whatever it costs, counted
+        # once the input is a parse's at all (step DS-2.2).
+        self._take(account, limits.KIND_BRIEF_PARSE)
         if private_input(text, *extra, catalogue=self.topic_level.catalogue).found:
             # Not even the brief's model may read it (decision З-15 of step 1.5).
             draft = manual_draft(text, level, extra)
@@ -1093,9 +1132,9 @@ class BriefDesk:
         return manual_draft(text, level, answers)
 
     def _niche_context(self, account: str) -> dict[str, Any] | None:
-        """What a topic's parse is told about the niche it lives in: the niche's brief that may go out."""
+        """What a topic's parse is told about the niche it lives in: the niche's brief that may go out, or was last allowed."""
 
-        row = self.query_basis(account, NICHE_SLUG)
+        row = self.last_allowed(account, NICHE_SLUG)
         if row is None:
             return None
         brief = row.brief
@@ -1141,6 +1180,11 @@ class BriefDesk:
             raise BriefFieldError("a description that is not a topic is not saved: describe the topic")
         if not checked["label_ru"]:
             raise BriefFieldError("brief field label_ru must not be empty")
+        if origin != ORIGIN_BACKFILL:
+            # Every saved version goes through level T: a step of the owner's
+            # day (step DS-2.2). The platform's brief of an existing topic
+            # (R-D23) is the platform's step, not the owner's.
+            self._take(account, limits.KIND_BRIEF_SAVE)
         draft = BriefDraft(level=level, source_text=text, fields=checked, notes=notes, parsed_by=parsed_by)
         number = self._next_version(account, slug)
         verdict = self.topic_level.classify(
@@ -1281,12 +1325,51 @@ class BriefDesk:
         found = self.in_force(owner, slug)
         return found if found is not None and found.may_go_out(self.policy_version) else None
 
+    def allowed(self, found: BriefVersion) -> bool:
+        """Whether the version's own verdict lets it go out -- level T's «разрешено», or an approval -- whatever its state."""
+
+        return verdict_allows(found, self.policy_version)
+
+    def held(self, owner: str | None, slug: str) -> BriefVersion | None:
+        """The topic's newest version when the gates of its plan sent it back and it still waits for the administrator."""
+
+        versions = self.versions(owner, slug)
+        newest = versions[-1] if versions else None
+        return newest if newest is not None and held_for_review(newest, self.policy_version) else None
+
+    def last_allowed(self, owner: str | None, slug: str) -> BriefVersion | None:
+        """The version in force that may go out, else the last one allowed that the gates of a plan sent back.
+
+        `07` §1.2 sends the version in force back to the administrator when
+        the gates stop three queries of its plan in a row (`hold_for_review`):
+        a question about the searches, not about the topic -- its verdict still
+        allows it. What rests on a niche besides its own searches does not
+        change with the hold (I-D5, R-D18): the moderator's edition of v1
+        (`edition_for`) and the places, languages and exclusions a topic's plan
+        and parse inherit from it (`app/discovery/planner.py`) keep the version
+        sent back -- or keep it superseded, once a newer edit awaiting a
+        decision took its place (`_insert`) -- as they would keep the version in
+        force had there been no hold. A newer version in force, the
+        administrator's «no» to the version sent back (rejected, returned for
+        changes) or a verdict that no longer allows it end that: `None`.
+        """
+
+        found = self.query_basis(owner, slug)
+        if found is not None:
+            return found
+        for version in reversed(self.versions(owner, slug)):
+            if not self.allowed(version):
+                continue
+            # The newest version allowed; one in force would be `query_basis`'s.
+            return version if version.state in (STATE_PENDING, STATE_SUPERSEDED) else None
+        return None
+
     def edition_for(self, owner: str | None) -> Edition | None:
-        """The moderator's edition from the niche's brief that may go out (U-12), or `None`: the rubric's words."""
+        """The moderator's edition from the niche's brief that may go out, or was last allowed (U-12); `None`: the rubric's words."""
 
         if not owner:
             return None
-        row = self.query_basis(owner, NICHE_SLUG)
+        row = self.last_allowed(owner, NICHE_SLUG)
         hint = (row.brief.get("edition_hint") if row is not None else None) or {}
         if not hint.get("subject_ru"):
             return None
@@ -1372,11 +1455,84 @@ class BriefDesk:
             refers_to=journal.latest_verdict_id(self.db, account, slug, number),
             policy_version=self.policy_version,
         )
-        if decision == DECISION_APPROVE and found.level == LEVEL_NICHE:
+        if found.level == LEVEL_NICHE:
+            # An approval puts the niche in force; a «no» to a niche the gates
+            # sent back ends the edition it kept (`last_allowed`).
             self.service.editorial_by_owner.invalidate(account)
         updated = self.version(account, slug, number)
         assert updated is not None
         return updated
+
+    # --- the gates of a plan send a topic back (`07` §1.2) --------------------------------
+
+    def reviewed(self, found: BriefVersion) -> bool:
+        """Whether the administrator approved this version under the policy in force: their look stands for it."""
+
+        return found.approved_by is not None and found.approved_policy_version == self.policy_version
+
+    def hold_for_review(
+        self, owner: str | None, slug: str, number: int, *, actor: str, reasons: Sequence[str] = ()
+    ) -> bool:
+        """Level Q of `07` §1.2: three queries of the version's plan in a row stopped by the gates -- «тема на ручную проверку».
+
+        The version in force goes back to «на одобрении»: nothing goes out on
+        it (gate Q1, I-D4) until the administrator approves it, and their
+        approval under this policy stands -- the next plan of the version is
+        not sent back again (`reviewed`). `reasons` -- the gates' codes of the
+        queries stopped, for the journal of decisions and the administrator's
+        queue; never a query. The moderator is told that the automatic check
+        of the search sent the topic to the administrator, and nothing of the
+        gates (`held_for_review`, the serializers). Whether this call sent it
+        back: a version no longer in force is left as it is.
+        """
+
+        account = self._account(owner)
+        found = self.version(account, slug, number)
+        if found is None or found.state != STATE_ACTIVE or self.reviewed(found):
+            return False
+        now = utc_now_naive().isoformat()
+        with self.db.lock:
+            cursor = self.db.conn.execute(
+                """
+                UPDATE topic_briefs SET state = ?, updated_at = ?, updated_by = ?
+                WHERE account_id = ? AND topic_slug = ? AND version = ? AND state = ?
+                """,
+                (STATE_PENDING, now, actor, account, slug, number, STATE_ACTIVE),
+            )
+            self.db.conn.commit()
+        if cursor.rowcount != 1:
+            return False
+        journal.record_decision(
+            self.db,
+            account_id=account,
+            kind=journal.KIND_QUERY_REVIEW,
+            trigger=journal.TRIGGER_QUERY_GATES,
+            outcome=journal.OUTCOME_HELD,
+            actor=actor,
+            topic_slug=slug,
+            brief_version=number,
+            tier=found.tier,
+            primary_code=found.primary_code,
+            codes=found.codes,
+            comment=", ".join(dict.fromkeys(reasons)) or None,
+            refers_to=journal.latest_verdict_id(self.db, account, slug, number),
+            policy_version=self.policy_version,
+        )
+        # The administrator's notice beside the queue, as for a paused input:
+        # the topic by its slug, never a query nor a gate -- the owner reads
+        # their own journal, and a gate's code would tell them how near their
+        # words came to a refusal (POL-02). The codes are the queue's.
+        record_event(
+            self.db,
+            EVENT_TOPIC_HELD_FOR_REVIEW,
+            OUTCOME_DENIED,
+            account_id=account,
+            payload={"topic_slug": slug, "version": number, "level": found.level},
+        )
+        if found.level == LEVEL_NICHE:
+            self.service.editorial_by_owner.invalidate(account)
+        logger.warning("topic policy: a version of %s/%s went back to the administrator (query gates)", account, slug)
+        return True
 
     # --- a new policy version (POL-07) ----------------------------------------------------
 
@@ -1409,8 +1565,9 @@ class BriefDesk:
         """Every stale version through level T again, the platform paying (POL-07, as written). How many changed.
 
         Called by the `discovery` job (`run_v2`) with its deadline in `until`:
-        at least one version a call, and no new one once `until()` says the
-        turn is spent -- the rest is the next turn's. A version of an owner in
+        no version once `until()` says the turn is spent, not even the first
+        -- its two votes are paid calls of their own, and the next turn's
+        cutoffs wait for them (G-S2 F-1); the rest is the next turn's. A version of an owner in
         `off` stays stale -- nothing goes out on it anyway (I-D4) -- and waits
         for the owner's next mode; a version whose vote failed waits
         `RECLASSIFY_RETRY_SECONDS`; a spent month of the platform ends the
@@ -1422,7 +1579,6 @@ class BriefDesk:
         if now < self._next_scan:
             return 0
         done = 0
-        tried = False
         left = False
         platform = self.service.admin_account_id
         for found in self.stale_versions():
@@ -1430,14 +1586,13 @@ class BriefDesk:
             if self._retry_after.get(key, 0.0) > now:
                 left = True
                 continue
-            if tried and until is not None and until():
+            if until is not None and until():
                 # The turn is spent: the next one goes on from here.
                 self._next_scan = 0.0
                 return done
             if modes.mode_for(self.service, found.account_id) == modes.MODE_OFF:
                 left = True
                 continue
-            tried = True
             try:
                 verdict = self.topic_level.classify(
                     found.account_id,
@@ -1452,7 +1607,9 @@ class BriefDesk:
                 left = True
                 continue
             except BudgetExhausted:
-                logger.warning("topic policy: the platform's month is spent; the reclassification waits")
+                # The platform's month, or its ceiling of the day -- reached, or
+                # unmeasurable without a dollar rate (`app/discovery/limits.py`).
+                logger.warning("topic policy: the platform may not pay now; the reclassification waits")
                 left = True
                 break
             if any(vote.status == VOTE_FAILED for vote in verdict.votes):

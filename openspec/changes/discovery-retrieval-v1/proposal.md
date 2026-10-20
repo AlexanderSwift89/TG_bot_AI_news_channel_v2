@@ -64,8 +64,9 @@ DS-2.3a, DS-2.3b, DS-2.4–DS-2.10 (`docs/discovery/stage2/plan.md` §3.7).
 ## Влияние
 
 - **Код:**
-  - новые модули `app/discovery/`: `store.py`, `fetcher.py`, `extract.py`, `feeds.py`, `catalog.py`,
-    `planner.py`, `search_client.py`, `runs.py`, `desk.py`;
+  - новые модули `app/discovery/`: `store.py`, `fetcher.py`, `robots.py`, `extract.py`, `feeds.py`,
+    `catalog.py`, `planner.py`, `search_client.py`, `runs.py`, `desk.py`; уровень S —
+    `app/discovery/policy/source_level.py`;
   - `app/api/discovery.py`, `app/db.py` (схема S2), `app/config.py`;
   - `scripts/build_frontend.py` — страница `/bot`; `.github/workflows/deploy.yml`;
   - кабинет.

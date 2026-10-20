@@ -50,10 +50,16 @@ from app.dedup import (
 )
 from app.digest_desk import DigestDesk
 from app.discovery.brief import BriefDesk
+from app.discovery.catalog import CatalogDesk
 from app.discovery.job import DiscoveryJob
+from app.discovery.planner import ClientWordstat, QueryPlanner
 from app.discovery.policy.freshness import RegisterFreshness
 from app.discovery.policy.gnews import GnewsGuard
+from app.discovery.policy.manual_sites import load_manual_sites
 from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
+from app.discovery.runs import DayRuns
+from app.discovery.search_client import SearchClient
+from app.discovery.store import open_store
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
 from app.edition import AI_EDITION
@@ -259,6 +265,16 @@ class AINewsService:
         # policy's mandatory registers are, in memory for `/readyz` and the
         # gates (I-D11), and the fourth background job that keeps them.
         self.register_freshness = RegisterFreshness(db)
+        # The search file (ADR-D03): a second SQLite file with its own
+        # connection and lock, made only while v2 is enabled and opened
+        # whenever it exists -- the job's retention reaches the texts an
+        # earlier day of v2 left there. `None` without a file and with v2 off.
+        self.discovery_store = open_store(settings)
+        # The Search API (step DS-2.6): deferred and synchronous web search and
+        # Wordstat. One client a process, because the quotas are the cloud's:
+        # its limiters and breakers are the process's. The job polls through
+        # it what was paid for, whatever the switches of v2 say.
+        self.search_client = SearchClient(self)
         self.discovery_job = DiscoveryJob(self)
         # The gates of the topic policy on the GNews query of a v1 day
         # (step DS-1.4, decision R-D19), in the mode the operator set.
@@ -274,6 +290,22 @@ class AINewsService:
         # edition for a moderator's prompts (U-12), and the reclassification
         # the `discovery` job runs after a new policy version (POL-07).
         self.briefs = BriefDesk(self, topic_level=self.topic_level)
+        # The plan of search queries of a brief's version in force (step
+        # DS-2.7): the model's words or the templates', every operator and
+        # window the code's, every query through the gates before it leaves.
+        # Its Wordstat goes through the search client above, which keeps the
+        # whole of a request's account: one reservation, one journal row, one
+        # ledger row a request.
+        self.query_planner = QueryPlanner(self, wordstat=ClientWordstat(self))
+        # The catalogues of the topics' sources (step DS-2.8): built and checked
+        # by the `discovery` job one fetch at a time, kept by their owners --
+        # «Добавить свой», «Не подходит», «Исключить сайт», a rebuild at its price.
+        self.source_catalog = CatalogDesk(self)
+        # The runs of the owners' days (step DS-2.9): claimed with their payer,
+        # their queries sent before the draft's window, what they find kept in
+        # the search file and cut into a pool ten minutes before the draft. The
+        # tick does not read the pool yet (step 3.6b).
+        self.runs = DayRuns(self)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -1011,8 +1043,19 @@ class AINewsService:
         self.topic_level.refuse_if_suspended(owner_account_id, topic)
         gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
-        rss_items = self.sources.fetch_rss(self.editorial_for(owner_account_id).day_feeds)
-        source_warnings = list(self.sources.fetch_warnings)
+        # A publisher's refusal (`/bot`) keeps their site out of the day of v1
+        # too: a feed on it is not asked, and `ingest_and_prepare` drops what
+        # another feed or GNews brings of it (G-S2 P-3).
+        feeds = self.editorial_for(owner_account_id).day_feeds
+        asked = load_manual_sites(self.db).feeds(feeds)
+        if feeds and not asked:
+            # Every feed of the day is on a refused site: none is asked, and the
+            # offline corpus of `SourceClient.fetch_rss([])` does not stand in.
+            rss_items: list[RawNewsItem] = []
+            source_warnings: list[str] = []
+        else:
+            rss_items = self.sources.fetch_rss(asked)
+            source_warnings = list(self.sources.fetch_warnings)
         # Gates Q3(a)-(d) and Q6 of the topic policy (step DS-1.4, R-D19): in
         # `log` the query leaves as it always did and the decision is
         # journaled; in `enforce` a blocked one does not leave at all.
@@ -1074,6 +1117,15 @@ class AINewsService:
         """
         from app.ingestion import normalize_items
 
+        # Nothing of a site of the manual register -- a publisher's refusal --
+        # reaches a draft, from a day's feeds and GNews in any mode or from the
+        # stored corpus a regeneration reads; nothing of it is stored either
+        # (G-S2 P-3, `app/discovery/policy/manual_sites.py`). An empty register
+        # leaves the items as they came.
+        kept = load_manual_sites(self.db).items(raw_items)
+        if len(kept) != len(raw_items):
+            logger.info("v1 day: %d item(s) of the manual register's sites left out", len(raw_items) - len(kept))
+        raw_items = kept
         # Whose material this is. The administrator owns everything that has no
         # other owner -- the scheduler's day, an `/ops/ingest` call, a caller
         # that predates the owner model -- and the spend of the run goes on the

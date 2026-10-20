@@ -716,8 +716,14 @@ def test_an_adapted_messenger_version_is_marked_by_its_own_text(
 
 
 def test_a_digest_message_is_marked_too(
-    surface_service: AINewsService, telegram_surface: str, max_surface: str, sample_raw_items
+    surface_service: AINewsService, telegram_surface: str, max_surface: str, sample_raw_items, monkeypatch
 ) -> None:
+    # The message is built from the digest's own text. Left on, the automatic
+    # adaptation the digest's build queues runs on its worker thread, and once
+    # it has stored a version from the text before the rewrite below, the
+    # message is that version's -- marked by its own text, the test above --
+    # so the worker's speed decided the outcome.
+    monkeypatch.setattr(surface_service.settings, "surface_auto_adapt", False)
     week_key = _published_digest(surface_service, sample_raw_items)
     _rewrite_digest(surface_service, week_key, LGBT_DIGEST_RU, LGBT_DIGEST_EN)
 

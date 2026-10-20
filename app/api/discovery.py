@@ -12,21 +12,29 @@ Starlette matches in the order of registration.
   the dispute of a refusal. The administrator reaches a moderator's through
   `?owner=`; another owner's brief, refusal or dispute is `404 not_found`
   (I-D1), never `403`.
+- The owner's catalogue of a topic's sources (step DS-2.8,
+  `app/discovery/catalog.py`): read on `MODERATOR_SCOPE`; «Добавить свой»,
+  «Не подходит», «Исключить сайт» and its cancellation, a rebuild at its price
+  on `SIGNED_SCOPE` -- each changes what the service fetches, and a rebuild
+  spends money. A topic the owner has no brief for, another owner's source or
+  excluded site: `404 not_found`. Each action is in the security journal.
 - The administrator -- `admin_auth`, which refuses the operations token that
   `moderator_auth` would count as an administrator: the queue of versions and
   disputes awaiting them, the decision on a version (with the catalogue's
   conditions), the answer to a dispute («Отказ верен» or «Отказ ошибочен»), an
   owner's stored mode and the switch of new paid steps (plan §2.4), the
-  journals of decisions, synchronisations and queries, and the acceptance of a
-  refused synchronisation of a register as a real shrink.
+  journals of decisions, synchronisations and queries, the acceptance of a
+  refused synchronisation of a register as a real shrink, and a publisher's
+  refusal -- the site into the manual register, its texts out of the search file.
 
 **The switch.** While `DISCOVERY_ENABLED` is off -- the default -- every route
 of v2 answers `409 discovery_disabled` (`discovery_available`). The switch is
 read after the gate, so an anonymous caller still gets its `401` and a
 moderator without rights their `403`. The policy's own routes -- the three
-journals and the acceptance of a synchronisation -- stay open: the registers
-and the gates of GNews work in production from wave 1, before v2 does (plan
-§6). In the owner's effective mode `off` a parse or a save is refused with
+journals, the acceptance of a synchronisation and a publisher's refusal --
+stay open: the registers and the gates of GNews work in production from wave
+1, before v2 does (plan §6), and `/bot` promises the refusal already. In the
+owner's effective mode `off` a parse or a save is refused with
 `409 discovery_off` before any call (`app/discovery/modes.py`), and while the
 owner's input waits out the pause after five refusals in 24 hours (POL-08)
 with `409 topic_input_paused` and the moment it ends
@@ -53,7 +61,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Path, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from app.api.auth import AuthContext, admin_auth, client_ip, user_agent
@@ -64,15 +72,21 @@ from app.api.requests import (
     BriefDecisionRequest,
     BriefParseRequest,
     BriefSaveRequest,
+    CatalogExcludeRequest,
+    CatalogRebuildRequest,
+    CatalogSourceRequest,
     DiscoveryModeRequest,
     DiscoverySwitchRequest,
     DisputeDecisionRequest,
     DisputeRequest,
+    PublisherRefusalRequest,
 )
 from app.api.serializers import (
     brief_card,
     brief_changes,
     brief_version_view,
+    catalog_source_view,
+    catalog_view,
     category_card,
     dispute_view,
     journal_row,
@@ -80,7 +94,7 @@ from app.api.serializers import (
     owner_label,
 )
 from app.config import Settings
-from app.discovery import modes
+from app.discovery import modes, publishers
 from app.discovery.brief import (
     ANSWER_MAX_CHARS,
     LEVEL_NICHE,
@@ -91,6 +105,7 @@ from app.discovery.brief import (
     BriefFieldError,
     ParsedBrief,
 )
+from app.discovery.catalog import rub_micros, rub_text
 from app.discovery.disputes import COMMENT_MAX_CHARS, DisputeDesk
 from app.discovery.policy import decisions as journal
 from app.discovery.policy import registers as register_store
@@ -99,9 +114,15 @@ from app.discovery.policy.gnews import query_journal
 from app.discovery.policy.topic_level import TopicRefused
 from app.discovery.refusal_pause import InputPaused
 from app.security_audit import (
+    EVENT_CATALOG_REBUILD_REQUESTED,
+    EVENT_CATALOG_SITE_EXCLUDED,
+    EVENT_CATALOG_SITE_RESTORED,
+    EVENT_CATALOG_SOURCE_ADDED,
+    EVENT_CATALOG_SOURCE_REJECTED,
     EVENT_DISCOVERY_MODE_SET,
     EVENT_DISCOVERY_SWITCH_SET,
     EVENT_POLICY_SYNC_ACCEPTED,
+    EVENT_PUBLISHER_REFUSED,
     EVENT_TOPIC_BRIEF_DECIDED,
     EVENT_TOPIC_DISPUTE_DECIDED,
     EVENT_TOPIC_DISPUTED,
@@ -122,6 +143,13 @@ CODE_BRIEF_INVALID = "brief_invalid"
 # refusal_pause.py`); the answer says until when, so the window can say it.
 CODE_INPUT_PAUSED = "topic_input_paused"
 COMMENT_REQUIRED_DETAIL = "a comment is required to reject or return a topic"
+# The largest key SQLite keeps, a signed 64-bit INTEGER. A number past it in a
+# path or a query reached the driver as an `OverflowError` -- a 500, not the
+# answer of a row that is not there (G-S2, finding I-5): every integer key of
+# these routes is bounded, and anything outside is a malformed request (422),
+# answered after the route's gate like every other. Each route has a `Path` of
+# its own: FastAPI writes the parameter's name into the object it is given.
+ROW_ID_MAX = 2**63 - 1
 
 router = APIRouter()
 
@@ -355,6 +383,8 @@ def discovery_save_brief(
         raise _brief_invalid(exc) from exc
     except ValueError as exc:
         raise moderation_error(str(exc)) from exc
+    # A version allowed out may start the topic's catalogue (step DS-2.8).
+    service.source_catalog.wake()
     return {"version": brief_version_view(saved, catalogue=CATALOGUE)}
 
 
@@ -413,6 +443,187 @@ def discovery_dispute(
     return {"dispute": dispute_view(dispute, catalogue=CATALOGUE), "dispute_usage": desk.usage(owner)}
 
 
+# --- the owner: the catalogue of a topic's sources (step DS-2.8) ----------------------------------
+
+
+def _catalog_topic(service: AINewsService, scope: OwnerScope, topic_slug: str) -> tuple[str, str]:
+    """The owner and the slug of a topic they have a brief for: another owner's is `404 not_found` (I-D1)."""
+
+    owner = _one_owner(scope)
+    try:
+        return owner, service.source_catalog.require_topic(owner, topic_slug)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+
+
+def _catalog(service: AINewsService, owner: str, slug: str) -> dict[str, object]:
+    return catalog_view(service.source_catalog.view(owner, slug))
+
+
+@router.get("/api/moderation/discovery/catalog/{topic_slug}")
+def discovery_catalog(
+    topic_slug: str,
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """A topic's catalogue: its build, its sources and why each is there, the excluded sites, the limits, the rebuild's price."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    return {"catalog": _catalog(service, owner, slug), "mode": modes.mode_for(service, owner)}
+
+
+@router.post("/api/moderation/discovery/catalog/{topic_slug}/sources")
+def discovery_catalog_add_source(
+    topic_slug: str,
+    payload: CatalogSourceRequest,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Добавить свой»: a site or a section as a candidate, checked by the job; ten a day a topic, forty sources at most."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        source, added = service.source_catalog.add_source(owner, slug, payload.address, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    if added:
+        _journal(
+            service,
+            request,
+            scope.auth,
+            EVENT_CATALOG_SOURCE_ADDED,
+            target=owner,
+            payload={"topic": slug, "source": source.id, "site": source.host, "address": source.url},
+        )
+    return {"source": catalog_source_view(source), "added": added, "catalog": _catalog(service, owner, slug)}
+
+
+@router.post("/api/moderation/discovery/catalog/{topic_slug}/sources/{source_id}/reject")
+def discovery_catalog_reject_source(
+    topic_slug: str,
+    request: Request,
+    source_id: int = Path(ge=1, le=ROW_ID_MAX),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Не подходит»: the source leaves the catalogue for good; a build does not bring it back."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        source = service.source_catalog.reject_source(owner, slug, source_id, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_SOURCE_REJECTED,
+        target=owner,
+        payload={"topic": slug, "source": source.id, "site": source.host, "origin": source.origin},
+    )
+    return {"source": catalog_source_view(source), "catalog": _catalog(service, owner, slug)}
+
+
+@router.post("/api/moderation/discovery/catalog/{topic_slug}/excluded")
+def discovery_catalog_exclude_site(
+    topic_slug: str,
+    payload: CatalogExcludeRequest,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """«Исключить сайт»: nothing of the site for the topic -- or, `scope: niche`, for every topic of the niche."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        excluded, left = service.source_catalog.exclude_site(
+            owner, slug, payload.address, niche=payload.scope == "niche", actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_SITE_EXCLUDED,
+        target=owner,
+        payload={"topic": slug, "scope": payload.scope, "excluded": excluded.id, "site": excluded.host, "sources_left": left},
+    )
+    return {"excluded": catalog_source_view(excluded), "sources_left": left, "catalog": _catalog(service, owner, slug)}
+
+
+@router.delete("/api/moderation/discovery/catalog/{topic_slug}/excluded/{source_id}")
+def discovery_catalog_restore_site(
+    topic_slug: str,
+    request: Request,
+    source_id: int = Path(ge=1, le=ROW_ID_MAX),
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """The exclusion cancelled (FB-04, FB-07): the sources it took out are checked again."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        removed, back = service.source_catalog.restore_site(owner, slug, source_id, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_SITE_RESTORED,
+        target=owner,
+        payload={
+            "topic": slug,
+            "scope": "niche" if removed.niche else "topic",
+            "excluded": removed.id,
+            "site": removed.host,
+            "sources_back": back,
+        },
+    )
+    return {"restored": catalog_source_view(removed), "sources_back": back, "catalog": _catalog(service, owner, slug)}
+
+
+@router.post("/api/moderation/discovery/catalog/{topic_slug}/rebuild")
+def discovery_catalog_rebuild(
+    topic_slug: str,
+    payload: CatalogRebuildRequest,
+    request: Request,
+    scope: OwnerScope = Depends(SIGNED_SCOPE),
+    available: None = Depends(discovery_available),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """A rebuild at the price the window showed (R-D21): only after the brief's sources, geography, languages or breadth changed."""
+
+    owner, slug = _catalog_topic(service, scope, topic_slug)
+    try:
+        record = service.source_catalog.request_rebuild(
+            owner, slug, confirmed_micros=rub_micros(payload.price_rub), actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    _journal(
+        service,
+        request,
+        scope.auth,
+        EVENT_CATALOG_REBUILD_REQUESTED,
+        target=owner,
+        payload={
+            "topic": slug,
+            "build": record.build,
+            "brief_version": record.brief_version,
+            "price_rub": rub_text(record.price_micros),
+        },
+    )
+    return {"catalog": _catalog(service, owner, slug)}
+
+
 # --- the administrator: the queue and the decisions ---------------------------------------------
 
 
@@ -436,6 +647,9 @@ def admin_discovery_queue(
                     version,
                     admin=True,
                     decision=journal.find_decision(service.db, verdict_id) if verdict_id else None,
+                    # A version in force the gates of its plan sent back (`07` §1.2):
+                    # why it is here, the gates' codes and when -- the administrator's alone.
+                    hold=journal.latest_hold(service.db, version.account_id, version.topic_slug, version.version),
                     catalogue=CATALOGUE,
                 ),
                 "in_force": brief_version_view(in_force, admin=True, catalogue=CATALOGUE) if in_force else None,
@@ -465,9 +679,9 @@ def admin_discovery_queue(
 def admin_decide_brief(
     account_id: str,
     topic_slug: str,
-    version: int,
     payload: BriefDecisionRequest,
     request: Request,
+    version: int = Path(ge=1, le=ROW_ID_MAX),
     auth: AuthContext = Depends(admin_auth),
     available: None = Depends(discovery_available),
     service: AINewsService = Depends(get_service),
@@ -490,6 +704,7 @@ def admin_decide_brief(
         )
     except ValueError as exc:
         raise moderation_error(str(exc)) from exc
+    service.source_catalog.wake()
     _journal(
         service,
         request,
@@ -603,6 +818,7 @@ def admin_set_discovery_mode(
         )
         raise moderation_error(modes.LIVE_NOT_AVAILABLE_DETAIL)
     modes.store_mode(service, account_id, payload.mode, by=auth.audit_actor)
+    service.source_catalog.wake()
     _journal(
         service,
         request,
@@ -627,6 +843,7 @@ def admin_set_discovery_switch(
 
     previous = modes.switch_is_on(service)
     modes.store_switch(service, payload.enabled, by=auth.audit_actor)
+    service.source_catalog.wake()
     _journal(
         service,
         request,
@@ -647,7 +864,7 @@ def admin_policy_decisions(
     account: str | None = Query(default=None, max_length=64),
     topic: str | None = Query(default=None, max_length=64),
     kind: str | None = Query(default=None, max_length=32),
-    before: int | None = Query(default=None, ge=1),
+    before: int | None = Query(default=None, ge=1, le=ROW_ID_MAX),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
     """The journal of decisions on topics, whole: votes, `rationale_admin`, dictionary hits, the input kept 90 days."""
@@ -665,7 +882,7 @@ def admin_policy_registers(
     service: AINewsService = Depends(get_service),
     settings: Settings = Depends(get_settings),
     register: str | None = Query(default=None, max_length=40),
-    before: int | None = Query(default=None, ge=1),
+    before: int | None = Query(default=None, ge=1, le=ROW_ID_MAX),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
     """The registers: on or off, fresh or stale (I-D11), their synchronisations newest first."""
@@ -687,8 +904,8 @@ def admin_policy_registers(
 
 @router.post("/api/admin/discovery/registers/runs/{run_id}/accept")
 def admin_accept_register_run(
-    run_id: int,
     request: Request,
+    run_id: int = Path(ge=1, le=ROW_ID_MAX),
     auth: AuthContext = Depends(admin_auth),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
@@ -722,6 +939,57 @@ def admin_accept_register_run(
     }
 
 
+@router.post("/api/admin/discovery/publisher-refusals")
+def admin_refuse_publisher(
+    payload: PublisherRefusalRequest,
+    request: Request,
+    auth: AuthContext = Depends(admin_auth),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """A publisher's refusal (`/bot`): the site into the manual register, and at once out of the search file and the catalogues.
+
+    `dry_run` answers what it would drop and changes nothing: no row, no event.
+    """
+
+    try:
+        refusal = publishers.refuse_publisher(
+            service, payload.address, actor=auth.audit_actor, note=payload.note, dry_run=payload.dry_run
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    if refusal.dry_run:
+        return {
+            "address": refusal.address,
+            "kind": refusal.kind,
+            "already": refusal.already,
+            "dropped": dict(refusal.dropped),
+            "sources_refused": refusal.sources,
+            "dry_run": True,
+        }
+    _journal(
+        service,
+        request,
+        auth,
+        EVENT_PUBLISHER_REFUSED,
+        payload={
+            "address": refusal.address,
+            "kind": refusal.kind,
+            "already": refusal.already,
+            "texts": int(refusal.dropped.get("texts", 0)),
+            "candidates": int(refusal.dropped.get("candidates", 0)),
+            "sources": refusal.sources,
+        },
+    )
+    return {
+        "address": refusal.address,
+        "kind": refusal.kind,
+        "already": refusal.already,
+        "dropped": dict(refusal.dropped),
+        "sources_refused": refusal.sources,
+        "dry_run": False,
+    }
+
+
 @router.get("/api/admin/discovery/queries")
 def admin_discovery_queries(
     auth: AuthContext = Depends(admin_auth),
@@ -729,7 +997,7 @@ def admin_discovery_queries(
     account: str | None = Query(default=None, max_length=64),
     channel: str | None = Query(default=None, max_length=32),
     outcome: str | None = Query(default=None, max_length=32),
-    before: int | None = Query(default=None, ge=1),
+    before: int | None = Query(default=None, ge=1, le=ROW_ID_MAX),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, object]:
     """The journal of queries -- the GNews of v1 today, the search of v2 from wave 2 -- whole, query text included."""

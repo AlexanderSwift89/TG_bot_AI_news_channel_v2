@@ -244,3 +244,106 @@ def test_start_is_idempotent() -> None:
         assert threading.active_count() == threads_before
     finally:
         runtime.stop()
+
+
+# --- G-S2 F-5: the turn of `discovery` is paced from its start --------------------------------------
+#
+# The turn of `discovery` spends up to its budget (20 s) of the scheduler's
+# interval (30 s), and its fetches stop while a whole fetch (10 s) no longer
+# fits: waited 30 s *after* the turn, the thread fetched some 10 s in 40.
+# Three owners publishing at one time could not fetch the pages of their
+# search before the cutoff (`tests/discovery/test_fetch_capacity.py`). Its
+# interval is counted from the start of a turn, and a turn that left pages of
+# a run before its cutoff is followed at once; the three other jobs wait their
+# interval after the turn, as they always have.
+
+
+class _Pausing:
+    """The stop event of a job's loop, recording the waits and stopping after `turns` of them."""
+
+    def __init__(self, turns: int) -> None:
+        self.turns = turns
+        self.waits: list[float] = []
+
+    def is_set(self) -> bool:
+        return len(self.waits) >= self.turns
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.waits.append(float(timeout or 0.0))
+        return False
+
+    def set(self) -> None:
+        return None
+
+    def clear(self) -> None:
+        return None
+
+
+def test_the_discovery_job_counts_its_interval_from_the_start_of_a_turn() -> None:
+    discovery = _runtime(_Service(), interval=30).jobs[-1]
+
+    assert discovery.name == "discovery"
+    assert discovery.pause_after(12.0, {}) == 18.0
+    assert discovery.pause_after(45.0, {}) == 0.0
+
+
+def test_a_discovery_turn_that_left_pages_before_a_cutoff_is_followed_at_once() -> None:
+    discovery = _runtime(_Service(), interval=30).jobs[-1]
+
+    assert discovery.pause_after(12.0, {"again": True}) == 0.0
+    assert discovery.pause_after(12.0, {"again": False}) == 18.0
+    # A turn that failed returns nothing, and asks for nothing.
+    assert discovery.pause_after(3.0, None) == 27.0
+
+
+def test_the_other_jobs_still_wait_their_whole_interval_after_a_turn() -> None:
+    """The surface dispatch, the price check and the editorial tick do not change."""
+
+    for job in _runtime(_Service(), interval=30).jobs[:3]:
+        assert job.pause_after(12.0, {"again": True}) == 30.0, job.name
+        assert job.pause_after(45.0, None) == 30.0, job.name
+
+
+def test_the_thread_waits_what_the_job_says() -> None:
+    results = iter([{"again": True}, {}, None])
+    discovery = _runtime(_Service(), interval=30).jobs[-1]
+    discovery.action = lambda: next(results)
+    pausing = _Pausing(turns=2)
+    discovery._stop_event = pausing  # type: ignore[assignment]
+
+    discovery._loop()
+
+    assert pausing.waits[0] == 0.0
+    assert 29.0 < pausing.waits[1] <= 30.0
+    dispatch = _runtime(_Service(), interval=30).jobs[0]
+    dispatch.action = lambda: {"again": True}
+    pausing = _Pausing(turns=1)
+    dispatch._stop_event = pausing  # type: ignore[assignment]
+    dispatch._loop()
+    assert pausing.waits == [30.0]
+
+
+# --- G-S2 F-8: a turn of `discovery` that failed is one line, not a third traceback ---------------------
+#
+# A defect of one step of the `discovery` job was logged with its traceback
+# where it happened (`app/discovery/runs.py`), again by the job for the step
+# (`app/discovery/job.py`), and a third time here for `DiscoveryTurnError`,
+# which only names the steps: three ERROR tracebacks every turn, some 6 500 a
+# day for one defect that persists, and the rotation of the log losing what is
+# worth reading in a day or two.
+
+
+def test_a_failed_discovery_turn_is_one_line_without_a_traceback(caplog: pytest.LogCaptureFixture) -> None:
+    from app.discovery.job import DiscoveryTurnError
+
+    def fail() -> None:
+        raise DiscoveryTurnError("steps failed: fetch")
+
+    job = PeriodicJob("discovery", fail, interval_seconds=30)
+    with caplog.at_level(logging.ERROR, logger="app.runtime_scheduler"):
+        job.run_once()
+
+    assert job.marks()["last_error"] == "DiscoveryTurnError"
+    [record] = [record for record in caplog.records if record.name == "app.runtime_scheduler"]
+    assert record.levelno == logging.ERROR and record.exc_info is None
+    assert "steps failed: fetch" in record.getMessage()

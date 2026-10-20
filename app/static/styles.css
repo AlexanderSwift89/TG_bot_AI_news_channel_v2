@@ -4444,6 +4444,63 @@ aside.card .buttons, aside.card .notice, aside.card .queue-datebar { background:
 #briefReviewStatus.is-error { color: var(--md-sys-color-error); }
 .brief-review { display: grid; gap: 12px; min-width: 0; }
 .brief-review-line { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+/* The window «Каталог источников» (step DS-2.10) ------------------------------------------------
+   Built like the window of a brief: the sources are outlined items (guide §7.6)
+   with an assist chip for their state -- a source being checked, one without a
+   feed or with a silent one is a state, never red (§2.4); red is a catalogue that
+   did not load or an action that broke. Names and addresses of the open web wrap
+   inside their line at 320 px (§8). Closed parts carry the global `hidden` class:
+   this file has no rule for `[hidden]`. */
+.catalog-dialog .provider-hint.is-error,
+.catalog-error { margin: 0; color: var(--md-sys-color-error); overflow-wrap: anywhere; }
+.catalog-summary { display: grid; gap: 8px; min-width: 0; }
+.catalog-summary:empty { display: none; }
+.catalog-summary .btn { justify-self: start; }
+.catalog-line,
+.catalog-note { margin: 0; overflow-wrap: anywhere; }
+.catalog-line { font: var(--md-sys-typescale-body-medium); }
+.catalog-body { display: grid; gap: 16px; min-width: 0; }
+.catalog-section { display: grid; gap: 10px; min-width: 0; }
+.catalog-section > .btn { justify-self: start; }
+.catalog-group-title {
+  margin: 6px 0 0;
+  font: var(--md-sys-typescale-title-small);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.catalog-item .discovery-item__actions { gap: 0 12px; }
+.catalog-link { color: var(--md-sys-color-primary); overflow-wrap: anywhere; }
+/* Heard, not seen: a link of the open web says it opens a new tab (`12`, general rules). */
+.catalog-new-tab {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.catalog-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+.catalog-row .auth-input { flex: 1 1 14rem; min-width: 0; }
+.catalog-panel .md-expansion__body { padding-top: 0; }
+/* The outcome of an action is said in the window's own line (guide §7.8); under a
+   list of forty sources that line would be a scroll away from the row acted on, so
+   it stays at the bottom of the window with «Закрыть». */
+.catalog-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  padding-top: 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+}
+/* The line stays drawn while empty -- a live region that appears with its text is
+   not always read out -- and takes room only once it says something. */
+.catalog-footer .provider-hint:not(:empty) { margin-bottom: 8px; }
+.catalog-footer .auth-actions { margin-top: 0; }
 /* Fields at 16 px on a touch device and in a narrow window (guide §8).
    iOS Safari zooms into a focused field whose text is under 16 px and leaves
    the page zoomed. It decides on the device, not the width: an iPhone held

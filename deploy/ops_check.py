@@ -53,7 +53,8 @@ LOGS_TIMEOUT_SECONDS = 120
 # abandoned one back as failed. A claim this old means the dispatcher itself
 # stopped before it could do that.
 STALE_CLAIM_MINUTES = 30
-# The nightly timer runs at 02:30 UTC; two hours of slack over a day.
+# The nightly timer runs at 21:30 UTC (decision R-D45 of Discovery stage 2:
+# out of the window of the search runs); two hours of slack over a day.
 NIGHTLY_MAX_AGE_HOURS = 26
 # Failed sign-ins and refused registrations in the window above which someone
 # is probably guessing, not mistyping. The throttle stops each source; this is

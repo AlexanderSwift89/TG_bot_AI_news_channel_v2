@@ -1,10 +1,11 @@
 // The dictionary of the public pages -- the offer (`/business/`, keys
-// `landing.*`) and the privacy policy (`/privacy/`, keys `privacy.*`; it
-// shares the landing's cookie notice and footer): one map per language, the
-// same keys in both. Not loaded by the pages -- the markup carries the Russian
-// text inline -- it exists for the build (`scripts/build_frontend.py` derives
-// `/en/business/`, `/en/privacy/` and the JSON-LD graph from it) and for the
-// tests that keep the inline text and the dictionary equal.
+// `landing.*`), the privacy policy (`/privacy/`, keys `privacy.*`) and the
+// crawler's page (`/bot/`, keys `bot.*`); the last two share the landing's
+// cookie notice and footer: one map per language, the same keys in both. Not
+// loaded by the pages -- the markup carries the Russian text inline -- it
+// exists for the build (`scripts/build_frontend.py` derives `/en/business/`,
+// `/en/privacy/`, `/en/bot/` and the JSON-LD graph from it) and for the tests
+// that keep the inline text and the dictionary equal.
 
 const LANDING_I18N = {
   ru: {
@@ -257,6 +258,30 @@ const LANDING_I18N = {
     "privacy.history.row2": "Добавлен раздел 8 — какие тексты получают языковые модели, генератор обложек и поиск новостей сейчас и после запуска поиска по описанию темы, и сколько хранятся данные поиска; разделы 3 и 5–7 ссылаются на него. Прежние разделы 8 и 9 стали разделами 9 и 10.",
     "privacy.cookie.link": "Подробнее в разделе 7",
     "privacy.footer.business": "Для бизнеса",
+    "bot.meta.title": "AINewsDeskBot — робот AI News Desk",
+    "bot.meta.description": "Кто такой AINewsDeskBot, какие страницы он загружает и как запретить ему ваш сайт через robots.txt.",
+    "bot.meta.ogImageAlt": "Логотип AI News Desk",
+    "bot.nav.chip": "Робот",
+    "bot.h1": "AINewsDeskBot — робот AI News Desk",
+    "bot.lead": "Если вы видите AINewsDeskBot в журнале своего сервера, это наш робот. Ниже — кто мы, что он загружает и как его остановить.",
+    "bot.who.h2": "Кто мы",
+    "bot.who.text": "AI News Desk (ainewsdesk.ru) — сервис для отраслевых новостных каналов. Робот читает открытые страницы новостных сайтов, чтобы отобрать новости по теме редакции. Пост по ним готовит сервис, а публикует только после одобрения редактора-человека; в посте есть ссылка на источник.",
+    "bot.agent.h2": "Как узнать робота",
+    "bot.agent.text": "Робот называет себя в заголовке User-Agent каждого запроса:",
+    "bot.agent.from": "Запросы приходят с серверов сервиса в Yandex Cloud, в России, — напрямую, без прокси и VPN.",
+    "bot.take.h2": "Что робот загружает",
+    "bot.take.item1": "Открытые страницы новостей, ленты RSS и Atom, карты сайта для новостей и файл robots.txt.",
+    "bot.take.item2": "К одному хосту — например, news.example.ru — не чаще одного запроса в секунду; страница — не больше 2 МиБ и не дольше 10 секунд.",
+    "bot.take.item3": "Не входит под логином, не обходит платный доступ и блокировки, не загружает изображения и видео.",
+    "bot.take.item4": "Текст страницы нужен, чтобы отобрать новость и проверить факты. Целиком он не публикуется. Полный текст хранится не дольше 7 суток, фрагмент до 600 знаков — до 14 дней; заголовок, ссылка и выдержка до 300 знаков из источников поста хранятся вместе с постом.",
+    "bot.refuse.h2": "Как запретить",
+    "bot.refuse.robots": "Добавьте в файл robots.txt своего сайта группу с именем робота:",
+    "bot.refuse.part": "Чтобы закрыть только раздел, укажите его путь — например, «Disallow: /private/». Если отдельной группы для робота нет, он соблюдает правила для всех роботов (User-agent: *).",
+    "bot.refuse.delay": "Робот перечитывает robots.txt не реже раза в сутки, поэтому запрет начинает действовать в течение 24 часов.",
+    "bot.refuse.snippets": "Запрет в robots.txt останавливает загрузку страниц, но заголовок и короткий фрагмент из выдачи поиска Яндекса со ссылкой на страницу могут попасть в подбор новостей. Чтобы сервис не использовал сайт совсем, напишите нам — адрес ниже.",
+    "bot.refuse.noai": "Текст страницы с директивой noai — в метатеге robots или в заголовке X-Robots-Tag — и страницы за платным доступом (isAccessibleForFree: false в разметке schema.org) робот не использует: в отбор попадают только заголовок и фрагмент из выдачи поиска или из записи ленты.",
+    "bot.contact.h2": "Связаться с нами",
+    "bot.contact.text": "Напишите нам — исключим ваш сайт и удалим сохранённые тексты его страниц:",
   },
   en: {
     "landing.meta.title": "AI News Desk for business — a turnkey industry news channel with a human editor",
@@ -508,5 +533,29 @@ const LANDING_I18N = {
     "privacy.history.row2": "Added section 8 — what texts the language models, the cover generator and the news search receive today and once the search by a topic description is launched, and how long the search data is kept; sections 3 and 5–7 refer to it. Former sections 8 and 9 are now 9 and 10.",
     "privacy.cookie.link": "Details in section 7",
     "privacy.footer.business": "For business",
+    "bot.meta.title": "AINewsDeskBot — the crawler of AI News Desk",
+    "bot.meta.description": "Who AINewsDeskBot is, which pages it loads and how to keep it off your site with robots.txt.",
+    "bot.meta.ogImageAlt": "AI News Desk logo",
+    "bot.nav.chip": "Crawler",
+    "bot.h1": "AINewsDeskBot — the crawler of AI News Desk",
+    "bot.lead": "If you see AINewsDeskBot in your server's log, it is our crawler. Below: who we are, what it loads and how to stop it.",
+    "bot.who.h2": "Who we are",
+    "bot.who.text": "AI News Desk (ainewsdesk.ru) is a service for industry news channels. The crawler reads open pages of news sites to select the news of an editorial team's topic. The service drafts a post from them and publishes it only after a human editor approves it; the post links to its source.",
+    "bot.agent.h2": "How to recognise the crawler",
+    "bot.agent.text": "The crawler names itself in the User-Agent header of every request:",
+    "bot.agent.from": "Requests come directly from the service's servers in Yandex Cloud, in Russia, never through a proxy or a VPN.",
+    "bot.take.h2": "What the crawler loads",
+    "bot.take.item1": "Open news pages, RSS and Atom feeds, news sitemaps and the robots.txt file.",
+    "bot.take.item2": "At most one request a second to one host, such as news.example.ru; a page of at most 2 MiB, loaded within 10 seconds.",
+    "bot.take.item3": "It does not sign in, does not get around paywalls or blocks, and does not load images or video.",
+    "bot.take.item4": "The text of a page serves to select the news and to check the facts. It is never published in full. The full text is kept for no more than 7 days, a fragment of up to 600 characters for up to 14 days; the headline, the link and an excerpt of up to 300 characters of a post’s sources are kept with the post.",
+    "bot.refuse.h2": "How to refuse it",
+    "bot.refuse.robots": "Add a group with the crawler's name to your site's robots.txt:",
+    "bot.refuse.part": "To close a section only, give its path — for example, “Disallow: /private/”. Without a group of its own, the crawler follows the rules for all robots (User-agent: *).",
+    "bot.refuse.delay": "The crawler reads robots.txt again at least once a day, so a refusal takes effect within 24 hours.",
+    "bot.refuse.snippets": "A refusal in robots.txt stops the loading of pages, but the title and a short snippet of a Yandex search result, with a link to the page, may still get into the selection of news. To keep the service off your site entirely, write to us — the address is below.",
+    "bot.refuse.noai": "The crawler does not use the text of a page marked noai — in its robots meta tag or in the X-Robots-Tag header — or of a page behind a paywall (isAccessibleForFree: false in its schema.org markup): only the title and the snippet of the search result or of the feed entry go into the selection.",
+    "bot.contact.h2": "Contact us",
+    "bot.contact.text": "Write to us and we will exclude your site and delete the stored texts of its pages:",
   },
 };
