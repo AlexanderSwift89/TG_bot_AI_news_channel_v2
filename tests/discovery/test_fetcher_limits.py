@@ -15,6 +15,8 @@ test sends the bytes slowly over a real socket on loopback.
 from __future__ import annotations
 
 import gzip
+import http.client
+import inspect
 import socket
 import threading
 import time
@@ -333,10 +335,38 @@ def test_a_head_past_its_limits_is_refused(net: Net, head, reason: str) -> None:
     assert _refused(fake.fetcher(net)).reason == reason
 
 
-def test_endless_interim_answers_end_at_the_head_limit(net: Net) -> None:
+@pytest.mark.parametrize(("interim", "refused"), [(99, False), (100, True)])
+def test_an_answer_opens_with_at_most_99_interim_answers(net: Net, interim: int, refused: bool) -> None:
+    """100 status lines at most, the final one among them: `http.client`'s own count since gh-150743 (2026).
+
+    The fetcher keeps the same count, so an older release refuses the same
+    answer the same way (`protocol`, like a head of more than 100 lines).
+    """
+
+    net.serve(PUBLIC_V4, b"HTTP/1.1 100 Continue\r\n\r\n" * interim + response(body=PAGE, headers=HTML))
+
+    if refused:
+        assert _refused(fake.fetcher(net)).reason == "protocol"
+    else:
+        assert _fetch(fake.fetcher(net)).body == PAGE
+
+
+def test_endless_interim_answers_end_at_their_count_not_at_the_head_limit(net: Net) -> None:
     net.serve(PUBLIC_V4, b"HTTP/1.1 100 Continue\r\n\r\n" * 5000)
 
-    assert _refused(fake.fetcher(net)).reason == "too_large"
+    assert _refused(fake.fetcher(net)).reason == "protocol"
+    assert net.connections[0].received < HEAD_BYTES, f"{net.connections[0].received} bytes read for 100 interim answers"
+
+
+def test_the_status_lines_are_counted_where_http_client_reads_them() -> None:
+    """The fetcher's answer counts status lines in the method `http.client`'s `begin` calls for each.
+
+    Should a release of Python rename it, an older `http.client` reads endless
+    interim answers on to the head's budget again -- this test is how that is noticed.
+    """
+
+    assert callable(getattr(http.client.HTTPResponse, "_read_status", None))
+    assert "self._read_status()" in inspect.getsource(http.client.HTTPResponse.begin)
 
 
 @pytest.mark.parametrize("answer", [b"", b"SSH-2.0-OpenSSH_9.6\r\n", b"HTTP/1.1 abc\r\n\r\n"])

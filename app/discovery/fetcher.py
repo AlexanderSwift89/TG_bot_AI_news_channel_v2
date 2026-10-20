@@ -287,6 +287,14 @@ _BUFFER = 16 * 1024
 _WIRE_SLACK = 128 * 1024
 # The longest line `http.client` reads (its `_MAXLINE`), a chunk's size line among them.
 _MAX_LINE = 64 * 1024
+# The status lines an answer may open with, the final one among them, and the
+# lines of a chunked body's trailer: `http.client`'s own counts since
+# gh-150743 (2026, in the security releases of 3.11 and later). An older
+# release reads either on to the wire's budget (`too_large`), a newer one
+# stops at its count (`protocol`); counted here too, every release refuses
+# the same answer the same way -- as a head of more than 100 lines.
+_MAX_STATUS_LINES = 100
+_MAX_TRAILER_LINES = 100
 # A chunk's size as RFC 9112 §7.1 writes it: hex digits and nothing else.
 _CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]+")
 # How many gzip members a body may hold: an HTTP body holds one, and each
@@ -816,7 +824,31 @@ class _Response(http.client.HTTPResponse):
     after `;` ignored as before. The method is the one `http.client` calls for
     every chunk in CPython 3.11 to 3.14 (`tests/discovery/test_fetcher_chunked.py`
     checks it is still there); without it, the wire's budget still holds.
+
+    The status lines and the trailer's lines are counted as a patched
+    `http.client` counts them (`_MAX_STATUS_LINES`, `_MAX_TRAILER_LINES`), in
+    the methods it calls for each (the tests check those are still there).
     """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._status_lines = 0
+
+    def _read_status(self) -> tuple[str, int, str]:
+        # `begin` reads one for every interim (`100`) answer and one for the final.
+        self._status_lines += 1
+        if self._status_lines > _MAX_STATUS_LINES:
+            raise http.client.HTTPException(f"got more than {_MAX_STATUS_LINES - 1} interim answers")
+        return super()._read_status()
+
+    def _read_and_discard_trailer(self) -> None:
+        for _ in range(_MAX_TRAILER_LINES + 1):
+            line = self.fp.readline(_MAX_LINE + 1)
+            if len(line) > _MAX_LINE:
+                raise http.client.LineTooLong("trailer line")
+            if line in (b"\r\n", b"\n", b""):
+                return
+        raise http.client.HTTPException(f"got more than {_MAX_TRAILER_LINES} trailer lines")
 
     def _read_next_chunk_size(self) -> int:
         line = self.fp.readline(_MAX_LINE + 1)
