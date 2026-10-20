@@ -4,7 +4,8 @@
     python -m scripts.quality_lab.run --variant gigachat --offline        # replay only, free
 
 Each variant is a model setup of the product (`VARIANTS`): who writes, who
-reviews, how many rounds, the knowledge sheet on or off. A case is written by
+reviews, how many rounds, the knowledge sheet on or off, the author's dossier
+on or off (`post-author-dossier-v1`). A case is written by
 the product's own `ContentGenerator.generate_post` -- the sheet, the author,
 the chain of editor, fact-checker and revisions, the steps after the loop --
 in the length range of the run (2500-3500 by default, the owner's decision
@@ -37,6 +38,7 @@ from typing import Any
 
 from app.body_length import ORIGIN_OVERRIDE, BodyLength, metadata_value
 from app.content_generation import ContentGenerator
+from app.dossier import DOSSIER_METADATA_KEY
 from app.knowledge import KNOWLEDGE_METADATA_KEY
 from app.material import editorial_review_metadata
 from app.usage_tracking import UsageRecord
@@ -59,6 +61,7 @@ class Variant:
     review: str = "same"
     rounds: int = 2
     knowledge: bool = True
+    dossier: bool = False
     description: str = ""
 
 
@@ -73,6 +76,10 @@ VARIANTS: dict[str, Variant] = {
         Variant("gigachat-deepseek-review-3-rounds", "gigachat", "deepseek", rounds=3,
                 description="автор GigaChat, редактор и фактчекер DeepSeek, три раунда"),
         Variant("gigachat-no-sheet", "gigachat", knowledge=False, description="как в проде, без листа знаний"),
+        Variant("gigachat-dossier", "gigachat", dossier=True,
+                description="как в проде, с досье автора (post-author-dossier-v1)"),
+        Variant("deepseek-dossier", "deepseek", dossier=True,
+                description="DeepSeek пишет, редактирует и проверяет, с досье автора"),
     )
 }
 
@@ -179,6 +186,7 @@ def lab_generator(variant: Variant, *, keys: dict[str, str], offline: bool) -> C
         editorial_review_max_rounds=variant.rounds,
         editorial_fact_check_enabled=True,
         editorial_knowledge_enabled=variant.knowledge,
+        editorial_dossier_enabled=variant.dossier,
         deepseek_api_key=deepseek,
         gigachat_api_key=gigachat,
         gigachat_scope=keys.get("gigachat_scope") or "GIGACHAT_API_PERS",
@@ -202,6 +210,8 @@ def write_case(generator: ContentGenerator, case: Case, body_range: tuple[int, i
     }
     if generator.last_knowledge:
         metadata[KNOWLEDGE_METADATA_KEY] = json.dumps(generator.last_knowledge, ensure_ascii=False)
+    if generator.last_dossier:
+        metadata[DOSSIER_METADATA_KEY] = json.dumps(generator.last_dossier, ensure_ascii=False)
     metadata["prompt_logs_json"] = json.dumps(generator.drain_prompt_logs(), ensure_ascii=False)
     return body, metadata
 
@@ -255,7 +265,9 @@ _ROWS: tuple[tuple[str, str], ...] = (
     ("length_in_range", "Длина в диапазоне"),
     ("picked_farther", "Версия дальше от диапазона"),
     ("ready", "Готовые версии"),
+    ("ready_first_round", "Готово с первого раунда"),
     ("sheet_with_thesis", "Лист знаний с тезисом"),
+    ("dossier_ok", "Досье получено"),
     ("unreadable_answers", "Нечитаемые ответы"),
     ("single_source_blocks", "Блоки на одном источнике"),
 )
@@ -273,6 +285,12 @@ def render_comparison(results: dict[str, list[PostMeasure]], *, run_id: str, bod
             return "—"
         return f"{value * 100:.0f} %" if isinstance(value, float) else str(value)
 
+    def number(value: Any) -> str:
+        return "—" if value is None else f"{value:g}"
+
+    def delta(value: float | None, reference: float | None) -> float | None:
+        return None if value is None or reference is None else round(value - reference, 2)
+
     lines = [
         f"# Стенд качества: прогон {run_id}",
         "",
@@ -285,9 +303,20 @@ def render_comparison(results: dict[str, list[PostMeasure]], *, run_id: str, bod
     ]
     for key, label in _ROWS:
         lines.append(f"| {label} | " + " | ".join(cell(summaries[name][key]) for name in names) + " |")
+    numbers = (
+        ("unsupported_first_mean", "Неподтверждённые и опровергнутые, раунд 1 (среднее)"),
+        ("unsupported_published_mean", "Неподтверждённые и опровергнутые, опубликованная версия (среднее)"),
+        ("dossier_answered_mean", "Вопросов досье с ответом (среднее)"),
+        ("cost_rub_mean", "Стоимость поста, ₽ (среднее)"),
+    )
+    for key, label in numbers:
+        lines.append(f"| {label} | " + " | ".join(number(summaries[name][key]) for name in names) + " |")
+    dossier_rub = [summaries[name]["cost_by_kind_mean"].get("post_dossier") for name in names]
+    lines.append("| Досье, ₽ на пост (среднее) | " + " | ".join(number(rub) for rub in dossier_rub) + " |")
+    base = summaries[names[0]]["cost_rub_mean"] if names else None
     lines.append(
-        "| Стоимость поста, ₽ (среднее) | "
-        + " | ".join(cell(summaries[name]["cost_rub_mean"]) for name in names)
+        f"| Прибавка к `{names[0]}`, ₽ | "
+        + " | ".join(number(delta(summaries[name]["cost_rub_mean"], base)) for name in names)
         + " |"
     )
     lines += ["", "Варианты:"]

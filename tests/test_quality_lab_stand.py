@@ -53,10 +53,38 @@ class StubTransport:
     def __call__(self, provider: str, payload: dict[str, object], timeout: int) -> dict[str, object]:
         messages = payload["messages"]
         system = str(messages[0]["content"])  # type: ignore[index]
+        user = str(messages[1]["content"])  # type: ignore[index]
         if "исследователь" in system:
-            role, text = "knowledge", json.dumps(
-                {"facts": [{"source": 1, "fact": "Агенты LLM закрывают 40% обращений"}],
-                 "context": ["агент сам выбирает следующий шаг"], "angle": "агенты выходят из пилотов"},
+            sheet: dict[str, object] = {
+                "facts": [{"source": 1, "fact": "Агенты LLM закрывают 40% обращений"}],
+                "context": ["агент сам выбирает следующий шаг"],
+                "angle": "агенты выходят из пилотов",
+            }
+            if '"mechanism": "<вопрос>"' in user:  # the research form of the dossier variants
+                sheet["questions"] = {
+                    "mechanism": "как агенты закрывают обращения?",
+                    "proof": "что подтверждает выход из пилотов?",
+                    "novelty": "что изменилось?",
+                    "limits": "где пределы?",
+                    "practice": "что делать тем, кто внедряет?",
+                }
+            role, text = "knowledge", json.dumps(sheet, ensure_ascii=False)
+        # The author's dossier: the only system part with the word «эксперт».
+        elif "эксперт" in system:
+            role, text = "dossier", json.dumps(
+                {
+                    "evidence": [
+                        {"question": "mechanism", "source": 1, "quote": "Агенты LLM закрывают 40% обращений"},
+                        {"question": "proof", "source": 2, "quote": "Every agent call is logged"},
+                    ],
+                    "answers": [
+                        {"question": "mechanism", "status": "answered", "answer": "Агенты закрывают 40% обращений.",
+                         "explain": "агент сам выбирает шаг"},
+                        {"question": "proof", "status": "partial", "answer": "Every agent call is logged.",
+                         "explain": ""},
+                    ],
+                    "thesis_check": {"verdict": "holds", "thesis": ""},
+                },
                 ensure_ascii=False,
             )
         # The editor's system part mentions the fact-checker, so the editor is asked first.
@@ -159,6 +187,41 @@ def test_a_run_records_prices_and_replays_for_free(tmp_path: Path) -> None:
     assert again[0].chars == measures[0].chars
     # The replayed post still knows what it cost.
     assert again[0].cost_rub == measures[0].cost_rub
+
+
+def test_the_dossier_variant_writes_with_a_dossier_and_counts_it(tmp_path: Path) -> None:
+    transport = StubTransport()
+    recorder = _recorder(tmp_path)
+
+    measures = run.run_variant(
+        run.VARIANTS["deepseek-dossier"], [_case()], recorder, keys=KEYS, out_dir=tmp_path / "out", transport=transport
+    )
+
+    assert transport.calls[:3] == ["deepseek:knowledge", "deepseek:dossier", "deepseek:author"]
+    stored = json.loads((tmp_path / "out" / "llm_and_agents-2026-10-12.json").read_text(encoding="utf-8"))
+    assert json.loads(stored["metadata"]["dossier_json"])["dossier"]["verdict"] == "holds"
+    measure = measures[0]
+    assert (measure.dossier_state, measure.dossier_answered, measure.dossier_verdict) == ("ok", 2, "holds")
+    assert measure.cost_by_kind["post_dossier"] > 0
+    assert measure.unsupported_first == 0 and measure.ready_first_round is True
+    summary = run.summarize(measures)
+    assert summary["dossier_ok"] == 1.0 and summary["unsupported_published_mean"] == 0
+
+    text = run.render_comparison({"deepseek-dossier": measures}, run_id="r", body_range=(2500, 3500),
+                                 spent=recorder.spent, usd_rub=85)
+    assert "| Досье получено | 100 % |" in text
+    assert "| Досье, ₽ на пост (среднее) |" in text
+
+
+def test_the_production_variant_asks_no_dossier(tmp_path: Path) -> None:
+    transport = StubTransport()
+
+    measures = run.run_variant(
+        run.VARIANTS["deepseek"], [_case()], _recorder(tmp_path), keys=KEYS, out_dir=tmp_path / "out", transport=transport
+    )
+
+    assert "deepseek:dossier" not in transport.calls
+    assert measures[0].dossier_state == ""
 
 
 def test_the_budget_stops_before_the_call(tmp_path: Path) -> None:
