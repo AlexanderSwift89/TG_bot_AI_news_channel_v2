@@ -9,39 +9,39 @@
 
 ## Лист в исследовательской форме
 
-- [ ] 3. `post_knowledge_research` v1: пять вопросов к тезису по ключам, `practice_question_for`
+- [x] 3. `post_knowledge_research` v1: пять вопросов к тезису по ключам, `practice_question_for`
       по изданию; `parse_knowledge(..., slots=True)` проверяет вопросы как тезис и хранит их ключи;
       `KNOWLEDGE_RESEARCH_KEYS`; каталог, пример, манифест. Строка `post_knowledge v2` в манифесте не
       двигается.
 
 ## Досье
 
-- [ ] 4. `app/dossier.py`: подмножество источников, `parse_dossier` с вето, причины, запись для
+- [x] 4. `app/dossier.py`: подмножество источников, `parse_dossier` с вето, причины, запись для
       метаданных и консоли; `DOSSIER_KEYS`. Тесты вето — `tests/test_author_dossier.py`.
-- [ ] 5. `app/prompts/dossier.py`: `post_dossier` v1, схема, блок автора; `render_knowledge_block` без
+- [x] 5. `app/prompts/dossier.py`: `post_dossier` v1, схема, блок автора; `render_knowledge_block` без
       тезиса и вопросов при досье; `post_summary` v8. Каталог, примеры, манифест.
-- [ ] 6. `EDITORIAL_DOSSIER_ENABLED` и вызов `post_dossier` в `generate_post`; виды вызова
+- [x] 6. `EDITORIAL_DOSSIER_ENABLED` и вызов `post_dossier` в `generate_post`; виды вызова
       (`STRUCTURED_CHAT_KINDS`, `JSON_CHAT_KINDS`, `LENGTH_SENSITIVE_KINDS`, стадия «Пишем текст»);
       `dossier_json` в метаданных; трасса `post_day_dossier` (ИИ и ипотека); `.env`-образцы и
       `docs/deployment/04-content-providers.ru.md`.
-- [ ] 7. Проверка цепочки: порядок вызовов; промпты редактора, фактчека и правки побайтно равны при
+- [x] 7. Проверка цепочки: порядок вызовов; промпты редактора, фактчека и правки побайтно равны при
       удачном и неудачном досье; каждая причина сбоя; выключенный флаг ничего не пишет;
       `thin_sources` без вызова.
 
 ## Консоль
 
-- [ ] 8. Поле `dossier` в ответе черновика; раздел «Досье автора» в панели проверки, словари RU и EN;
+- [x] 8. Поле `dossier` в ответе черновика; раздел «Досье автора» в панели проверки, словари RU и EN;
       `tests/test_author_dossier_ui.py`; сборка фронтенда.
 
 ## Стенд
 
-- [ ] 9. Варианты `gigachat-dossier` и `deepseek-dossier`; метрики досье, неподтверждённые и
+- [x] 9. Варианты `gigachat-dossier` и `deepseek-dossier`; метрики досье, неподтверждённые и
       опровергнутые утверждения (опубликованный раунд и раунд 1), готовность с первого раунда, рубли по
       виду вызова и прибавка к базе; `docs/quality_lab.md`.
 
 ## Проверка
 
-- [ ] 10. `pytest -q`, `ruff check app tests scripts`, `openspec validate --all`,
+- [x] 10. `pytest -q`, `ruff check app tests scripts`, `openspec validate --all`,
       `scripts/build_frontend.py`; CHANGELOG.
 
 ## Выкладка
