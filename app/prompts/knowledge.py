@@ -15,15 +15,17 @@ not: evidence.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from app.edition import AI_EDITION, Edition
+
+# `app.knowledge` reaches this package only lazily (`app.grounding.clean_text`),
+# so the sheet's own module is imported here at load time.
+from app.knowledge import QUESTION_SLOTS, KnowledgeSheet
 from app.models import NormalizedNewsItem
 from app.prompts.sources import SOURCES_ARE_DATA_RU, fenced_lines, source_line
 from app.prompts.spec import PromptSpec
-
-if TYPE_CHECKING:  # pragma: no cover - typing only; `app.knowledge` imports the package
-    from app.knowledge import KnowledgeSheet
+from app.prompts.voice import practice_question_for
 
 KNOWLEDGE_LABEL = "ЛИСТ ЗНАНИЙ"
 
@@ -49,6 +51,68 @@ def build_knowledge_prompt(
     max_chars: int,
     edition: Edition = AI_EDITION,
 ) -> str:
+    return _knowledge_prompt(
+        items=items,
+        topic_label=topic_label,
+        min_chars=min_chars,
+        max_chars=max_chars,
+        questions_rule="- questions — до пяти вопросов, которые задаст читатель.",
+        questions_format=' "questions": ["<вопрос читателя>"]}',
+    )
+
+
+# The research form's five questions, in the order of `QUESTION_SLOTS`
+# (`app/knowledge.py`); the last one is the edition's.
+_QUESTION_ASKS = (
+    ("mechanism", "как устроено и что именно сделано в сюжетах тезиса"),
+    ("proof", "что в источниках подтверждает или опровергает тезис"),
+    ("novelty", "что изменилось по сравнению с прежним положением дел или с альтернативами"),
+    ("limits", "где пределы и риски и чего источники не говорят"),
+)
+
+
+def build_research_knowledge_prompt(
+    *,
+    items: Sequence[NormalizedNewsItem],
+    topic_label: str,
+    min_chars: int,
+    max_chars: int,
+    edition: Edition = AI_EDITION,
+) -> str:
+    """The sheet whose questions the author's dossier answers (`post-author-dossier-v1`, D1-D3).
+
+    The same sheet, but `questions` are five questions of the thesis, one per
+    key, written after the thesis in the same answer: the owner's "five
+    questions to answer 1" without a call of their own. A question may name
+    what the sources name -- the dossier answers it from them.
+    """
+
+    asks = [*_QUESTION_ASKS, ("practice", practice_question_for(edition))]
+    return _knowledge_prompt(
+        items=items,
+        topic_label=topic_label,
+        min_chars=min_chars,
+        max_chars=max_chars,
+        questions_rule=(
+            "- questions — пять вопросов к главному тезису, по одному на ключ: "
+            + "; ".join(f"{key} — {ask}" for key, ask in asks)
+            + "; вопрос может называть компании, продукты и цифры, но только из источников."
+        ),
+        questions_format=(
+            ' "questions": {' + ", ".join(f'"{key}": "<вопрос>"' for key, _ in asks) + "}}"
+        ),
+    )
+
+
+def _knowledge_prompt(
+    *,
+    items: Sequence[NormalizedNewsItem],
+    topic_label: str,
+    min_chars: int,
+    max_chars: int,
+    questions_rule: str,
+    questions_format: str,
+) -> str:
     news = [f"{idx}. {source_line(item)}" for idx, item in enumerate(items, start=1)]
     return "\n".join(
         [
@@ -63,7 +127,7 @@ def build_knowledge_prompt(
             "- implications — до четырёх следствий для тех, кто внедряет технологию;",
             "- angle — один главный тезис статьи: что общего у главных сюжетов дня и что из этого "
             "следует; компании и цифры — только из источников;",
-            "- questions — до пяти вопросов, которые задаст читатель.",
+            questions_rule,
             "",
             "Источники:",
             *fenced_lines(news),
@@ -74,7 +138,7 @@ def build_knowledge_prompt(
             ' "terms": [{"term": "<термин>", "explain": "<объяснение одной фразой>"}],',
             ' "implications": ["<следствие для практиков>"],',
             ' "angle": "<главный тезис>",',
-            ' "questions": ["<вопрос читателя>"]}',
+            questions_format,
         ]
     )
 
@@ -166,4 +230,31 @@ POST_KNOWLEDGE = PromptSpec(
     system=knowledge_system,
     build_user=build_knowledge_prompt,
     schema=KNOWLEDGE_SCHEMA,
+)
+
+# The research form (`post-author-dossier-v1`): the same keys, the questions an
+# object with one required question per key -- a fixed set survives a strict
+# schema and a reordering better than five strings in order.
+KNOWLEDGE_RESEARCH_SCHEMA: dict[str, Any] = {
+    **KNOWLEDGE_SCHEMA,
+    "properties": {
+        **KNOWLEDGE_SCHEMA["properties"],
+        "questions": {
+            "type": "object",
+            "required": list(QUESTION_SLOTS),
+            "properties": {slot: {"type": "string"} for slot in QUESTION_SLOTS},
+        },
+    },
+}
+
+# Sent under the call kind `post_knowledge` when the dossier is on, the way
+# `POST_SUMMARY_EMPTY` is logged as `post_summary`: a spec of its own keeps the
+# line of `post_knowledge` v2 in the manifest, which proves the switched-off
+# sheet is production's.
+POST_KNOWLEDGE_RESEARCH = PromptSpec(
+    name="post_knowledge_research",
+    version=1,
+    system=knowledge_system,
+    build_user=build_research_knowledge_prompt,
+    schema=KNOWLEDGE_RESEARCH_SCHEMA,
 )

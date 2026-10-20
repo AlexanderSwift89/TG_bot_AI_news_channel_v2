@@ -42,3 +42,16 @@ def analysis_frame_for(edition: Edition) -> str:
     """The author's line of what a block explains, in the edition's voice."""
 
     return ANALYSIS_FRAME_AI_RU if edition == AI_EDITION else ANALYSIS_FRAME_RU
+
+
+# Whom the last of the five questions of the research sheet asks for advice
+# (`post-author-dossier-v1`, D2): the tech blog's practitioners, every other
+# edition's reader. The conclusion of the article answers it.
+PRACTICE_QUESTION_AI_RU = "что делать тем, кто внедряет технологию"
+PRACTICE_QUESTION_RU = "что это значит для читателя издания и что ему делать"
+
+
+def practice_question_for(edition: Edition) -> str:
+    """What the `practice` question asks, in the edition's voice."""
+
+    return PRACTICE_QUESTION_AI_RU if edition == AI_EDITION else PRACTICE_QUESTION_RU

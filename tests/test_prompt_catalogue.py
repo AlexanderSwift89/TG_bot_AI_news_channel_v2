@@ -127,6 +127,7 @@ def _examples() -> dict[str, list[Example]]:
         ],
         "topic_selection_local": [({}, {"topic": fixture.topic, "limit": 6, "keywords": ["LLM", "агент"]})],
         "post_knowledge": [({}, {**post, "items": items})],
+        "post_knowledge_research": [({}, {**post, "items": items})],
         "post_summary": [
             ({}, {**post, "items": items}),
             ({}, {**post, "items": items, "knowledge": KNOWLEDGE}),
@@ -443,10 +444,11 @@ def test_the_catalogue_names_every_prompt_once() -> None:
     # Seventeen: every prompt the generator had before the move, the offline
     # notes it logs in a prompt's place included; the vote of the topic
     # policy (step DS-1.5), the brief of a topic (step DS-1.6), the plan of
-    # queries (step DS-2.7) and the knowledge sheet (`post-knowledge-sheet-v1`).
+    # queries (step DS-2.7) and the knowledge sheet (`post-knowledge-sheet-v1`)
+    # with its research form (`post-author-dossier-v1`).
     # A count that drops means a prompt left the catalogue for somewhere it is
     # not versioned.
-    assert len(CATALOGUE) == 21
+    assert len(CATALOGUE) == 22
     for name, spec in CATALOGUE.items():
         assert isinstance(spec, PromptSpec)
         assert spec.name == name

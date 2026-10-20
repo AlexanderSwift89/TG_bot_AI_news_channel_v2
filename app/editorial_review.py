@@ -572,6 +572,21 @@ KNOWLEDGE_KEYS = _aliases(
         "questions": ("вопросы", "вопросы читателя"),
     }
 )
+# The research form of the sheet (`post-author-dossier-v1`): its five question
+# keys besides. A table of its own, so the reader's form is read exactly as before.
+KNOWLEDGE_RESEARCH_KEYS = {
+    **KNOWLEDGE_KEYS,
+    **_aliases(
+        {
+            "questions": ("вопросы к тезису",),
+            "mechanism": ("механизм", "как устроено"),
+            "proof": ("доказательства", "доказательство", "подтверждение"),
+            "novelty": ("новизна", "что нового", "что изменилось"),
+            "limits": ("пределы", "ограничения", "риски"),
+            "practice": ("практика", "что делать"),
+        }
+    ),
+}
 
 _VERDICT_WORDS = {
     "approve": "approve",

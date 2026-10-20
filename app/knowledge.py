@@ -40,7 +40,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from app.editorial_review import KNOWLEDGE_KEYS, parse_json_object
+from app.editorial_review import KNOWLEDGE_KEYS, KNOWLEDGE_RESEARCH_KEYS, parse_json_object
 from app.grounding import clean_text, clip, fact_holds, grounded, names_something
 from app.models import NormalizedNewsItem
 
@@ -71,6 +71,12 @@ ANGLE_MAX_CHARS = 240
 MAX_QUESTIONS = 5
 QUESTION_MAX_CHARS = 160
 
+# The five questions the research form of the sheet asks of its thesis
+# (`post-author-dossier-v1`, D2), in the order the article answers them: how
+# it works, what in the sources proves or refutes the thesis, what changed,
+# where its limits are, what to do. The dossier answers them by these keys.
+QUESTION_SLOTS: tuple[str, ...] = ("mechanism", "proof", "novelty", "limits", "practice")
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeFact:
@@ -95,9 +101,13 @@ class KnowledgeSheet:
     angle: str = ""
     questions: list[str] = field(default_factory=list)
     dropped: dict[str, int] = field(default_factory=dict)
+    # The key of each question (`QUESTION_SLOTS`), only in the research form;
+    # empty -- and absent from `as_dict` -- in the reader's form, so a sheet of
+    # that form is stored byte for byte as before.
+    question_slots: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "facts": [{"source": fact.source, "fact": fact.fact} for fact in self.facts],
             "context": list(self.context),
             "terms": [{"term": term.term, "explain": term.explain} for term in self.terms],
@@ -106,6 +116,16 @@ class KnowledgeSheet:
             "questions": list(self.questions),
             "dropped": dict(self.dropped),
         }
+        if self.question_slots:
+            payload["question_slots"] = list(self.question_slots)
+        return payload
+
+    def slotted_questions(self) -> list[tuple[str, str]]:
+        """`(key, question)` of the research form, in `QUESTION_SLOTS` order; empty otherwise."""
+
+        if len(self.question_slots) != len(self.questions):
+            return []
+        return list(zip(self.question_slots, self.questions, strict=True))
 
     def summary(self) -> dict[str, object]:
         """What the review protocol keeps: the thesis and the counts."""
@@ -142,6 +162,7 @@ class KnowledgeSheet:
                 implications=[str(line) for line in payload.get("implications") or []],
                 angle=str(payload.get("angle") or ""),
                 questions=[str(line) for line in payload.get("questions") or []],
+                question_slots=[str(slot) for slot in payload.get("question_slots") or []],
             )
         except (KeyError, TypeError, ValueError):
             return None
@@ -190,10 +211,29 @@ def _strings(raw: object) -> list[str]:
     return [str(item) for item in raw] if isinstance(raw, list) else []
 
 
-def parse_knowledge(answer: str, items: Sequence[NormalizedNewsItem]) -> KnowledgeSheet | None:
-    """Read the knowledge call's answer through the veto; `None` when nothing usable is left."""
+def _slotted(raw: object) -> list[tuple[str, object]]:
+    """The research form's questions as `(key, text)`: by key, or in order when the model listed them."""
 
-    payload = parse_json_object(answer or "", aliases=KNOWLEDGE_KEYS)
+    if isinstance(raw, dict):
+        return [(slot, raw.get(slot)) for slot in QUESTION_SLOTS if slot in raw]
+    if isinstance(raw, list):
+        return list(zip(QUESTION_SLOTS, raw, strict=False))
+    return []
+
+
+def parse_knowledge(
+    answer: str, items: Sequence[NormalizedNewsItem], *, slots: bool = False
+) -> KnowledgeSheet | None:
+    """Read the knowledge call's answer through the veto; `None` when nothing usable is left.
+
+    `slots` -- the research form (`post_knowledge_research`): the questions
+    are five, one per key of `QUESTION_SLOTS`, and each is held to the
+    thesis's rule (`grounded`) rather than to naming nothing, because the
+    dossier answers them from the sources and a question that names the
+    day's company is one the sources can answer (`post-author-dossier-v1`, D3).
+    """
+
+    payload = parse_json_object(answer or "", aliases=KNOWLEDGE_RESEARCH_KEYS if slots else KNOWLEDGE_KEYS)
     if not payload:
         return None
     dropped: dict[str, int] = {}
@@ -260,21 +300,32 @@ def parse_knowledge(answer: str, items: Sequence[NormalizedNewsItem]) -> Knowled
             continue
         terms.append(KnowledgeTerm(term, clip(explain, EXPLAIN_MAX_CHARS)))
 
+    sources_text = " ".join(_source_text(item) for item in items)
     angle = clean_text(payload.get("angle"))
-    if angle and not grounded(angle, " ".join(_source_text(item) for item in items)):
+    if angle and not grounded(angle, sources_text):
         drop("angle")
         angle = ""
     angle = clip(angle, ANGLE_MAX_CHARS)
 
     questions: list[str] = []
-    for value in _strings(payload.get("questions")):
-        text = clean_text(value)
-        # A question can smuggle a figure or a name into the author's prompt as
-        # well as a statement can («Почему OpenAI потратила 5 млрд?»).
-        if not text or names_something(text) or len(questions) >= MAX_QUESTIONS:
-            drop("questions")
-            continue
-        questions.append(clip(text, QUESTION_MAX_CHARS))
+    question_slots: list[str] = []
+    if slots:
+        for slot, value in _slotted(payload.get("questions")):
+            text = clean_text(value)
+            if not text or not grounded(text, sources_text):
+                drop("questions")
+                continue
+            questions.append(clip(text, QUESTION_MAX_CHARS))
+            question_slots.append(slot)
+    else:
+        for value in _strings(payload.get("questions")):
+            text = clean_text(value)
+            # A question can smuggle a figure or a name into the author's prompt as
+            # well as a statement can («Почему OpenAI потратила 5 млрд?»).
+            if not text or names_something(text) or len(questions) >= MAX_QUESTIONS:
+                drop("questions")
+                continue
+            questions.append(clip(text, QUESTION_MAX_CHARS))
 
     if not facts and not context:
         return None
@@ -286,4 +337,5 @@ def parse_knowledge(answer: str, items: Sequence[NormalizedNewsItem]) -> Knowled
         angle=angle,
         questions=questions,
         dropped=dropped,
+        question_slots=question_slots,
     )
