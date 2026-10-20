@@ -62,14 +62,15 @@
 ## Влияние
 
 - **Код:**
-  - новые `app/discovery/policy.py` и `app/discovery/registries.py`;
+  - новые пакет `app/discovery/policy/` (каталог и данные — DS-1.2; гейты Q, уровень T и индекс имён —
+    соседними модулями своих шагов) и `app/discovery/registries.py`;
   - `app/runtime_scheduler.py` — после теста-ожидания;
   - `app/db.py` — схема S1;
   - `app/service.py` — Q-гейты GNews;
   - `app/surface_service.py` и `app/surfaces/*` — после тестов-ожиданий;
   - `app/state_machine.py`, `app/api/web.py` (`/readyz`), `deploy/db_counters.py`,
     `deploy/ops_check.py`.
-- **Схема S1.** Снимок `schema_v7.sql` и `CURRENT`, классификация счётчиков, абзац §11.2 руководства,
+- **Схема S1.** Снимок `schema_v8.sql` и `CURRENT`, классификация счётчиков, абзац §11.2 руководства,
   акт счётчиков (`plan.md` §4).
 - **Флаги.** `POLICY_SYNC_ENABLED=true` — после акта S1. `policy_gnews_mode`: `log`, затем `enforce`
   после сухого прогона по копии планов тем (с согласия владельца).

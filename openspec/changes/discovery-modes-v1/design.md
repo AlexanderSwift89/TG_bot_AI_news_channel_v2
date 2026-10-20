@@ -18,7 +18,8 @@
 | Что | Шаг | Change |
 |---|---|---|
 | задание `discovery`, синхронизация реестров | DS-1.3b | `topic-policy-v1` |
-| `effective_mode`, маршрут режима | DS-1.7 | `topic-brief-v1` |
+| `effective_mode` и плательщик по нему (`app/discovery/modes.py`), переключатели `DISCOVERY_ENABLED`, `DISCOVERY_LIVE_ENABLED`, `runtime_settings.discovery_enabled` | DS-1.5 (нужны голосам уровня T) | `topic-policy-v1` |
+| маршрут режима | DS-1.7 | `topic-brief-v1` |
 | файл поиска при выключенных флагах | DS-2.1b | `discovery-retrieval-v1` |
 | опрос оплаченного при выключенных флагах | DS-2.6, DS-2.9 | `discovery-retrieval-v1` |
 | ретенция при выключенных флагах | DS-2.4 | `discovery-retrieval-v1` |

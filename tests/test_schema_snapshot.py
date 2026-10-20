@@ -21,7 +21,11 @@ stayed at 4 and no migration test starts from it -- the snapshot alone records i
 of `channel-showcase-v1` -- additive in the same way, `user_version` still 4.
 `schema_v6.sql` is the shape before an account kept the consent it was created
 with (`registration-consent-v1`): two columns of `moderator_accounts` added by
-`_ensure_column`, `user_version` still 4.
+`_ensure_column`, `user_version` still 4. `schema_v7.sql` is the shape before
+schema S1 of Discovery v2: the six tables of the topic policy and the brief --
+`topic_briefs`, `policy_denylist`, `policy_names`, `policy_sync_runs`,
+`policy_decisions`, `discovery_queries` (`topic-policy-v1`, step DS-1.1 of
+`docs/discovery/stage2/plan.md`). Additive too: `user_version` still 4.
 
 `CURRENT` names the shape a fresh database has today. Raising it is part of the
 schema change, in the same commit.
@@ -43,7 +47,7 @@ from app.db import Database
 from app.service import AINewsService
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
-CURRENT = "schema_v7.sql"
+CURRENT = "schema_v8.sql"
 
 
 def _normalize(sql: str) -> str:

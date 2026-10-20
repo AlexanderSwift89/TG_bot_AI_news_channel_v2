@@ -67,6 +67,7 @@ def load_day_inputs(
                 elapsed_ms=record.get("elapsed_ms"),
                 cost_rub=float(cost.get("rub") or 0.0),
                 cost_category=str(cost.get("category") or "other"),
+                url=str((record.get("request") or {}).get("url") or ""),
             )
         )
         if record.get("error"):
@@ -145,11 +146,14 @@ def run_replay(
                     summary.failed.append(f"{pipeline.name} {day}/{topic.topic_id}: {exc}")
                     traces.append({**trace_line, "failed": True, "error": str(exc), "cost": {}, "latency_ms": None, "trace": {}})
                     continue
-                produced = candidate_rows(result, pipeline=pipeline.name, topic_id=topic.topic_id, day=day)
+                # Recorded under what it was: v1 of an owner with their own feeds is v1.5.
+                label = result.label or pipeline.name
+                produced = candidate_rows(result, pipeline=label, topic_id=topic.topic_id, day=day)
                 rows.extend(produced)
                 traces.append(
                     {
                         **trace_line,
+                        "pipeline": label,
                         "failed": result.failed,
                         "error": result.error,
                         "cost": result.cost,

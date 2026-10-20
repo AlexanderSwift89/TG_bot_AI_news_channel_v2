@@ -1285,7 +1285,7 @@ DIGEST_PANEL_IDS = (
 
 RELOAD_LOADERS = (
     "loadDeskDates loadProviderSettings loadGenerationProfile loadTopicPlan "
-    "loadPublishTime loadLanguageQuota loadBodyLength loadPipeline loadUsage loadBudget"
+    "loadPublishTime loadLanguageQuota loadSourceFeeds loadBodyLength loadPipeline loadUsage loadBudget loadDiscovery"
 ).split()
 
 
@@ -1322,8 +1322,10 @@ def _reload_order_harness(start: str, enabled: bool) -> str:
         "async function loadOwnerAccounts() {}\n"
         "function renderOwnerSelect() {}\n"
         "function applyOwnerScopeToForms() {}\n"
-        # The channel showcase dialog closes on an owner switch (channel-showcase-v1).
+        # The channel showcase dialog closes on an owner switch (channel-showcase-v1),
+        # and so do the window of a brief and the review of one (step DS-1.8).
         "function closeChannelShowcaseDialog() {}\n"
+        "function closeBriefDialog() {}\nfunction closeBriefReview() {}\n"
         # What a click could use right now: an enabled button in a drawn panel.
         "function live() {\n"
         "  const found = [];\n"
@@ -1762,7 +1764,7 @@ def test_the_owner_list_is_asked_again_with_the_next_reload() -> None:
     script = fe.script()
     loaders = (
         "loadDeskDates loadPendingDrafts loadDigests loadProviderSettings loadGenerationProfile loadTopicPlan "
-        "loadPublishTime loadLanguageQuota loadBodyLength loadPipeline loadSurfaceAccounts loadUsage loadBudget"
+        "loadPublishTime loadLanguageQuota loadSourceFeeds loadBodyLength loadPipeline loadSurfaceAccounts loadUsage loadBudget loadDiscovery"
     ).split()
     seen = json.loads(fe.run_node(
         "let isAdmin = true;\nlet ownerAccountsLoaded = false;\n"
@@ -1771,8 +1773,10 @@ def test_the_owner_list_is_asked_again_with_the_next_reload() -> None:
         "async function loadOwnerAccounts() { seen.owners += 1; if (!failing) ownerAccountsLoaded = true; }\n"
         "function renderOwnerSelect() { seen.rendered += 1; }\n"
         "function applyOwnerScopeToForms() { seen.forms += 1; }\n"
-        # The channel showcase dialog closes on an owner switch (channel-showcase-v1).
+        # The channel showcase dialog closes on an owner switch (channel-showcase-v1),
+        # and so do the window of a brief and the review of one (step DS-1.8).
         "function closeChannelShowcaseDialog() {}\n"
+        "function closeBriefDialog() {}\nfunction closeBriefReview() {}\n"
         + "".join(f"async function {name}() {{ seen.views.push('{name}'); }}\n" for name in loaders)
         + fe.function_body(script, "async function reloadOwnedViews(", "bootstrap();")
         + """
@@ -1837,7 +1841,7 @@ def test_signing_out_resets_every_account_flag() -> None:
 
     loaders = (
         "loadDeskDates loadPendingDrafts loadDigests loadProviderSettings loadGenerationProfile loadTopicPlan "
-        "loadPublishTime loadLanguageQuota loadBodyLength loadPipeline loadUsage"
+        "loadPublishTime loadLanguageQuota loadBodyLength loadPipeline loadUsage loadDiscovery"
     ).split()
     script = (
         "let hasAccount = true, isModeratorAuthorized = true, isAdmin = true;\n"

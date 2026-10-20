@@ -11,17 +11,24 @@ DS-0.4a of `docs/discovery/stage2/plan.md`, invariants I-D2 and I-D3):
   payer's budget and account; no generator lock, no owner settings;
 - `discovery_billing` -- the only way into a paid call from `app/discovery/*`,
   refused under `db.lock` or `generation_lock`, whichever way the lock was taken;
-- `require_billing` -- the first line of a paid client: no open context, a lock
-  held, or no price for the pair, and nothing is sent;
-- `submit_in_context` -- a task in a thread pool still bills the payer;
+- `require_billing` -- the first line of a paid client: no open context, a
+  closed one, an account on the bill other than the context's payer, a lock
+  held, no pair named or no price for it, and nothing is sent;
+- `submit_in_context` -- a task in a thread pool still bills the payer, and is
+  never queued from under a lock;
 - the inventories: every transport call of a paid module checks its billing
-  first, and no free module imports a paid one.
+  first, no free module imports a paid one, every module of `app/discovery`
+  that reaches the network is on one of the two lists, and no task leaves its
+  thread there past `submit_in_context`.
 
 The control case is v1: `owner_generation` is entered under `generation_lock`
 and must keep working exactly as it does.
 
 The expectations were committed as `xfail(strict=True)` before the code
-(DS-0.4a) and lost the marker with it (DS-0.4b).
+(DS-0.4a) and lost the marker with it (DS-0.4b). So were the findings of the
+review of wave 0, part 2 -- a pool past the guard, the payer of a nested block,
+a task that outlives its block, a call without a pair: written down first,
+then fixed in one commit.
 """
 
 from __future__ import annotations
@@ -44,7 +51,7 @@ from app.discovery import paid
 from app.editorial_settings import EditorialSettings
 from app.service import AINewsService
 from app.usage_pricing import MICRO, Rate
-from app.usage_tracking import STATUS_OK, UsageRecord, current_account
+from app.usage_tracking import STATUS_OK, UsageRecord, current_account, usage_account
 
 T = TypeVar("T")
 
@@ -337,7 +344,6 @@ def test_require_billing_without_an_open_context_is_refused(
 
 def test_require_billing_inside_the_context_passes(service: AINewsService, moderator_id: str) -> None:
     with paid.discovery_billing(service, moderator_id):
-        paid.require_billing()
         paid.require_billing(**PRICED)
         paid.require_billing(service, provider="gigachat", model="GigaChat-2-Max")
         # A provider's `*` row prices the model it adds tomorrow, as the ledger does.
@@ -400,6 +406,61 @@ def test_require_billing_is_refused_under_either_lock(
             _run_holding(service, how, lambda: paid.require_billing(**PRICED))
         # Released again, the same call passes.
         paid.require_billing(**PRICED)
+
+
+def test_a_paid_call_inside_the_context_names_its_pair(service: AINewsService, moderator_id: str) -> None:
+    """The rate is checked for the pair a call names, so a call that names
+    none skips the one check that stops a request the ledger could not price
+    (I-D8). The inventory below holds the paid modules to naming one; the
+    call itself refuses an empty one, whatever spelling left it empty."""
+
+    with paid.discovery_billing(service, moderator_id):
+        for pair in (
+            {},
+            {"provider": "deepseek"},
+            {"model": "deepseek-v4-flash"},
+            {"provider": "", "model": "deepseek-v4-flash"},
+            # A provider whose `*` row prices any model would price this one too.
+            {"provider": "yandexart", "model": ""},
+        ):
+            with pytest.raises(RuntimeError, match="pair"):
+                paid.require_billing(**pair)
+        paid.require_billing(**PRICED)
+
+
+def test_a_block_inside_the_context_does_not_change_who_pays(service: AINewsService, moderator_id: str) -> None:
+    """The platform pays for a shadow run of a moderator's topic: the context
+    is opened with the administrator as the payer (plan §2.6). A billing block
+    opened inside it -- the core for the material's owner, v1's context, a
+    bare account scope -- would put the next request on another account, and
+    the run's spend would leave the bill it was claimed on (I-D8). The context
+    remembers its payer, and a paid call checks the account against it."""
+
+    admin = _admin(service)
+    lines = _ledger_lines(service)
+
+    with paid.discovery_billing(service, moderator_id, payer=admin, budget=False):
+        with service.owner_billing(moderator_id, budget=False):
+            with pytest.raises(RuntimeError, match="payer"):
+                paid.require_billing(**PRICED)
+        with service.owner_generation(moderator_id, budget=False):
+            with pytest.raises(RuntimeError, match="payer"):
+                paid.require_billing(**PRICED)
+        with usage_account(None):
+            with pytest.raises(RuntimeError, match="payer"):
+                paid.require_billing(**PRICED)
+        # The context's own payer named again changes nothing; and with the
+        # inner blocks gone, the call passes.
+        with usage_account(admin):
+            paid.require_billing(**PRICED)
+        paid.require_billing(**PRICED)
+        # A context opened inside is a context of its own, with its own payer.
+        with paid.discovery_billing(service, moderator_id, budget=False):
+            paid.require_billing(**PRICED)
+        paid.require_billing(**PRICED)
+
+    assert _ledger_lines(service) == lines
+    assert current_account() is None
 
 
 # --- The budget read and the thread pool ------------------------------------------
@@ -515,6 +576,103 @@ def test_a_ledger_row_from_a_pool_thread_carries_the_payer(service: AINewsServic
     assert _billed(service, "lost") == _admin(service)
 
 
+@pytest.mark.parametrize("how", DB_LOCK_WAYS + GENERATOR_LOCK_WAYS)
+def test_a_task_is_never_queued_from_under_either_lock(
+    service: AINewsService, moderator_id: str, how: str
+) -> None:
+    """A pool thread holds no lock of its own, so the guard of a paid call
+    passes there while the thread that queued the task holds one and waits
+    for the result. Under `generation_lock` the request goes out under that
+    thread's lock -- the one I-D2 keeps the network of app/discovery out of;
+    under `db.lock` the task waits for the price list, and its submitter for
+    the task, for ever. The guard is asked where the task is queued, before
+    anything runs."""
+
+    ran: list[str] = []
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with paid.discovery_billing(service, moderator_id):
+            with pytest.raises(RuntimeError, match=_lock_named(how)):
+                _run_holding(service, how, lambda: paid.submit_in_context(pool, ran.append, "ran"))
+
+    assert ran == []
+
+
+@pytest.mark.parametrize("how", ("db.lock by @synchronized", "generation_lock by @generating"))
+def test_a_service_method_under_a_lock_cannot_hand_a_discovery_step_to_a_pool(
+    service: AINewsService, moderator_id: str, how: str
+) -> None:
+    """The same way round, before any context is open: a method of the
+    service, under one of its locks, hands a step of app/discovery to a pool
+    and waits. The step opens `discovery_billing` on the pool thread, which
+    holds nothing, so the way in lets it through and its network runs under
+    the lock. No service is known yet to ask its locks; the decorators count
+    their depth on the thread that holds them, and that thread queues."""
+
+    entered: list[str | None] = []
+
+    def step() -> None:
+        with paid.discovery_billing(service, moderator_id, budget=False):
+            entered.append(current_account())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(RuntimeError, match=_lock_named(how)):
+            _run_holding(service, how, lambda: paid.submit_in_context(pool, step).result(timeout=10))
+
+    assert entered == []
+
+
+def test_the_price_list_is_not_waited_for_forever(
+    service: AINewsService, moderator_id: str, monkeypatch
+) -> None:
+    """What no guard at the queue can see: the lock taken after the task was
+    queued, and the wait for the task under it. The paid call reads the price
+    list under `db.lock`; its submitter holds the lock and waits for the call.
+    The read gives up after a while and refuses -- the deadlock becomes an
+    error the step reports, and the service gets its lock back."""
+
+    # A short wait for the test. Created if missing: the expectation was
+    # written before the setting, and fails on the wait itself, not on a name.
+    monkeypatch.setattr(paid, "PRICE_LIST_WAIT_SECONDS", 0.2, raising=False)
+    queued = threading.Event()
+
+    def task() -> str:
+        queued.wait(timeout=10)
+        paid.require_billing(**PRICED)
+        return "sent"
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with paid.discovery_billing(service, moderator_id):
+            future = paid.submit_in_context(pool, task)
+            with service.db.lock:
+                queued.set()
+                with pytest.raises(RuntimeError, match="db.lock"):
+                    future.result(timeout=3)
+            # The lock is free again, and so is the price list.
+            paid.require_billing(**PRICED)
+
+
+def test_a_task_that_outlives_its_block_is_refused(service: AINewsService, moderator_id: str) -> None:
+    """The copy of the context is taken when the task is queued, so a task
+    still waiting when its block ends carries the open context -- and the
+    payer -- past the end of the block: the step of a run that was finished,
+    cancelled or stopped at its cap goes on spending. The context is one
+    object every copy shares, and it is closed when the block ends."""
+
+    gate = threading.Event()
+
+    def late() -> None:
+        gate.wait(timeout=10)
+        paid.require_billing(**PRICED)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with paid.discovery_billing(service, moderator_id):
+            future = paid.submit_in_context(pool, late)
+        gate.set()
+        with pytest.raises(RuntimeError, match="closed"):
+            future.result(timeout=10)
+
+
 # --- The inventories of paid and free modules ---------------------------------------
 #
 # Every paid module is missing until wave 1, so the two inventories pass on
@@ -560,7 +718,9 @@ def _checks_billing_first(function: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     """The first statement after the docstring is `require_billing(provider=..., model=...)`.
 
     The pair is part of the rule: without it there is no rate to check, and a
-    request the ledger cannot price is spend the budget does not see.
+    request the ledger cannot price is spend the budget does not see. A pair
+    spelled `None` or `""` is no pair; a variable is read at run time, where
+    `require_billing` refuses an empty one.
     """
 
     body = function.body
@@ -570,7 +730,11 @@ def _checks_billing_first(function: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     if not body or not isinstance(body[0], ast.Expr) or not isinstance(body[0].value, ast.Call):
         return False
     call = body[0].value
-    return _name(call.func) == "require_billing" and {"provider", "model"} <= {k.arg for k in call.keywords}
+    named = {keyword.arg: keyword.value for keyword in call.keywords}
+    return _name(call.func) == "require_billing" and all(
+        key in named and not (isinstance(named[key], ast.Constant) and named[key].value in (None, ""))
+        for key in ("provider", "model")
+    )
 
 
 def unbilled_transport_calls(source: str) -> list[str]:
@@ -716,6 +880,11 @@ def without_the_pair(url):
     return get_bytes(url)
 
 
+def an_empty_pair(url):
+    require_billing(provider=None, model="")
+    return get_bytes(url)
+
+
 def no_network(text):
     return text.strip()
 
@@ -761,7 +930,7 @@ def test_the_inventories_are_not_empty_by_construction(tmp_path: Path) -> None:
 
     assert _unbilled(tmp_path, PLAN_PAID) == {
         "app.discovery.llm_client": [
-            "<module>", "unchecked", "checked_second", "without_the_pair",
+            "<module>", "unchecked", "checked_second", "without_the_pair", "an_empty_pair",
             "Client.poll", "Client.batch.one", "Client.stream",
         ],
         "app.discovery.search_client.deferred": ["fetch"],
@@ -789,3 +958,215 @@ def test_the_inventories_are_not_empty_by_construction(tmp_path: Path) -> None:
 )
 def test_the_free_module_check_reads_every_spelling_of_an_import(line: str, imported: list[str]) -> None:
     assert paid_imports(line, "app.discovery", PLAN_PAID) == imported
+
+
+# --- Every module that reaches the network is listed; no task past the guard ------
+#
+# The two inventories above read the modules the lists name. These read all of
+# `app/discovery` -- the one of the queue all of `app` -- and pass on what is
+# there today; their planted trees show that neither passes by construction.
+
+# Beside a transport call, what makes a module one that reaches the network:
+# importing a network client at all. An alias (`get_bytes as fetch`) hides a
+# call from the transport check; it does not hide the import.
+NETWORK_MODULES = ("app.http_client", "urllib.request", "http.client", "socket", "httpx", "requests")
+
+
+def _unlisted(root: Path, paid_modules: tuple[str, ...], free_modules: tuple[str, ...]) -> list[str]:
+    """The modules of `app/discovery` that reach the network and are on neither list."""
+
+    listed = (*paid_modules, *free_modules)
+    found = []
+    for name, path in _module_files(root, "app.discovery"):
+        source = path.read_bytes().decode("utf-8")
+        reaches = _reaches_transport(ast.parse(source), ()) or paid_imports(
+            source, _package_of(name, path), NETWORK_MODULES
+        )
+        if reaches and not any(name == module or name.startswith(f"{module}.") for module in listed):
+            found.append(name)
+    return sorted(found)
+
+
+def test_every_module_of_app_discovery_that_reaches_the_network_is_listed() -> None:
+    """A client written under another name -- a `planner.py` that asks the
+    model itself -- is on neither list, so neither inventory above reads it:
+    its transport needs no `require_billing`, and a free module may import it.
+    A module of app/discovery that calls a transport or imports a network
+    client is paid or free, and the lists say which (I-D3)."""
+
+    assert _unlisted(REPO, paid.PAID_MODULES, paid.FREE_MODULES) == []
+
+
+def test_a_module_off_both_lists_that_reaches_the_network_fails_the_inventory(tmp_path: Path) -> None:
+    discovery = tmp_path / "app" / "discovery"
+    (discovery / "search_client").mkdir(parents=True)
+    (discovery / "feeds").mkdir()
+    # Listed: a module of a paid package, and a free package calling through an alias.
+    (discovery / "search_client" / "deferred.py").write_text(
+        "from app.http_client import get_json\n\n\ndef fetch(operation):\n    return get_json(operation)\n",
+        encoding="utf-8",
+    )
+    (discovery / "feeds" / "__init__.py").write_text(
+        "from app.http_client import get_bytes as fetch\n\n\ndef poll(url):\n    return fetch(url)\n",
+        encoding="utf-8",
+    )
+    # Off both lists: the model asked through an alias of a relative import, a
+    # bare socket, an injected transport called by its name.
+    (discovery / "planner.py").write_text(
+        "from ..http_client import post_json as ask\n\n\ndef plan(brief):\n    return ask('https://x.test', brief)\n",
+        encoding="utf-8",
+    )
+    (discovery / "stories.py").write_text("import socket\n", encoding="utf-8")
+    (discovery / "ranking.py").write_text("def score(item, urlopen):\n    return urlopen(item)\n", encoding="utf-8")
+    # Off both lists and no network at all.
+    (discovery / "brief.py").write_text("def parse(text):\n    return text.strip()\n", encoding="utf-8")
+
+    assert _unlisted(tmp_path, PLAN_PAID, PLAN_FREE) == [
+        "app.discovery.planner", "app.discovery.ranking", "app.discovery.stories",
+    ]
+
+
+# How a task leaves the thread that queues it: an executor's `submit` or `map`
+# (which queues through `submit`), a pool of its own, a thread. A pool task or a
+# thread inherits none of the caller's context, and a task queued from under a
+# service lock and waited for there runs its network under that lock or never
+# runs at all -- whoever queues it: a service method under `generation_lock`
+# handing a step of app/discovery to a pool is the same hole as a client doing
+# it. `submit_in_context` asks the guard first and carries the context over, so
+# in all of `app` queueing and pools belong to the module of the guard. A thread
+# of app/discovery is nobody's; the scheduler's jobs and the adaptation keep
+# theirs, which are v1's. The builtin `map` is a name, not an attribute, and
+# passes.
+GUARD_MODULE = "app.discovery.paid"
+QUEUE_CALLS = frozenset({"submit", "map"})
+POOLS = frozenset({"ThreadPoolExecutor", "ProcessPoolExecutor"})
+THREADS = frozenset({"Thread", "Timer"})
+
+
+def unguarded_tasks(source: str, *, guard: bool = False, threads: bool = True) -> list[str]:
+    """Where a source queues a task, makes a pool or starts a thread past `submit_in_context`, as `line: call`.
+
+    `guard` is the module of the guard itself, which queues and may pool;
+    `threads` says whether a thread counts, as it does in app/discovery.
+    """
+
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _name(node.func)
+        queues = isinstance(node.func, ast.Attribute) and name in QUEUE_CALLS
+        if (threads and name in THREADS) or (not guard and (queues or name in POOLS)):
+            found.append((node.lineno, ast.unparse(node.func)))
+    return [f"{line}: {call}" for line, call in sorted(found)]
+
+
+def _in_discovery(name: str) -> bool:
+    return name == "app.discovery" or name.startswith("app.discovery.")
+
+
+def _unguarded(root: Path) -> dict[str, list[str]]:
+    return {
+        name: problems
+        for name, path in _module_files(root, "app")
+        if (
+            problems := unguarded_tasks(
+                path.read_bytes().decode("utf-8"), guard=name == GUARD_MODULE, threads=_in_discovery(name)
+            )
+        )
+    }
+
+
+def test_no_task_leaves_its_thread_past_the_guard() -> None:
+    """The guard at the queue is only a guard if nothing queues past it: a
+    bare `submit` hands a pool thread no payer and no context, and asks no
+    lock (`test_a_task_is_never_queued_from_under_either_lock`). Read over
+    all of `app`: today the only queue is the guard's own, and the only
+    threads -- the scheduler's jobs, the adaptation -- are v1's, outside
+    app/discovery."""
+
+    assert _unguarded(REPO) == {}
+
+
+PLANTED_POOLS = '''
+import threading
+from concurrent import futures
+from concurrent.futures import ThreadPoolExecutor
+from threading import Thread
+
+from app.discovery.paid import submit_in_context
+
+
+def embed_all(texts, embed):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        queued = [submit_in_context(pool, embed, text) for text in texts]
+        bare = pool.submit(embed, texts[0])
+        mapped = list(pool.map(embed, texts))
+    return queued, bare, mapped, list(map(str, texts))
+
+
+def in_the_background(work):
+    Thread(target=work).start()
+    threading.Timer(1.0, work).start()
+    return futures.ProcessPoolExecutor()
+'''
+
+PLANTED_GUARD = '''
+import contextvars
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+
+def submit_in_context(executor, fn, *args):
+    return executor.submit(contextvars.copy_context().run, fn, *args)
+
+
+def thread_pool(workers):
+    return ThreadPoolExecutor(max_workers=workers)
+
+
+def watchdog(work):
+    return threading.Thread(target=work)
+'''
+
+# A service method that hands a step to a pool of its own and waits -- under
+# whatever lock its caller holds -- and a v1 thread beside it.
+PLANTED_SERVICE = '''
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+
+class Service:
+    def hand_over(self, step):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(step).result()
+
+    def start(self, loop):
+        threading.Thread(target=loop, daemon=True).start()
+'''
+
+
+def test_a_pool_or_a_thread_past_the_guard_fails_the_inventory(tmp_path: Path) -> None:
+    """A planted tree: a module of app/discovery that pools, queues and
+    starts threads every way there is, a package that starts one, the module
+    of the guard, which may queue and pool but may not start a thread either,
+    and a v1 module, whose pool counts and whose thread does not."""
+
+    discovery = tmp_path / "app" / "discovery"
+    (discovery / "feeds").mkdir(parents=True)
+    (discovery / "embeddings.py").write_text(PLANTED_POOLS, encoding="utf-8")
+    (discovery / "paid.py").write_text(PLANTED_GUARD, encoding="utf-8")
+    (discovery / "feeds" / "__init__.py").write_text(
+        "from threading import Thread\n\n\ndef poll(work):\n    Thread(target=work).start()\n", encoding="utf-8"
+    )
+    (tmp_path / "app" / "service.py").write_text(PLANTED_SERVICE, encoding="utf-8")
+
+    assert _unguarded(tmp_path) == {
+        "app.discovery.embeddings": [
+            "11: ThreadPoolExecutor", "13: pool.submit", "14: pool.map",
+            "19: Thread", "20: threading.Timer", "21: futures.ProcessPoolExecutor",
+        ],
+        "app.discovery.feeds": ["5: Thread"],
+        "app.discovery.paid": ["16: threading.Thread"],
+        "app.service": ["8: ThreadPoolExecutor", "9: pool.submit"],
+    }

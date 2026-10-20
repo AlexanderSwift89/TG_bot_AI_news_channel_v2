@@ -77,6 +77,26 @@ MAX_CHANNELS = (
     ("AI News Desk", "https://max.ru/channel_ai_news_desk"),
     ("AutoNewsAI", "https://max.ru/channel_autonews_ai"),
 )
+# The edition line of the policy names its date in words.
+MONTHS_RU = (
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)
+MONTHS_EN = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+# Who receives texts from the desk (policy section 8): today -- the model that
+# prepares the post, the cover generator, GNews; once the search for news by a
+# topic description is launched -- DeepSeek's new tasks, Yandex Search API and
+# AI Studio with its Alice AI LLM.
+POLICY_RECIPIENTS = (
+    "DeepSeek", "GigaChat", "Alice AI ART", "GNews",
+    "Yandex Search API", "Yandex AI Studio", "Alice AI LLM",
+)
+# What the client never reads on a public page: the names of the two
+# pipelines (the stage's rule for role 2), registry codes, env switches.
+INTERNAL_NAMES = re.compile(r"\b(?:v[12]|DS-\d|DISCOVERY_\w+)\b|\b[ЮЗ]-\d|Р-Д\d")
 
 
 def _text(path: Path) -> str:
@@ -564,6 +584,91 @@ def test_the_policy_page_names_the_operator_and_where_the_data_goes(artifact: Pa
     assert "при расхождении текстов действует русская редакция" in policy
     assert "the Russian version prevails" in english
     assert 'id="summary-en"' not in policy, "the English edition replaces the summary"
+
+
+def _policy_section(html: str, section_id: str) -> str:
+    start = html.index(f'<section class="policy-card" id="{section_id}"')
+    return html[start : html.index("</section>", start)]
+
+
+def test_the_policy_says_what_the_models_and_the_search_receive(artifact: Path) -> None:
+    """Section 8 answers the client's question «what of mine leaves the
+    service, and where to» (the lawyer's question on DeepSeek is open, so the
+    text names the transfer rather than its legal basis). Today: the model
+    that prepares the post, the cover generator, GNews. The search for news by
+    a topic description adds its own list, which says -- without a date --
+    that until the launch those transfers do not happen. The transfer to
+    DeepSeek is called cross-border, full texts of articles reach no model,
+    and the journals and the search data have their terms."""
+
+    checks = (
+        (
+            POLICY_PAGE,
+            load_dictionary("ru", STATIC / LANDING_DICTIONARY),
+            (
+                "Китая", "трансграничная передача", "хеш", "не длиннее 1200 знаков",
+                "Полные тексты статей ни одной модели не передаются",
+                "12 месяцев", "90 дней", "14 дней", "72 часа", "не дольше 7 суток",
+            ),
+            "Пока такой поиск не запущен, этих передач нет.",
+            re.compile(r"раздел[еа]? 8\b"),
+        ),
+        (
+            f"en/{POLICY_PAGE}",
+            load_dictionary("en", STATIC / LANDING_DICTIONARY),
+            (
+                "China", "cross-border transfer", "hash", "no more than 1200 characters",
+                "The full texts of articles are not passed to any model",
+                "12 months", "90 days", "14 days", "72 hours", "no longer than 7 days",
+            ),
+            "Until that search is launched, these transfers do not take place.",
+            re.compile(r"section 8\b"),
+        ),
+    )
+    for name, table, facts, not_yet, reference in checks:
+        html = _text(artifact / name)
+        section = _policy_section(html, "models")
+        for recipient in POLICY_RECIPIENTS:
+            assert recipient in section, (name, recipient)
+        for fact in facts:
+            assert fact in section, (name, fact)
+        # The search's list is not in force until the launch, and says so
+        # without promising a day.
+        assert not_yet in table["privacy.models.searchLead"], name
+        assert not re.search(r"\d", table["privacy.models.searchLead"]), name
+        assert section.index('data-i18n="privacy.models.searchLead"') < section.index(
+            'data-i18n="privacy.models.search.deepseek"'
+        )
+        # The data, retention, storage and third parties lead the reader to
+        # section 8.
+        for section_id in ("data", "retention", "storage", "third-parties"):
+            assert reference.search(_policy_section(html, section_id)), (name, section_id)
+        # The sections are numbered in order, and the numbers the text cites
+        # still name the sections it means: 6 storage, 7 third parties.
+        numbers = [int(number) for number in re.findall(r'<h2 id="[a-zA-Z]+Title"[^>]*>(\d+)\. ', html)]
+        assert numbers == list(range(1, len(numbers) + 1)), (name, numbers)
+        assert re.search(r'id="storageTitle"[^>]*>6\. ', html) and re.search(r'id="thirdTitle"[^>]*>7\. ', html)
+        assert re.search(r'id="modelsTitle"[^>]*>8\. ', html), name
+        for key, value in table.items():
+            if key.startswith("privacy."):
+                assert not INTERNAL_NAMES.search(value), (name, key)
+
+
+def test_a_new_edition_of_the_policy_is_dated_everywhere_it_shows() -> None:
+    """A change of the text is a new date: the version the form's consent
+    carries, the edition line in both languages and the first row of the
+    history table (newest first) name the same day."""
+
+    policy = _text(POLICY)
+    edition = re.search(r'data-policy-version="(\d{4}-\d{2}-\d{2})"', policy).group(1)
+    year, month, day = (int(part) for part in edition.split("-"))
+    ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
+    en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
+    assert ru["privacy.version"].startswith(f"Редакция от {day} {MONTHS_RU[month - 1]} {year} года. ")
+    assert en["privacy.version"].startswith(f"Version of {day} {MONTHS_EN[month - 1]} {year}. ")
+    dates = re.findall(r"<td>(\d{4}-\d{2}-\d{2})</td>", _policy_section(policy, "history"))
+    assert dates[0] == edition, dates
+    assert dates == sorted(set(dates), reverse=True), "one row per edition, newest first"
 
 
 def test_the_consent_names_the_fields_and_the_transfer_through_gmail() -> None:

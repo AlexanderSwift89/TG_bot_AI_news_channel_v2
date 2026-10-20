@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.accounts import accounts_router
 from app.api.digests import router as digests_router
+from app.api.discovery import router as discovery_router
 from app.api.drafts import router as drafts_router
 from app.api.errors import ModerationError, render_moderation_error
 from app.api.feeds import router as feeds_router
@@ -116,6 +117,10 @@ def build_app(settings: Settings, service: AINewsService) -> FastAPI:
     app.include_router(feeds_router)  # the Dzen feed and the publication pages it links to
     app.include_router(usage_router)  # the spend ledger
     app.include_router(settings_router)  # schedule, quota, providers, generation profile, topics
+    # Discovery v2 (step DS-1.7): the briefs of topics, their disputes, the administrator's
+    # decisions, modes and journals -- before `surfaces` and `drafts`, so no route of
+    # theirs can shadow one of its literal paths.
+    app.include_router(discovery_router)
     app.include_router(surfaces_router)  # publication surfaces
     app.include_router(drafts_router)  # the draft desk and pipeline status
     app.include_router(digests_router)  # the Sunday digest desk

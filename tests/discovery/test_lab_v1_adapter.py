@@ -15,7 +15,7 @@ from scripts.discovery_lab.errors import ContractError, LabConfigError, LabError
 from scripts.discovery_lab.pipelines import Brief, candidate_rows, get_pipeline
 from scripts.discovery_lab.pipelines.v1 import V1Pipeline, _generator_class
 from scripts.discovery_lab.product import CLOCK_TARGETS, keyless_settings
-from scripts.discovery_lab.replay import load_day_inputs
+from scripts.discovery_lab.replay import load_day_inputs, run_replay
 from scripts.discovery_lab.retrieval.gnews import GNewsChannel
 from scripts.discovery_lab.retrieval.rss_v1 import RssV1Channel
 from scripts.discovery_lab.run import main
@@ -252,3 +252,137 @@ def test_an_unreadable_feed_is_a_failure_of_the_day_not_a_crash(lab_root: Path) 
     assert [document.url for document in inputs.documents] == ["https://feed2.example/1"]
     (failure,) = inputs.failures
     assert re.match(r"t1/rss_v1/001\.json\.gz: unreadable response \(ParseError", failure)
+
+
+# --- v1.5: an owner with their own feeds (step DS-0b.1) ------------------------------
+
+OWN_FEED = "https://mortgage-news.example/rss"
+SHARED_FEED = "https://ai-news.example/rss"
+BROKEN_SHARED_FEED = "https://ai-weekly.example/rss"
+
+
+def _mortgage_topic(**rubric) -> object:
+    (topic,) = parse_topics(
+        [
+            {
+                "topic_id": "t1",
+                "category": "broad",
+                "tier": "allowed",
+                "formulations": {"short": "ипотека", "normal": "ипотека и жильё", "long": "ипотека, ставки и жильё"},
+                "v1": {"label_ru": "Ипотека", "keywords": ["ипотек*"], **rubric},
+            }
+        ]
+    )
+    return topic
+
+
+def _owner_and_shared_feeds(lab_root: Path) -> LabStore:
+    """One day of `rss_v1`: the owner's feed, a shared feed, and a shared one that is broken."""
+    store = LabStore(lab_root)
+    store.write_record(
+        raw(
+            "rss_v1",
+            OWN_FEED,
+            rss(
+                "<item><title>Ставки по ипотеке снизились</title><link>https://mortgage-news.example/1</link>"
+                "<pubDate>Mon, 05 Oct 2026 01:00:00 +0000</pubDate></item>"
+                "<item><title>Ипотека для семей: новые условия</title><link>https://mortgage-news.example/2</link>"
+                "<pubDate>Mon, 05 Oct 2026 00:30:00 +0000</pubDate></item>"
+            ),
+        )
+    )
+    store.write_record(
+        raw(
+            "rss_v1",
+            SHARED_FEED,
+            rss(
+                "<item><title>AI agents ship to every bank</title><link>https://ai-news.example/1</link>"
+                "<pubDate>Mon, 05 Oct 2026 01:30:00 +0000</pubDate></item>"
+            ),
+        )
+    )
+    store.write_record(raw("rss_v1", BROKEN_SHARED_FEED, b"<rss><channel><item>"))
+    return store
+
+
+def test_an_owner_with_their_own_feeds_is_recorded_as_v1_5(lab_root: Path) -> None:
+    """The lab's baseline of such an owner is not v1: its day reads only the
+    owner's feeds -- not their documents, time or failures of the shared ones --
+    and its result is recorded as `v1.5`."""
+    store = _owner_and_shared_feeds(lab_root)
+    inputs = load_day_inputs(store, FIXTURE_DAY, "t1")
+    pipeline = V1Pipeline(channels=("rss_v1",), selection="keywords")
+
+    owner = pipeline.run(inputs, Brief(topic=_mortgage_topic(feeds=[OWN_FEED]), day=FIXTURE_DAY))
+    shared = pipeline.run(inputs, Brief(topic=_mortgage_topic(), day=FIXTURE_DAY))
+
+    assert owner.label == "v1.5" and owner.trace["pipeline"] == "v1.5"
+    assert owner.trace["feeds"] == [OWN_FEED]
+    assert {item.document.source_name for item in owner.ranked} == {OWN_FEED}
+    assert owner.trace["records"] == ["t1/rss_v1/001.json.gz"]
+    assert owner.trace["failures"] == []
+    # The same day without a list is today's v1: every feed, and its failure.
+    assert shared.label == "v1" and "feeds" not in shared.trace
+    assert {item.document.source_name for item in shared.ranked} == {OWN_FEED, SHARED_FEED}
+    assert len(shared.trace["failures"]) == 1
+
+
+def test_a_v1_5_day_is_not_topped_up_with_ai_material(lab_root: Path) -> None:
+    """A client's day by default (step DS-0b.2): two on-topic entries are a thin
+    day, not a day borrowed up to three from the AI entry of the owner's feed."""
+    store = LabStore(lab_root)
+    store.write_record(
+        raw(
+            "rss_v1",
+            OWN_FEED,
+            rss(
+                "<item><title>Ставки по ипотеке снизились</title><link>https://mortgage-news.example/1</link>"
+                "<pubDate>Mon, 05 Oct 2026 01:00:00 +0000</pubDate></item>"
+                "<item><title>Ипотека для семей: новые условия</title><link>https://mortgage-news.example/2</link>"
+                "<pubDate>Mon, 05 Oct 2026 00:30:00 +0000</pubDate></item>"
+                "<item><title>Нейросеть оценит квартиру за минуту</title><link>https://mortgage-news.example/3</link>"
+                "<pubDate>Mon, 05 Oct 2026 01:30:00 +0000</pubDate></item>"
+            ),
+        )
+    )
+    inputs = load_day_inputs(store, FIXTURE_DAY, "t1")
+    pipeline = V1Pipeline(channels=("rss_v1",), selection="keywords")
+
+    client = pipeline.run(inputs, Brief(topic=_mortgage_topic(feeds=[OWN_FEED]), day=FIXTURE_DAY))
+    baseline = pipeline.run(inputs, Brief(topic=_mortgage_topic(), day=FIXTURE_DAY))
+
+    ai_entry = "https://mortgage-news.example/3"
+    assert ai_entry not in selected_urls(client) and len(selected_urls(client)) == 2
+    assert "not topped up" in client.trace["reasons"]["expand"]
+    # v1 of the same feed is the administrator's day: topped up, as before.
+    assert ai_entry in selected_urls(baseline)
+
+
+def test_the_replay_writes_a_v1_5_day_under_its_own_name(lab_root: Path) -> None:
+    store = _owner_and_shared_feeds(lab_root)
+
+    summary = run_replay(
+        store,
+        [V1Pipeline(channels=("rss_v1",), selection="keywords")],
+        [_mortgage_topic(feeds=[OWN_FEED])],
+        [FIXTURE_DAY],
+        run_id="v1-5",
+    )
+
+    rows = [json.loads(line) for line in (summary.run_dir / "candidates.jsonl").read_text(encoding="utf-8").splitlines()]
+    traces = [json.loads(line) for line in (summary.run_dir / "traces.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows and {row["pipeline"] for row in rows} == {"v1.5"}
+    assert {row["source_domain"] for row in rows} == {"mortgage-news.example"}
+    assert [trace["pipeline"] for trace in traces] == ["v1.5"]
+
+
+def test_the_feeds_of_a_lab_topic_go_through_the_products_validator(lab_root: Path) -> None:
+    store = _owner_and_shared_feeds(lab_root)
+    inputs = load_day_inputs(store, FIXTURE_DAY, "t1")
+    pipeline = V1Pipeline(channels=("rss_v1",), selection="keywords")
+
+    for refused in (["ftp://mortgage-news.example/rss"], ["https://user:pw@mortgage-news.example/rss"]):
+        with pytest.raises(ContractError, match="v1 feeds"):
+            pipeline.run(inputs, Brief(topic=_mortgage_topic(feeds=refused), day=FIXTURE_DAY))
+    with pytest.raises(ContractError, match="v1.feeds"):
+        _mortgage_topic(feeds=OWN_FEED)

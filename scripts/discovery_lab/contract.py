@@ -190,6 +190,11 @@ class Topic:
     into today's console -- a Russian and an English name and up to 30 keywords
     (`app/topic_plan.py`). Without it the rubric is the short formulation with
     an empty vocabulary, which is a different (and weaker) v1.
+
+    `v1_feeds` is the owner's own feed list the administrator would set
+    (`account_settings.source_feeds`, step DS-0b.1): a topic that has one is
+    a client's day on "v1.5", and the v1 adapter records it so
+    (`pipelines/v1.py`).
     """
 
     topic_id: str
@@ -202,6 +207,7 @@ class Topic:
     v1_label_en: str = ""
     v1_keywords: tuple[str, ...] = ()
     v1_rubric_given: bool = False
+    v1_feeds: tuple[str, ...] = ()
     extra: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -248,6 +254,9 @@ def _topic_problems(entry: object, index: int) -> list[str]:
             keywords = rubric.get("keywords", [])
             if not isinstance(keywords, list) or not all(isinstance(word, str) for word in keywords):
                 problems.append(f"{where}.v1.keywords: expected a list of strings")
+            feeds = rubric.get("feeds", [])
+            if not isinstance(feeds, list) or not all(isinstance(url, str) for url in feeds):
+                problems.append(f"{where}.v1.feeds: expected a list of feed addresses")
     return problems
 
 
@@ -282,6 +291,9 @@ def parse_topics(payload: object, source: str = "topics") -> list[Topic]:
                 v1_label_en=(rubric.get("label_en") or "").strip() or label_ru,
                 v1_keywords=tuple(word.strip() for word in rubric.get("keywords", []) if word.strip()),
                 v1_rubric_given=bool(rubric),
+                # As typed: the product's validator reads it when the day runs,
+                # as `pipelines.v1.rubric_plan` reads the keywords.
+                v1_feeds=tuple(rubric.get("feeds", [])),
                 extra={key: value for key, value in entry.items() if key not in _TOPIC_KEYS},
             )
         )

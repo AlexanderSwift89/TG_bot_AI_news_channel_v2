@@ -812,6 +812,37 @@
 
           </div>
         </details>
+        <!-- Ленты дня владельца (шаг DS-0b.1): их задаёт администратор тому, кто
+             выбран вверху; без своего списка день читает общий RSS_URLS. -->
+        <details class="md-expansion admin-only hidden" id="opsSourceFeedsPanel" data-owner-single>
+          <summary class="md-expansion__summary">
+            <h3 class="md-expansion__title" data-i18n="sourceFeeds.title">Источники дня</h3>
+            <p class="md-expansion__state" id="opsSourceFeedsState"></p>
+            <span class="md-expansion__info"><span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="sourceFeedsTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="sourceFeedsTip"><p class="md-tooltip__text" data-i18n="sourceFeeds.about">Какие RSS- и Atom-ленты читает день владельца, выбранного вверху. Без своего списка день читает общий список RSS_URLS из конфигурации. Адреса проверяются как текст: лента, которая не отвечает, станет предупреждением в сводке дня, а не отказом при сохранении. Добор про ИИ — запасной путь ниши ИИ: у администратора он включён, у остальных владельцев выключен.</p></div></span></span>
+            <svg class="md-expansion__chevron md-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </summary>
+          <div class="md-expansion__body">
+        <div class="publish-time-settings">
+          <div class="publish-time-field">
+            <label class="label" for="sourceFeedsInput" data-i18n="sourceFeeds.field">Ленты, по одной на строку</label>
+            <textarea id="sourceFeedsInput" rows="5" maxlength="10020" spellcheck="false" autocomplete="off"
+                      aria-describedby="sourceFeedsHint" placeholder="https://example.com/feed.xml"></textarea>
+          </div>
+          <div class="publish-time-actions">
+            <button class="btn approve" id="saveSourceFeedsBtn" type="button" data-i18n="sourceFeeds.save">Сохранить ленты</button>
+            <button class="btn" id="resetSourceFeedsBtn" type="button" data-i18n="sourceFeeds.reset">Вернуть общий список</button>
+          </div>
+          <!-- Добор про ИИ (шаг DS-0b.2): у администратора включён, у остальных
+               владельцев выключен, пока администратор его не включит. -->
+          <label class="edit-toggle" for="sourceFeedsAiTopUp">
+            <input type="checkbox" id="sourceFeedsAiTopUp" />
+            <span data-i18n="sourceFeeds.aiTopUp">Добирать день материалами про ИИ, если по теме мало</span>
+          </label>
+          <p class="provider-hint" id="sourceFeedsHint" role="status" data-i18n="sourceFeeds.loading">Загружаем ленты…</p>
+        </div>
+
+          </div>
+        </details>
         <!-- Объём статьи «от и до» — настройка владельца (`post-body-length-range-v1`). -->
         <details class="md-expansion" id="opsBodyLengthPanel" data-owner-single>
           <summary class="md-expansion__summary">
@@ -1094,11 +1125,59 @@
     </section>
 
     <section id="topics" class="panel grid-main" role="tabpanel" aria-labelledby="tab-topics" hidden>
+      <!-- Discovery v2 (step DS-1.8): topics described in the owner's words -- the niche,
+           the topics, the administrator's queue. Hidden (the `hidden` class) until the
+           service says the cabinet is available: with DISCOVERY_ENABLED=false or the
+           owner's effective mode `off` the plan of v1 below works as before. Drawn by
+           `renderDiscovery`; everything from a model or a moderator is text. -->
+      <article class="card discovery-card hidden" id="discoveryCabinet" aria-labelledby="discoveryTitle">
+        <div class="md-section-head">
+          <h2 class="title" id="discoveryTitle" data-i18n="discovery.title">Темы своими словами</h2>
+          <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="discoveryLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="discoveryLedeTip"><p class="md-tooltip__text" data-i18n="discovery.lede">Опишите нишу канала и темы своими словами: сервис разберёт описание, проверит тему по правилам тематик и покажет, как её понял. Справочник тем и расписание недели ниже работают как раньше.</p></div></span>
+        </div>
+        <p class="notice discovery-note hidden" id="discoveryRegistersNote" role="status" data-i18n="discovery.registersStale">Списки реестров для правил тематик сейчас обновляются: каждую новую тему проверяет администратор. Обычно отвечаем в течение рабочего дня.</p>
+        <section class="discovery-section hidden" id="discoveryQueueBlock" aria-labelledby="discoveryQueueTitle">
+          <div class="discovery-section__head">
+            <h3 class="md-expansion__title" id="discoveryQueueTitle" data-i18n="adminTopics.title">Темы на одобрении</h3>
+            <span class="md-expansion__state" id="discoveryQueueState"></span>
+          </div>
+          <div class="discovery-list" id="discoveryQueue"></div>
+        </section>
+        <section class="discovery-section hidden" id="discoveryOwnBlock" aria-labelledby="discoveryNicheTitle">
+          <h3 class="md-expansion__title" id="discoveryNicheTitle" data-i18n="niche.title">Ниша канала</h3>
+          <div class="discovery-list" id="discoveryNiche"></div>
+          <h3 class="md-expansion__title" id="discoveryTopicsTitle" data-i18n="discovery.topicsTitle">Темы</h3>
+          <div class="discovery-list" id="discoveryTopics"></div>
+          <div class="topics-toolbar">
+            <button class="btn" id="discoveryAddTopicBtn" type="button" data-owner-single data-i18n="discovery.addTopic">Описать новую тему</button>
+          </div>
+          <div class="discovery-section hidden" id="discoveryDisputesBlock">
+            <h3 class="md-expansion__title" id="discoveryDisputesTitle" data-i18n="discovery.disputesTitle">Споры об отказах</h3>
+            <div class="discovery-list" id="discoveryDisputes"></div>
+          </div>
+        </section>
+        <p class="provider-hint" id="discoveryHint" role="status"></p>
+      </article>
+      <!-- The registers of the topic policy (step DS-1.8): fresh or stale (I-D11), the
+           last synchronisation, and the acceptance of a list refused as a sharp shrink.
+           The administrator's, shown whatever DISCOVERY_ENABLED says: the registers work
+           from wave 1. Drawn by `renderPolicyRegisters`. -->
+      <article class="card discovery-card hidden" id="policyRegistersCard" aria-labelledby="policyRegistersTitle">
+        <div class="md-section-head">
+          <h2 class="title" id="policyRegistersTitle" data-i18n="policyRegisters.title">Реестры политики</h2>
+          <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="policyRegistersTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="policyRegistersTip"><p class="md-tooltip__text" data-i18n="policyRegisters.lede">Перечни Минюста и предупредительный список Банка России. Пока обязательный реестр не обновлялся 72 часа, поиск по темам закрыт, а каждую новую тему проверяет администратор. Список, который сократился больше чем на пятую часть, не применяется, пока вы не примете сокращение.</p></div></span>
+        </div>
+        <div class="discovery-list" id="policyRegistersList"></div>
+        <p class="provider-hint" id="policyRegistersHint" role="status"></p>
+      </article>
       <article class="card">
         <div class="md-section-head">
           <h2 class="title" data-i18n="topics.catalogueTitle">Справочник тем</h2>
           <span class="md-tooltip-anchor"><button class="md-icon-btn md-tooltip-trigger" type="button" aria-describedby="topicsLedeTip" data-i18n-aria="common.infoAria" aria-label="Пояснение"><svg class="md-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg></button><div class="md-tooltip md-tooltip--rich" role="tooltip" id="topicsLedeTip"><p class="md-tooltip__text" data-i18n="topics.catalogueLede">Названия попадают в карточку материала и в промпты генерации, ключевые слова — в запрос к источникам и в отбор новостей.</p></div></span>
         </div>
+        <!-- What the topic policy decided about this plan (step DS-1.8): a refused save and
+             the suspended rubrics, with the category and the reason. A decision, not a failure. -->
+        <div class="notice topics-policy-note hidden" id="topicsPolicyNote" role="status"></div>
         <div class="topics-rows" id="topicsRows"></div>
         <div class="topics-toolbar">
           <button class="btn" id="addTopicBtn" type="button" data-owner-single data-i18n="topics.add">Добавить тему</button>
@@ -1664,6 +1743,55 @@
     </form>
   </dialog>
 
+  <!-- The window of a niche or a topic (step DS-1.8, U2 of the intake report): the words,
+       the parse, the questions, the card of the brief and its save -- or the refusal and
+       the dispute. Built like `surfaceEditDialog`; the steps are drawn by `renderBriefDialog`,
+       every string from a model or a moderator as text. The description has a bound twice
+       the service's, so a pasted text is never cut silently: past 2000 characters the
+       field refuses it. -->
+  <dialog class="auth-dialog auth-dialog-wide brief-dialog" id="briefDialog" aria-labelledby="briefDialogTitle">
+    <form class="auth-box" method="dialog" id="briefForm" novalidate>
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="briefDialogTitle" tabindex="-1" data-i18n="topicIntake.titleNew">Новая тема</h2>
+        <button class="auth-close" id="briefCloseBtn" type="button" data-i18n-aria="topicIntake.close" aria-label="Закрыть">&times;</button>
+      </div>
+      <p class="provider-hint hidden" id="briefNicheLine"></p>
+      <div class="auth-field brief-input" id="briefInputStep">
+        <label for="briefSourceText" id="briefSourceLabel" data-i18n="topicIntake.fieldLabel">Тема своими словами</label>
+        <textarea id="briefSourceText" rows="5" maxlength="4000" aria-describedby="briefSourceSupport briefSourceCounter"></textarea>
+        <p class="md-field__support" id="briefSourceSupport" data-i18n="topicIntake.fieldSupport">Например: «новости электромобилей в России, без слухов». Можно сказать, что исключить, где и на каких языках искать, каким источникам вы доверяете.</p>
+        <p class="md-field__support hidden" id="briefSourceCounter" aria-live="polite"></p>
+      </div>
+      <div class="md-progress hidden" id="briefProgress">
+        <p class="md-progress__label" id="briefProgressLabel" role="status" aria-live="polite"></p>
+        <progress class="md-progress-linear" aria-labelledby="briefProgressLabel"></progress>
+      </div>
+      <div class="brief-step hidden" id="briefStep"></div>
+      <p class="provider-hint" id="briefStatus" role="status"></p>
+      <div class="auth-actions" id="briefActions"></div>
+    </form>
+  </dialog>
+
+  <!-- The administrator's review of a topic awaiting approval or of a dispute (step
+       DS-1.8): the moderator's words, why it waits or was refused, the votes, what
+       changed, the conditions. Drawn by `renderBriefReview` as text. -->
+  <dialog class="auth-dialog auth-dialog-wide" id="briefReviewDialog" aria-labelledby="briefReviewTitle">
+    <form class="auth-box" method="dialog" id="briefReviewForm" novalidate>
+      <div class="auth-dialog-head">
+        <h2 class="auth-dialog-title" id="briefReviewTitle" tabindex="-1" data-i18n="adminTopics.reviewTitle">Рассмотреть тему</h2>
+        <button class="auth-close" id="briefReviewCloseBtn" type="button" data-i18n-aria="topicIntake.close" aria-label="Закрыть">&times;</button>
+      </div>
+      <div class="brief-review" id="briefReviewBody"></div>
+      <div class="auth-field">
+        <label for="briefReviewComment" data-i18n="adminTopics.comment">Комментарий модератору</label>
+        <textarea id="briefReviewComment" rows="3" maxlength="1000" aria-describedby="briefReviewCommentSupport"></textarea>
+        <p class="md-field__support" id="briefReviewCommentSupport" data-i18n="adminTopics.commentSupport">Обязателен, если отклоняете или возвращаете на правку.</p>
+      </div>
+      <p class="provider-hint" id="briefReviewStatus" role="status"></p>
+      <div class="auth-actions" id="briefReviewActions"></div>
+    </form>
+  </dialog>
+
   <dialog class="auth-dialog" id="authDialog" aria-labelledby="authDialogTitle">
     <form class="auth-box" id="authForm" novalidate>
       <div class="auth-dialog-head">
@@ -1764,7 +1892,7 @@
            keeps the two the same, as for the lead form on `/business/`. -->
       <div class="auth-field hidden" id="authConsentField">
         <div class="auth-consent-row">
-          <input type="checkbox" id="authConsent" data-consent-version="2026-10-01" />
+          <input type="checkbox" id="authConsent" data-consent-version="2026-10-11" />
           <label class="auth-consent-label" for="authConsent" data-i18n="auth.consent">Даю согласие на обработку персональных данных (логин, электронная почта, IP-адрес и сведения о браузере) для доступа к кабинету редакции и защиты учётной записи.</label>
         </div>
         <a class="auth-link" href="/privacy/" data-localized-href target="_blank" rel="noopener" data-i18n="auth.consentLink">Политика обработки персональных данных</a>

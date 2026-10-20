@@ -138,6 +138,23 @@ def _event(path: Path, event_type: str, outcome: str, created_at: str = "2026-09
     conn.close()
 
 
+def _sync_run(
+    path: Path, register: str, status: str, finished_at: str, error: str | None = None, in_force: int | None = None
+) -> None:
+    _execute(
+        path,
+        "INSERT INTO policy_sync_runs(register, started_at, finished_at, status, error, entries_in_force) VALUES(?, ?, ?, ?, ?, ?)",
+        (register, finished_at, finished_at, status, error, in_force),
+    )
+
+
+def _registers_synchronised(path: Path, finished_at: str) -> None:
+    """Every mandatory register of the topic policy synchronised at `finished_at`."""
+
+    for register in ops_check.MANDATORY_REGISTERS:
+        _sync_run(path, register, "ok" if register != "cbr_warning" else "unchanged", finished_at, in_force=155)
+
+
 def _backup(directory: Path, stamp: str, label: str) -> None:
     directory.mkdir(exist_ok=True)
     (directory / f"service-{stamp}-{label}.sqlite3").write_bytes(b"SQLite format 3\x00")
@@ -159,6 +176,7 @@ def site(tmp_path: Path) -> Path:
     _surface_publication(path, "draft-2026-09-29", "published")
     _event(path, "login_succeeded", "success")
     _event(path, "login_failed", "failure", count=3)
+    _registers_synchronised(path, "2026-09-29T00:30:00")
     _backup(data / "backups", "20260927T204912Z", "pre-deploy")
     _backup(data / "backups", "20260928T023000Z", "nightly")
     _backup(data / "backups", "20260929T023000Z", "nightly")
@@ -185,8 +203,9 @@ def test_a_healthy_service_needs_no_attention(site: Path, readyz, capsys, disk: 
 
     assert code == 0, output
     assert "ATTENTION" not in output
-    for section in ("readyz", "backups", "disk", "integrity"):
+    for section in ("readyz", "registers", "backups", "disk", "integrity"):
         assert _lines(output, "OK", section), (section, output)
+    assert len(_lines(output, "OK", "registers")) == len(ops_check.MANDATORY_REGISTERS)
     for section in ("publication", "channels", "security", "leads", "disk"):
         assert _lines(output, "INFO", section), (section, output)
     # Every line is a finding with its level first.
@@ -353,6 +372,7 @@ def test_no_backups_is_reported_once_as_attention(tmp_path: Path, readyz, capsys
     database.init_schema()
     database.conn.close()
     _publish(data / "service.sqlite3", "2026-09-29", "2026-09-29T06:00:00")
+    _registers_synchronised(data / "service.sqlite3", "2026-09-29T00:30:00")
 
     code, output = _run(tmp_path, readyz, capsys)
 
@@ -435,6 +455,7 @@ def test_friday_covers_monday(tmp_path: Path, readyz, capsys) -> None:
     database.conn.close()
     path = data / "service.sqlite3"
     _publish(path, "2026-09-25", "2026-09-25T06:00:00")
+    _registers_synchronised(path, "2026-09-28T00:30:00")
     _backup(data / "backups", "20260928T023000Z", "nightly")
 
     code, output = _run(tmp_path, readyz, capsys, now=MONDAY)
@@ -446,6 +467,83 @@ def test_friday_covers_monday(tmp_path: Path, readyz, capsys) -> None:
     code, output = _run(tmp_path, readyz, capsys, now=MONDAY + timedelta(days=7))
     assert code == 1
     assert _lines(output, "ATTENTION", "publication")
+
+
+def test_the_registers_rules_are_the_applications() -> None:
+    """The script repeats the mandatory registers, the 72 hours of I-D11 and
+    the statuses of a success instead of importing `app`; these keep the
+    copies honest."""
+
+    from app.discovery.policy import CATALOGUE
+    from app.discovery.policy.freshness import FRESHNESS_WINDOW, SUCCESS_STATUSES
+
+    assert ops_check.MANDATORY_REGISTERS == CATALOGUE.mandatory_registers
+    assert ops_check.REGISTER_FRESH_HOURS * 3600 == FRESHNESS_WINDOW.total_seconds()
+    assert ops_check.REGISTER_SUCCESS == SUCCESS_STATUSES
+
+
+def test_a_stale_register_needs_attention_with_its_last_attempt(site: Path, readyz, capsys) -> None:
+    """I-D11: past 72 hours without a success the policy is closed, so a
+    stale register is the operator's business -- the line names it, its last
+    success and the code of its last attempt, never an error text."""
+
+    path = site / "data" / "service.sqlite3"
+    _execute(path, "DELETE FROM policy_sync_runs WHERE register = 'foreign_agents'")
+    _sync_run(path, "foreign_agents", "ok", "2026-09-26T08:00:00")
+    _sync_run(path, "foreign_agents", "failed", "2026-09-29T10:00:00", error="tls_failed")
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == 1
+    assert _lines(output, "ATTENTION", "registers") == [
+        "ATTENTION registers: foreign_agents stale: last synchronised 2026-09-26T08:00:00 UTC, more than 72 h; "
+        "the last attempt was failed (tls_failed) at 2026-09-29T10:00:00 UTC"
+    ]
+    assert len(_lines(output, "OK", "registers")) == len(ops_check.MANDATORY_REGISTERS) - 1
+
+
+def test_a_refused_list_of_a_fresh_register_is_information(site: Path, readyz, capsys) -> None:
+    """A list the guard refused leaves the previous one in force: while it is
+    fresh nothing is closed, and the operator reads that the last attempt was
+    refused."""
+
+    path = site / "data" / "service.sqlite3"
+    _sync_run(path, "undesirable", "refused", "2026-09-29T11:00:00", error="shrunk")
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == 0, output
+    assert any(
+        line.startswith("OK        registers: undesirable ok, 155 in force, last synchronised 2026-09-29T00:30:00 UTC")
+        for line in output.splitlines()
+    ), output
+    assert _lines(output, "INFO", "registers") == [
+        "INFO      registers: undesirable: the last attempt was refused (shrunk) at 2026-09-29T11:00:00 UTC"
+    ]
+
+
+def test_registers_never_synchronised_need_attention_once(site: Path, readyz, capsys) -> None:
+    """`POLICY_SYNC_ENABLED` stays off until the counters act of schema S1;
+    left off after it, the policy stays closed. One line says so."""
+
+    _execute(site / "data" / "service.sqlite3", "DELETE FROM policy_sync_runs")
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == 1
+    [line] = _lines(output, "ATTENTION", "registers")
+    assert "never synchronised" in line and "POLICY_SYNC_ENABLED" in line
+
+
+def test_a_database_before_schema_s1_has_no_registers_to_check(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(path)
+    try:
+        assert ops_check.check_registers(conn, TUESDAY) == [
+            ops_check.Finding(ops_check.INFO, "registers", "no policy_sync_runs table")
+        ]
+    finally:
+        conn.close()
 
 
 def test_a_job_error_or_a_silent_api_needs_attention(site: Path, readyz, capsys) -> None:

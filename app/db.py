@@ -637,6 +637,236 @@ class Database:
               rates_found INTEGER NOT NULL DEFAULT 0,
               rates_added INTEGER NOT NULL DEFAULT 0
             );
+
+            -- Discovery v2, schema S1: the topic policy and the brief (step
+            -- DS-1.1 of docs/discovery/stage2/plan.md, change topic-policy-v1).
+            -- Six additive tables, like `leads`: no MIGRATIONS step,
+            -- user_version stays 4, and an older image simply never looks at
+            -- them. No FOREIGN KEY, as nowhere in this file: the connection
+            -- never turns `PRAGMA foreign_keys` on, so a REFERENCES clause would
+            -- be a promise nothing keeps -- and the journals must outlive what
+            -- they point at (a decision is kept twelve months, a run ninety
+            -- days, a topic's versions for good). The journals with a retention
+            -- have an AUTOINCREMENT id: the counters act of the next release
+            -- reads their growth from `sqlite_sequence`, which a purge does not
+            -- lower (plan §4).
+
+            -- The brief of a topic, one row per saved version (change
+            -- topic-brief-v1; the fields B1-B24 of
+            -- docs/discovery/12-topic-intake-ux.md travel in `brief_json`).
+            -- Here and not in the topic plan: `validate_plan_payload` drops the
+            -- keys it does not know (app/topic_plan.py), and saving a plan must
+            -- neither lose nor change a brief. A verdict belongs to a version
+            -- (POL-05), so an edit is a new row, never a rewrite of
+            -- `brief_json`; rows are never deleted -- a renamed or removed topic
+            -- keeps its versions as history.
+            --
+            -- `level` is 'niche' (one per owner, filed under a slug the rubric
+            -- pattern `^[a-z0-9_]{2,40}$` cannot produce) or 'topic'. `state`
+            -- is B19: 'pending_approval', 'needs_changes', 'rejected', 'active',
+            -- 'superseded' (an older version once a newer one is in force) or
+            -- 'stopped' (forbidden after a new policy version, POL-07). One
+            -- version per topic at most is 'active' -- the one in force, which
+            -- an edit awaiting a decision does not displace (K10 proposes that
+            -- the approved version keeps going out meanwhile) -- and the
+            -- partial unique index below holds that.
+            -- `tier`, `verdict`, `primary_code` and `codes_json` are the
+            -- policy's answer for this version under `policy_version`, the
+            -- catalogue's POLICY_VERSION (app/discovery/policy); NULL means
+            -- never classified, and an answer under another version than the
+            -- running one is stale: no external request goes out on it (I-D4).
+            -- `conditions_json` -- the approval conditions in force, catalogue
+            -- codes the code executes; `approved_*` -- who approved, when, and
+            -- under which policy version. `origin` -- how the version came to
+            -- be: 'parse', 'edit', 'restore', or 'backfill' (the one brief the
+            -- platform pays for an existing topic, R-D23).
+            CREATE TABLE IF NOT EXISTS topic_briefs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT NOT NULL,
+              topic_slug TEXT NOT NULL,
+              version INTEGER NOT NULL,
+              level TEXT NOT NULL DEFAULT 'topic',
+              state TEXT NOT NULL,
+              tier TEXT,
+              verdict TEXT,
+              primary_code TEXT,
+              codes_json TEXT NOT NULL DEFAULT '[]',
+              policy_version INTEGER,
+              conditions_json TEXT NOT NULL DEFAULT '[]',
+              approved_by TEXT,
+              approved_at TEXT,
+              approved_policy_version INTEGER,
+              brief_json TEXT NOT NULL,
+              origin TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              created_by TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              updated_by TEXT,
+              UNIQUE(account_id, topic_slug, version)
+            );
+
+            -- The sources level S excludes (docs/discovery/07-topic-policy.md
+            -- §7.2): a domain or a URL prefix in `address`, from a register or
+            -- the administrator's manual list. A platform is excluded by
+            -- prefix, never whole (`t.me/...`, `habr.com/...`). Synchronisation
+            -- rewrites a register's rows: an entry gone from the register turns
+            -- 'removed' with its moment, so a domain's history outlives the
+            -- register's page. The same domain in two registers is two rows --
+            -- leaving one does not readmit it. Only the name, the reference and
+            -- the dates of an entry are imported: never a TIN, a SNILS, a date
+            -- of birth or bank details, which the registers carry (152-FZ,
+            -- minimisation).
+            CREATE TABLE IF NOT EXISTS policy_denylist (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              address TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              register TEXT NOT NULL,
+              entry_ref TEXT,
+              entry_name TEXT,
+              source_url TEXT,
+              status TEXT NOT NULL DEFAULT 'active',
+              added_at TEXT NOT NULL,
+              added_by TEXT NOT NULL,
+              removed_at TEXT,
+              removed_by TEXT,
+              note TEXT,
+              UNIQUE(address, kind, register)
+            );
+
+            -- The names of the registers (07 §6, §7.1): organisations and
+            -- people for the footnotes of level P and the stop list of gate Q3,
+            -- and the titles of the federal list of extremist materials, which
+            -- serve as a ban only (Q3(b), Q6) and never become a query. One row
+            -- per form of a name -- as the register writes it, an alias, a
+            -- transliteration -- so a lookup is by `normalized`, the matching
+            -- key the code writes. `mark_kind` is the footnote an entry needs
+            -- ('extremist', 'liquidated', 'terrorist', 'foreign_agent',
+            -- 'undesirable'; NULL for a title). Synchronisation rewrites a
+            -- register's rows as it does the denylist's. No TIN, no SNILS, no
+            -- date of birth: the register of foreign agents carries them, and a
+            -- footnote needs a name, not an identity.
+            CREATE TABLE IF NOT EXISTS policy_names (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              register TEXT NOT NULL,
+              entry_ref TEXT NOT NULL,
+              entity_kind TEXT NOT NULL,
+              name TEXT NOT NULL,
+              normalized TEXT NOT NULL,
+              form TEXT NOT NULL DEFAULT 'register',
+              mark_kind TEXT,
+              included_on TEXT,
+              excluded_on TEXT,
+              status TEXT NOT NULL DEFAULT 'active',
+              added_at TEXT NOT NULL,
+              added_by TEXT NOT NULL,
+              removed_at TEXT,
+              UNIQUE(register, entry_ref, normalized)
+            );
+
+            -- One row per synchronisation of a register (07 §7.2, I-D11): what
+            -- was read, whether it was applied, and the diff the administrator
+            -- gets by mail. 'refused' is the guard -- an empty or sharply shrunk
+            -- list is not applied and the previous one stays in force. The
+            -- newest successful row of a mandatory register is its freshness:
+            -- none for 72 hours closes search, the loading of pages and the
+            -- polling of feeds. Kept 90 days.
+            CREATE TABLE IF NOT EXISTS policy_sync_runs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              register TEXT NOT NULL,
+              started_at TEXT NOT NULL,
+              finished_at TEXT,
+              status TEXT NOT NULL,
+              source_url TEXT,
+              source_updated_at TEXT,
+              content_sha256 TEXT,
+              entries_read INTEGER,
+              entries_in_force INTEGER,
+              added INTEGER,
+              removed INTEGER,
+              diff_json TEXT NOT NULL DEFAULT '{}',
+              error TEXT,
+              notified_at TEXT
+            );
+
+            -- The journal of decisions on topics (07 §1.7, POL-01..POL-10):
+            -- every verdict of level T with its votes and dictionary hits, every
+            -- decision of the administrator, every dispute; kept twelve months.
+            -- Appended, never rewritten, with the one exception the policy
+            -- makes: `input_text`, the raw input of a topic that was refused and
+            -- so never saved, is cleared after 90 days, and the category, the
+            -- codes and `input_sha256` stay (POL-03). `decision_id` is the
+            -- number a refusal shows for a dispute; `refers_to` -- the decision
+            -- this one answers (a review of a dispute, a dispute of a refusal).
+            -- The votes, the dictionary hits and the `rationale_admin` inside
+            -- `votes_json` are the administrator's: a moderator is shown a
+            -- category and a reason text (topic-brief-v1).
+            CREATE TABLE IF NOT EXISTS policy_decisions (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              decision_id TEXT NOT NULL UNIQUE,
+              created_at TEXT NOT NULL,
+              account_id TEXT NOT NULL,
+              topic_slug TEXT,
+              brief_version INTEGER,
+              kind TEXT NOT NULL,
+              trigger TEXT,
+              policy_version INTEGER NOT NULL,
+              tier TEXT,
+              primary_code TEXT,
+              codes_json TEXT NOT NULL DEFAULT '[]',
+              outcome TEXT NOT NULL,
+              votes_json TEXT NOT NULL DEFAULT '[]',
+              dictionary_json TEXT NOT NULL DEFAULT '[]',
+              conditions_json TEXT NOT NULL DEFAULT '[]',
+              actor TEXT NOT NULL,
+              comment TEXT,
+              refers_to TEXT,
+              input_sha256 TEXT,
+              input_text TEXT
+            );
+
+            -- The journal of the open web (07 §5.4, R-D42, ADR-D03 item 8): one
+            -- row per search query -- the Search API, Wordstat, and the GNews
+            -- query of v1 behind the Q gates (R-D19) -- and one per page load,
+            -- with the decisions of the gates. It is the evidence under article
+            -- 13.53 of the Code of Administrative Offences that nothing was
+            -- searched for on purpose, which is why it lives in this file,
+            -- inside the backup, and is never aggregated: twelve months, for the
+            -- administrator only. Feed polls, robots.txt and catalogue probes go
+            -- to `fetch_log` of the search file instead (ADR-D03).
+            --
+            -- What a row holds and what it never holds: the owner's id and the
+            -- versions of the brief and the policy, never the brief; the query
+            -- as it was sent or refused, because the query is the evidence;
+            -- for a page, `url_sha256` and never the URL -- a page dropped at
+            -- Q8 leaves its hash and category (07 §5.3). `gates_json` -- each
+            -- gate that ran and its answer; `gate_mode` -- 'enforce', or 'log'
+            -- for the GNews queries before their dry run. Nothing here reaches
+            -- /readyz or a job's error (I-D12).
+            CREATE TABLE IF NOT EXISTS discovery_queries (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              created_at TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              channel TEXT NOT NULL,
+              purpose TEXT NOT NULL,
+              account_id TEXT NOT NULL,
+              topic_slug TEXT,
+              brief_version INTEGER,
+              policy_version INTEGER NOT NULL,
+              run_id TEXT,
+              operation_id TEXT,
+              query_text TEXT,
+              params_json TEXT NOT NULL DEFAULT '{}',
+              url_sha256 TEXT,
+              gate_mode TEXT NOT NULL DEFAULT 'enforce',
+              gates_json TEXT NOT NULL DEFAULT '{}',
+              outcome TEXT NOT NULL,
+              results INTEGER,
+              dropped INTEGER,
+              http_status INTEGER,
+              robots TEXT,
+              material TEXT,
+              error TEXT
+            );
             """
         )
         # `body_en` is nullable on purpose: legacy rows created before the
@@ -862,6 +1092,69 @@ class Database:
         self.conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_weekly_summaries_owner_week "
             "ON weekly_summaries(owner_account_id, week_key)"
+        )
+        # Schema S1 of Discovery v2 (the tables above). A topic has one version
+        # in force at most: a second 'active' row would let an edit awaiting
+        # approval go out beside the approved version, so the database refuses
+        # it rather than leave the choice to whichever reader comes first.
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_topic_briefs_in_force "
+            "ON topic_briefs(account_id, topic_slug) WHERE state = 'active'"
+        )
+        # The administrator's queue -- the topics awaiting approval, across
+        # owners, oldest first.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_topic_briefs_state "
+            "ON topic_briefs(state, created_at)"
+        )
+        # Level S asks "is this address excluded" per candidate, which the
+        # UNIQUE constraint serves (address first); synchronisation diffs a
+        # register's entries in force against the list it has just read.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_denylist_register "
+            "ON policy_denylist(register, status)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_names_normalized "
+            "ON policy_names(normalized)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_names_register "
+            "ON policy_names(register, status)"
+        )
+        # Freshness is the newest successful run of each register (I-D11);
+        # the purge drops runs older than 90 days by their start.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_sync_runs_register "
+            "ON policy_sync_runs(register, finished_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_sync_runs_started "
+            "ON policy_sync_runs(started_at)"
+        )
+        # The two journals are read by owner and topic -- a topic's history, a
+        # day's refusals of one owner (POL-08), a month's disputes (POL-06), a
+        # brief's queries -- and purged by age; the query journal is also read
+        # by run, the trace of a day's search.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_decisions_owner "
+            "ON policy_decisions(account_id, topic_slug, created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_decisions_created "
+            "ON policy_decisions(created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_queries_owner "
+            "ON discovery_queries(account_id, topic_slug, created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_queries_created "
+            "ON discovery_queries(created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_queries_run "
+            "ON discovery_queries(run_id)"
         )
         self.conn.commit()
         self._ensure_column("usage_rates", "created_by", "TEXT")

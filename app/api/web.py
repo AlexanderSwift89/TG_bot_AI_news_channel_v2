@@ -178,5 +178,11 @@ def readiness(
     # far behind its `last_started_at` is hung, one whose marks are old is dead.
     # Anyone can read this route, so a mark is a time, a number or the class
     # of a failure, never the text of an exception (`PeriodicJob`).
+    #
+    # `registers` -- whether the synchronisation of the topic policy's
+    # registers is on, and `ok` or `stale` for each mandatory register (I-D11
+    # of docs/discovery/stage2/plan.md): codes, from memory, so the probe
+    # never waits for a writer that holds `db.lock` (I-D12).
     service.db.conn.execute("SELECT 1").fetchone()
-    return {"status": "ok", "jobs": jobs}
+    registers = service.register_freshness.report(sync_enabled=service.settings.policy_sync_enabled)
+    return {"status": "ok", "jobs": jobs, "registers": registers}

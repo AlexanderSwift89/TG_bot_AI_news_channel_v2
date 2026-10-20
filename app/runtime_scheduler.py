@@ -1,8 +1,10 @@
 """The background duties of the service, each on its own thread, each leaving marks.
 
-Three duties: delivering due surface publications, checking the price lists,
-and the editorial tick (SLA, due publications, the day's draft, the Sunday
-digest). They used to share one thread and run in turn, which meant a tick
+Four duties: delivering due surface publications, checking the price lists,
+the editorial tick (SLA, due publications, the day's draft, the Sunday
+digest), and the turn of Discovery v2 (`app/discovery/job.py`: the policy's
+registers now, the search of a topic from wave 2 on). They used to share one
+thread and run in turn, which meant a tick
 busy for the minutes a generation takes -- or hung on a socket -- delayed a
 Telegram delivery by as much; and the loop kept no record of itself, so a
 hung thread inside a live process looked exactly like a quiet one.
@@ -102,13 +104,19 @@ class PeriodicJob:
 
 
 class SchedulerRuntime:
-    """The three jobs of the service, started and stopped together.
+    """The four jobs of the service, started and stopped together.
 
     The surface dispatch and the price check are network round trips; the
-    tick holds the generator lock for the length of a generation. On separate
-    threads none of them waits for another, and every one of them keeps
-    `db.lock` for its reads and writes only (`tests/test_lock_contention.py`,
-    `tests/test_surface_lock_contention.py`).
+    tick holds the generator lock for the length of a generation; the
+    `discovery` job reads the registers of the topic policy, and from wave 2
+    on runs the search of a topic, outside both locks. On separate threads
+    none of them waits for another, and every one of them keeps `db.lock` for
+    its reads and writes only (`tests/test_lock_contention.py`,
+    `tests/test_surface_lock_contention.py`, `tests/test_discovery_job.py`).
+
+    `discovery` is registered whatever the switches of Discovery v2 say: the
+    registers, the retention and the polling of what was paid for are its
+    duties at every step of a rollback (ADR-D01 item 3; plan §2.4, §6).
     """
 
     def __init__(self, service: AINewsService, interval_seconds: float) -> None:
@@ -118,6 +126,7 @@ class SchedulerRuntime:
             PeriodicJob("surface_dispatch", service.surfaces.dispatch_due, interval_seconds),
             PeriodicJob("price_check", service.sync_usage_rates_if_due, interval_seconds),
             PeriodicJob("editorial_tick", service.run_scheduler_tick, interval_seconds),
+            PeriodicJob("discovery", service.run_discovery_turn, interval_seconds),
         )
 
     def start(self) -> None:

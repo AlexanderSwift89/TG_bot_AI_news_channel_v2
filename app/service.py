@@ -49,6 +49,11 @@ from app.dedup import (
     unique_news_items,
 )
 from app.digest_desk import DigestDesk
+from app.discovery.brief import BriefDesk
+from app.discovery.job import DiscoveryJob
+from app.discovery.policy.freshness import RegisterFreshness
+from app.discovery.policy.gnews import GnewsGuard
+from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
 from app.edition import AI_EDITION
@@ -250,6 +255,25 @@ class AINewsService:
         # were last synced, when the journal was last pruned, the exchange rate
         # a budget in roubles is measured with.
         self.runtime_settings = RuntimeSettingsStore(db)
+        # Discovery v2 (docs/discovery/stage2/plan.md §2.4): how fresh the
+        # policy's mandatory registers are, in memory for `/readyz` and the
+        # gates (I-D11), and the fourth background job that keeps them.
+        self.register_freshness = RegisterFreshness(db)
+        self.discovery_job = DiscoveryJob(self)
+        # The gates of the topic policy on the GNews query of a v1 day
+        # (step DS-1.4, decision R-D19), in the mode the operator set.
+        self.gnews_guard = GnewsGuard(db, self.register_freshness)
+        # Level T of the topic policy (step DS-1.5): the dictionaries over the
+        # rubrics of v1 -- each save of a plan, each day's rubric, the pass
+        # below -- and the two votes over a topic of v2, sent through the
+        # direct transport (gate Q5) and never «разрешено» while a register
+        # above is stale (I-D11).
+        self.topic_level = TopicLevel(self)
+        # The briefs of topics (step DS-1.6): parsed from the owner's words,
+        # kept by version with their verdicts in `topic_briefs`, the niche's
+        # edition for a moderator's prompts (U-12), and the reclassification
+        # the `discovery` job runs after a new policy version (POL-07).
+        self.briefs = BriefDesk(self, topic_level=self.topic_level)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -283,6 +307,10 @@ class AINewsService:
         self._bootstrap_moderator_account()
         self._adopt_ownerless_material()
         self._seed_moderator_topic_plans()
+        # Every plan in force through the dictionaries of the topic policy: a
+        # rubric saved before they checked it, and found forbidden now, is
+        # journalled and reported once (clarification U-4).
+        self.topic_level.run_plan_pass()
         # The administrator's settings are what the generator starts with, as
         # before. Every generation re-applies its own owner's (`owner_generation`),
         # so this is the state of an idle process rather than a promise.
@@ -458,9 +486,25 @@ class AINewsService:
             seed_topics_from_config=owner_account_id in (None, self.admin_account_id),
             # And for the niche of the prompts: the administrator's is AI, the
             # one this service has always written for; a moderator's prompts
-            # name the rubric of the day until a brief gives them a niche
-            # (step DS-0.7b, clarification У-5).
-            edition=AI_EDITION if owner_account_id in (None, self.admin_account_id) else None,
+            # name the rubric of the day until the brief of their niche may go
+            # out, and then the niche (step DS-0.7b, clarification У-5; step
+            # DS-1.6, U-12). A niche brief that comes into force or loses it
+            # drops this set, so the next generation reads it again.
+            edition=(
+                AI_EDITION
+                if owner_account_id in (None, self.admin_account_id)
+                else self.briefs.edition_for(owner_account_id)
+            ),
+            # Every rubric a save adds or changes passes the dictionaries of the
+            # topic policy first; a forbidden one refuses the save (U-4).
+            plan_check=lambda plan, previous, actor: self.topic_level.check_plan(
+                owner_account_id, plan, previous, actor=actor
+            ),
+            # And for the top-up of a short day with other AI material: the
+            # administrator's niche is AI, nobody else's is assumed to be --
+            # the administrator switches it on for an owner who wants it
+            # (step DS-0b.2, decision R-D41).
+            default_ai_top_up=owner_account_id in (None, self.admin_account_id),
         )
         editorial.load()
         return editorial
@@ -601,6 +645,13 @@ class AINewsService:
                 owner != self.admin_account_id and not editorial.daily_schedule_enabled
             ):
                 return None
+        if error is not None and error.startswith(TOPIC_SUSPENDED_DETAIL):
+            # The same for a suspended rubric: history as soon as today's
+            # rubric of the plan may run -- edited, replaced in the schedule,
+            # or allowed by a new policy version (clarification U-4).
+            today = datetime.now(tz=ZoneInfo(self.settings.timezone)).date().isoformat()
+            if self.topic_level.suspension(owner, self.resolve_topic_for_date(today, owner)) is None:
+                return None
         return error
 
     @property
@@ -617,6 +668,11 @@ class AINewsService:
         """The daily price check. Called from the scheduler loop, outside the tick."""
 
         return usage_rate_sync.check_if_due(self.db, self.settings, now=now, lock=self.db.lock)
+
+    def run_discovery_turn(self) -> dict[str, object]:
+        """One turn of the `discovery` job (`app/discovery/job.py`), on its own thread, outside both locks."""
+
+        return self.discovery_job.run_turn()
 
     def sync_usage_rates(self, *, actor: str) -> list[usage_rate_sync.RateCheck]:
         """The price check on demand, from the console."""
@@ -950,15 +1006,27 @@ class AINewsService:
         # First: an empty plan asks no source for anything.
         self._require_topics(owner_account_id)
         topic = self.resolve_topic_for_date(scheduled_post_date, owner_account_id)
+        # Nor does a rubric the topic policy suspended: neither the feeds nor
+        # GNews hear of it (clarification U-4, I-D4).
+        self.topic_level.refuse_if_suspended(owner_account_id, topic)
         gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
-        rss_items = self.sources.fetch_rss(self.settings.rss_urls)
+        rss_items = self.sources.fetch_rss(self.editorial_for(owner_account_id).day_feeds)
         source_warnings = list(self.sources.fetch_warnings)
-        gnews_items = self.sources.fetch_gnews(
-            self.settings.gnews_api_key,
+        # Gates Q3(a)-(d) and Q6 of the topic policy (step DS-1.4, R-D19): in
+        # `log` the query leaves as it always did and the decision is
+        # journaled; in `enforce` a blocked one does not leave at all.
+        gnews_items, gnews_warnings = self.gnews_guard.fetch(
+            owner=owner_account_id or self.admin_account_id or "",
+            topic=topic,
             query=gnews_query,
+            send=self._send_gnews,
+            # `SourceClient.fetch_gnews` asks GNews with a key or with the
+            # real provider, and reads its offline corpus otherwise.
+            external=bool(self.settings.gnews_api_key) or self.settings.source_provider == "real",
+            params={"lang": self.settings.gnews_language, "max": self.settings.gnews_max_items},
         )
-        source_warnings.extend(self.sources.fetch_warnings)
+        source_warnings.extend(gnews_warnings)
         return self.ingest_and_prepare(
             rss_items + gnews_items,
             scheduled_post_date=scheduled_post_date,
@@ -971,6 +1039,12 @@ class AINewsService:
             extra_metadata=extra_metadata,
             fallback_image_url=fallback_image_url,
         )
+
+    def _send_gnews(self, query: str) -> tuple[list[RawNewsItem], list[str]]:
+        """One GNews query, as the day of v1 has always sent it: its items and the client's warnings."""
+
+        items = self.sources.fetch_gnews(self.settings.gnews_api_key, query=query)
+        return items, list(self.sources.fetch_warnings)
 
     @generating
     def ingest_and_prepare(
@@ -1418,6 +1492,16 @@ class AINewsService:
                     self._pipeline_errors[owner] = EMPTY_PLAN_DETAIL
                     result["action"] = "no_topics"
                     return result
+                topic = self.resolve_topic_for_date(today.isoformat(), owner)
+                suspension = self.topic_level.suspension(owner, topic)
+                if suspension is not None:
+                    # The day's rubric is one the topic policy suspended: the
+                    # same answer as an empty plan -- said on this desk, the
+                    # pass's generation left to the next owner, no source asked
+                    # (clarification U-4).
+                    self._pipeline_errors[owner] = suspended_detail(topic, suspension.primary)
+                    result["action"] = "topic_suspended"
+                    return result
                 if not allow_generation:
                     # Somebody else's day is being generated on this pass.
                     result["action"] = "daily_generation_deferred"
@@ -1558,6 +1642,9 @@ class AINewsService:
             if not (allow_skipped_day and decision.allows_manual_post):
                 raise ValueError(f"daily post is not scheduled for {post_date}")
             manual_day = True
+        # A rubric the topic policy suspended is refused here as well, before
+        # the budget, the job and the sources (clarification U-4).
+        self.topic_level.refuse_if_suspended(owner, self.resolve_topic_for_date(post_date, owner))
         previous_draft_id = self._existing_daily_draft(post_date, owner)
         if one_off is not None and remember_body_length:
             # Saved before the run: `owner_generation` then applies it like any
