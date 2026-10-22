@@ -31,7 +31,7 @@ from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL
 from app.dossier import dossier_record
 from app.knowledge import knowledge_record
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
-from app.policy_marks import material_marks, with_marks
+from app.policy_marks import edition_marks, policy_notes_view, with_marks
 from app.service import AINewsService
 from app.time_utils import format_local_datetime
 from app.topic_plan import EMPTY_PLAN_DETAIL
@@ -117,19 +117,22 @@ class Serializers:
         return links
 
     @staticmethod
-    def public_edition(text: str | None, source_links: list[dict[str, str]], language: str) -> str | None:
+    def public_edition(text: str | None, metadata: dict[str, str], language: str) -> str | None:
         """One language edition of a material as a reader gets it.
 
         The footnote on an organisation from the registers follows the text
         (`app/policy_marks.py`, decision R-D46): put in here, at output, so the
         site in both languages and the channel showcase carry it however old
-        the stored text is, and nobody can edit it away. A text that names
-        nobody comes back as stored, byte for byte.
+        the stored text is. It is due when the text names the organisation --
+        a source's headline does not count -- and it is the moderator's own
+        version when they saved one in the edit form (decision 21). A text that
+        names nobody, with no version of the moderator's, comes back as
+        stored, byte for byte.
         """
 
         if not text:
             return text
-        return with_marks(text, material_marks(text, source_links, language=language))
+        return with_marks(text, edition_marks(text, language=language, metadata=metadata))
 
     def moderation_label(self, state: str) -> str:
         labels = {
@@ -224,8 +227,8 @@ class Serializers:
             "title": self.build_title(row["body_ru"]),
             "title_ru": self.build_title(row["body_ru"]),
             "title_en": self.build_title(body_en, "en") if body_en else None,
-            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
-            "body_en": self.public_edition(body_en, source_links, "en"),
+            "body_ru": self.public_edition(row["body_ru"], metadata, "ru"),
+            "body_en": self.public_edition(body_en, metadata, "en"),
             "image_url": image_url,
             "source_links": source_links,
             "post_date": post_date,
@@ -330,6 +333,10 @@ class Serializers:
             "text_guidance": metadata.get("moderator_text_guidance"),
             "image_guidance": metadata.get("moderator_image_guidance"),
             "image_prompt_override": metadata.get("moderator_image_prompt"),
+            # The footnotes on organisations from the registers each edition
+            # closes with, whose they are and what they leave out: the edit
+            # form shows and corrects them (`policy-notes-editable-v1`).
+            "policy_notes": policy_notes_view(row["body_ru"], draft_body_en, metadata),
             "manual_edit_at": metadata.get("manual_edit_at"),
             "manual_edit_by": metadata.get("manual_edit_by"),
             "manual_edit_count": metadata.get("manual_edit_count"),
@@ -537,8 +544,8 @@ class Serializers:
             "week_key": row["week_key"],
             "window_start": window_start,
             "window_end": window_end,
-            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
-            "body_en": self.public_edition(body_en, source_links, "en"),
+            "body_ru": self.public_edition(row["body_ru"], metadata, "ru"),
+            "body_en": self.public_edition(body_en, metadata, "en"),
             "image_url": image_url,
             "source_links": source_links,
             "published_at": row["created_at"],
@@ -572,7 +579,7 @@ class Serializers:
             "kind": ENTITY_DIGEST if is_digest else ENTITY_POST,
             "anchor": row["anchor"],
             "title": digest_headline(row["body_ru"]) if is_digest else self.build_title(row["body_ru"]),
-            "body_ru": self.public_edition(row["body_ru"], source_links, "ru"),
+            "body_ru": self.public_edition(row["body_ru"], metadata, "ru"),
             "image_url": image_url,
             "source_links": source_links,
             "post_date": None if is_digest else row["post_date"],
@@ -657,6 +664,7 @@ class Serializers:
             "text_guidance": metadata.get("moderator_text_guidance"),
             "image_guidance": metadata.get("moderator_image_guidance"),
             "image_prompt_override": metadata.get("moderator_image_prompt"),
+            "policy_notes": policy_notes_view(digest_body_ru, digest_body_en, metadata),
             "manual_edit_at": metadata.get("manual_edit_at"),
             "manual_edit_by": metadata.get("manual_edit_by"),
             "manual_edit_count": metadata.get("manual_edit_count"),

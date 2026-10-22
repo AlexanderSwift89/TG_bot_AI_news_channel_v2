@@ -239,6 +239,11 @@
 - Действие `edit` доступно там же, где `review`, включая опубликованный и скрытый пост.
   Недельный дайджест несёт тот же контракт через `POST /api/moderation/digests/{week_key}/edit`
   и `weekly_summaries.metadata_json` (см. 4.2c).
+- **WHEN** модератор передал `policy_notes_ru` или `policy_notes_en` (сноски издания об
+  организациях из перечней, по строке на сноску) или `policy_notes_*_auto`,
+  **THEN** копии издания несут его вариант, а `_auto` возвращает сноски сервису; сноска в текст не
+  пишется, вариант живёт в `metadata_json` (`moderator_policy_notes_ru`, `_en`). Правило — change
+  `policy-notes-editable-v1`, решение владельца 21.
 
 ### 4.2c Правки модератора в недельном дайджесте
 

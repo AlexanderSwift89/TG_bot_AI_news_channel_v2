@@ -25,6 +25,7 @@ from app.leads import (
     UTM_MAX_VALUE_LENGTH,
     UTM_SOURCES,
 )
+from app.policy_marks import MAX_POLICY_NOTES_CHARS
 from app.service import MAX_MANUAL_BODY_CHARS, MAX_MANUAL_REVIEW_ROUNDS, MAX_MODERATOR_NOTE_CHARS
 
 # Every free-text field the console sends has a bound here, not only a
@@ -130,6 +131,12 @@ class DraftEditRequest(ModerationActionRequest):
     `run_review` sends the saved text through the author/editor/fact-check loop,
     and `regenerate_image` rebuilds the cover. Both run after the text is stored,
     so both see the corrections and the instructions from this same request.
+
+    The footnotes on organisations from the registers follow the same rule as
+    a recommendation (`policy-notes-editable-v1`): `policy_notes_ru` or `_en`
+    -- one footnote per line -- is what that edition's copies carry from now
+    on, `""` removes them, `null` leaves them as they are; `_auto` hands them
+    back to the service, which words them from the text again.
     """
 
     body_ru: str | None = Field(default=None, max_length=MAX_MANUAL_BODY_CHARS)
@@ -137,9 +144,27 @@ class DraftEditRequest(ModerationActionRequest):
     text_guidance: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
     image_guidance: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
     image_prompt: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
+    policy_notes_ru: str | None = Field(default=None, max_length=MAX_POLICY_NOTES_CHARS)
+    policy_notes_en: str | None = Field(default=None, max_length=MAX_POLICY_NOTES_CHARS)
+    policy_notes_ru_auto: bool = False
+    policy_notes_en_auto: bool = False
     run_review: bool = False
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
     regenerate_image: bool = False
+
+    def policy_notes_edits(self) -> dict[str, str | None]:
+        """The editions whose footnotes this save touches: their lines, or `None` for the service's."""
+
+        edits: dict[str, str | None] = {}
+        for language, notes, automatic in (
+            ("ru", self.policy_notes_ru, self.policy_notes_ru_auto),
+            ("en", self.policy_notes_en, self.policy_notes_en_auto),
+        ):
+            if automatic:
+                edits[language] = None
+            elif notes is not None:
+                edits[language] = notes
+        return edits
 
 
 class LeadRequest(BaseModel):

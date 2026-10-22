@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import date
 from typing import Any
@@ -60,6 +60,7 @@ from app.material import (
     resolve_source_links_json,
 )
 from app.models import DraftState, SourceLink
+from app.policy_marks import apply_policy_notes, clean_policy_notes_edits, policy_notes_view
 from app.state_machine import actions_for_publication, normalize_state, transition_state
 from app.surface_service import SurfaceService
 from app.time_utils import utc_now_naive
@@ -948,6 +949,7 @@ class DigestDesk:
         text_guidance: str | None = None,
         image_guidance: str | None = None,
         image_prompt: str | None = None,
+        policy_notes: Mapping[str, str | None] | None = None,
         run_review: bool = False,
         rounds: int = 1,
         regenerate_image: bool = False,
@@ -955,10 +957,10 @@ class DigestDesk:
     ) -> dict[str, object]:
         """Moderator corrections to a weekly digest, the counterpart of `edit_draft`.
 
-        The digest has no `post_drafts` row: instructions live on
-        `weekly_summaries.metadata_json` under the same keys a daily post uses.
-        Public APIs read that same row, so a published digest shows the edit
-        without a second table to keep in step.
+        The digest has no `post_drafts` row: instructions and the moderator's
+        footnotes live on `weekly_summaries.metadata_json` under the same keys
+        a daily post uses. Public APIs read that same row, so a published
+        digest shows the edit without a second table to keep in step.
         """
         if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
             raise ValueError(
@@ -987,6 +989,7 @@ class DigestDesk:
         text_guidance = clean_moderator_note(text_guidance, field="text_guidance")
         image_guidance = clean_moderator_note(image_guidance, field="image_guidance")
         image_prompt = clean_moderator_note(image_prompt, field="image_prompt")
+        notes_edits = clean_policy_notes_edits(policy_notes)
 
         stored_ru = str(row["body_ru"] or "")
         stored_en = str(row["body_en"] or "")
@@ -1021,6 +1024,7 @@ class DigestDesk:
 
         final_ru = new_ru if body_changed else stored_ru
         final_en = new_en if translation_edited else (stored_en or None)
+        notes_changed = apply_policy_notes(metadata, notes_edits, {"ru": final_ru, "en": final_en})
         self.db.conn.execute(
             """
             UPDATE weekly_summaries
@@ -1060,6 +1064,7 @@ class DigestDesk:
         result.update(
             {
                 "body_changed": body_changed or bool(review and review.get("body_changed")),
+                "policy_notes_changed": notes_changed,
                 "review": review,
                 "review_error": review_error,
                 "translation_error": translation_error,
@@ -1092,7 +1097,9 @@ class DigestDesk:
             "text_guidance": str(metadata.get(TEXT_GUIDANCE_METADATA_KEY) or ""),
             "image_guidance": str(metadata.get(IMAGE_GUIDANCE_METADATA_KEY) or ""),
             "image_prompt": str(metadata.get(IMAGE_PROMPT_METADATA_KEY) or ""),
+            "policy_notes": policy_notes_view(row["body_ru"], row["body_en"], metadata),
             "body_changed": False,
+            "policy_notes_changed": False,
             "review": None,
             "review_error": "",
             "translation_error": "",

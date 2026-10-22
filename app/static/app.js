@@ -184,6 +184,12 @@ const editBodyEn = document.getElementById("editBodyEn");
 const editTextGuidance = document.getElementById("editTextGuidance");
 const editImageGuidance = document.getElementById("editImageGuidance");
 const editImagePrompt = document.getElementById("editImagePrompt");
+const editPolicyNotesRu = document.getElementById("editPolicyNotesRu");
+const editPolicyNotesEn = document.getElementById("editPolicyNotesEn");
+const editPolicyNotesRuReset = document.getElementById("editPolicyNotesRuReset");
+const editPolicyNotesEnReset = document.getElementById("editPolicyNotesEnReset");
+const editPolicyNotesRuState = document.getElementById("editPolicyNotesRuState");
+const editPolicyNotesEnState = document.getElementById("editPolicyNotesEnState");
 const editRunReview = document.getElementById("editRunReview");
 const editRegenerateImage = document.getElementById("editRegenerateImage");
 const editSaveBtn = document.getElementById("editSaveBtn");
@@ -227,6 +233,12 @@ const digestEditBodyEn = document.getElementById("digestEditBodyEn");
 const digestEditTextGuidance = document.getElementById("digestEditTextGuidance");
 const digestEditImageGuidance = document.getElementById("digestEditImageGuidance");
 const digestEditImagePrompt = document.getElementById("digestEditImagePrompt");
+const digestEditPolicyNotesRu = document.getElementById("digestEditPolicyNotesRu");
+const digestEditPolicyNotesEn = document.getElementById("digestEditPolicyNotesEn");
+const digestEditPolicyNotesRuReset = document.getElementById("digestEditPolicyNotesRuReset");
+const digestEditPolicyNotesEnReset = document.getElementById("digestEditPolicyNotesEnReset");
+const digestEditPolicyNotesRuState = document.getElementById("digestEditPolicyNotesRuState");
+const digestEditPolicyNotesEnState = document.getElementById("digestEditPolicyNotesEnState");
 const digestEditRunReview = document.getElementById("digestEditRunReview");
 const digestEditRegenerateImage = document.getElementById("digestEditRegenerateImage");
 const digestEditSaveBtn = document.getElementById("digestEditSaveBtn");
@@ -2378,6 +2390,7 @@ function updateActionButtons(draft) {
   const editDisabled = actionInFlight || overview || !actions.has("edit");
   [
     editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
+    editPolicyNotesRu, editPolicyNotesEn, editPolicyNotesRuReset, editPolicyNotesEnReset,
     editRunReview, editRegenerateImage,
   ].forEach((node) => {
     node.disabled = editDisabled;
@@ -5021,7 +5034,7 @@ function renderDraftDetails(draft) {
   const draftEdition = localizedBody(draft);
   renderEditorialText(
     document.getElementById("draftBody"),
-    draftEdition.text,
+    editionWithPolicyNotes(draft, draftEdition),
     POST_LEAD_LINES,
   );
   renderTranslationNotice(draft);
@@ -11458,6 +11471,45 @@ function setEditStatus(message, isError = false) {
   }
 }
 
+// One edition's footnotes as a save sends them (`policy-notes-editable-v1`):
+// handed back to the service (`auto`), sent as typed when they changed -- an
+// emptied field removes them -- or left out when untouched, like a
+// recommendation (`noteFieldForSave`).
+function policyNotesForSave(value, stored, reset) {
+  if (reset) return { notes: null, auto: true };
+  const next = String(value || "").trim();
+  return { notes: next === String(stored || "").trim() ? null : next, auto: false };
+}
+
+// The footnotes of one edition as the server describes them: the lines in
+// force, the service's own, whether the moderator's version is in force, and
+// the service's footnotes on organisations that version leaves out.
+function policyNotesOf(item, language) {
+  const notes = item && item.policy_notes ? item.policy_notes[language] : null;
+  return {
+    text: String((notes && notes.text) || ""),
+    automatic: String((notes && notes.automatic) || ""),
+    manual: Boolean(notes && notes.manual),
+    missing: notes && Array.isArray(notes.missing) ? notes.missing : [],
+  };
+}
+
+// The edition as the site shows it: the footnotes on organisations from the
+// registers close the text, a paragraph each, and a line the text already
+// carries is not repeated (`app/policy_marks.py`, `edition_marks`). They are
+// the shown edition's: a Russian-only record read in English shows the
+// Russian text with the Russian footnotes.
+function editionWithPolicyNotes(item, edition) {
+  const text = String((edition && edition.text) || "");
+  if (!text) return text;
+  const english = edition.fallback ? currentLanguage !== "en" : currentLanguage === "en";
+  const lines = policyNotesOf(item, english ? "en" : "ru").text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !text.includes(line));
+  return lines.length ? `${text}\n\n${lines.join("\n\n")}` : text;
+}
+
 function createCorrectionEditor(config) {
   const fields = config.fields;
   const hintKey = config.hintKey || "edit.hint";
@@ -11469,6 +11521,14 @@ function createCorrectionEditor(config) {
   let coverHistoryItems = null;
   let savedCoverImageId = null;
   let pendingCoverImageId = null;
+  // «Вернуть автоматическую» pressed and not yet saved, per edition.
+  const notesReset = { ru: false, en: false };
+
+  function notesParts(language) {
+    return language === "en"
+      ? { field: fields.notesEn, reset: fields.notesEnReset, state: fields.notesEnState }
+      : { field: fields.notesRu, reset: fields.notesRuReset, state: fields.notesRuState };
+  }
 
   function setStatus(message, isError = false) {
     fields.status.textContent = message;
@@ -11486,6 +11546,10 @@ function createCorrectionEditor(config) {
       // turn a machine-written prompt into a moderator override the moment the
       // form was saved -- silently pinning every later cover to it.
       imagePrompt: String((draft && draft.image_prompt_override) || ""),
+      // The footnotes each edition closes with, the service's or the
+      // moderator's, one per line: what the copies carry now.
+      notesRu: policyNotesOf(draft, "ru").text,
+      notesEn: policyNotesOf(draft, "en").text,
     };
   }
 
@@ -11496,6 +11560,8 @@ function createCorrectionEditor(config) {
       textGuidance: fields.textGuidance.value,
       imageGuidance: fields.imageGuidance.value,
       imagePrompt: fields.imagePrompt.value,
+      notesRu: fields.notesRu.value,
+      notesEn: fields.notesEn.value,
     };
   }
 
@@ -11505,6 +11571,50 @@ function createCorrectionEditor(config) {
     fields.textGuidance.value = snapshot.textGuidance;
     fields.imageGuidance.value = snapshot.imageGuidance;
     fields.imagePrompt.value = snapshot.imagePrompt;
+    fields.notesRu.value = snapshot.notesRu;
+    fields.notesEn.value = snapshot.notesEn;
+    notesReset.ru = false;
+    notesReset.en = false;
+  }
+
+  // The line under each footnote field says whose the footnotes are and, when
+  // the moderator's version leaves out an organisation the text names, which
+  // footnote the service would set. A warning, not an error: removing a
+  // footnote is the moderator's decision (decision 21; guide §2.4).
+  function renderNotesState(draft) {
+    const target = draft === undefined ? config.getMaterial() : draft;
+    ["ru", "en"].forEach((language) => {
+      const parts = notesParts(language);
+      const notes = policyNotesOf(target, language);
+      let message = "";
+      let warning = false;
+      if (!target) {
+        message = "";
+      } else if (notesReset[language]) {
+        message = t("edit.policyNotesResetPending");
+      } else if (notes.manual && notes.missing.length) {
+        message = t("edit.policyNotesMissing", { notes: notes.missing.join(" ") });
+        warning = true;
+      } else if (notes.manual) {
+        message = t("edit.policyNotesManual");
+      } else {
+        message = t(notes.automatic ? "edit.policyNotesAuto" : "edit.policyNotesNone");
+      }
+      parts.state.textContent = message;
+      parts.state.classList.toggle("is-warning", warning);
+      parts.reset.classList.toggle("hidden", !(target && notes.manual && !notesReset[language]));
+    });
+  }
+
+  // «Вернуть автоматическую»: the field shows the service's footnotes again,
+  // and the save hands the edition back to the service.
+  function resetNotes(language) {
+    const draft = config.getMaterial();
+    notesParts(language).field.value = policyNotesOf(draft, language).automatic;
+    notesReset[language] = true;
+    renderNotesState(draft);
+    setStatus(t("edit.policyNotesResetPending"));
+    syncEditSaveState(draft);
   }
 
   function coverSelectionIsDirty() {
@@ -11524,7 +11634,7 @@ function createCorrectionEditor(config) {
       (key) => current[key] !== editFormSnapshot[key],
     );
     const togglesDirty = fields.runReview.checked || fields.regenerateImage.checked;
-    return fieldsDirty || togglesDirty;
+    return fieldsDirty || togglesDirty || notesReset.ru || notesReset.en;
   }
 
   function syncEditSaveState(draft) {
@@ -11562,6 +11672,7 @@ function createCorrectionEditor(config) {
     }
     editFormDraftId = draftId;
     editFormSnapshot = snapshot;
+    renderNotesState(draft);
     // Redraw what is already known before the request goes out, so a refresh
     // after a cover switch does not blank the gallery for a round trip.
     renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
@@ -11825,6 +11936,8 @@ function createCorrectionEditor(config) {
       setStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
       return;
     }
+    const notesRu = policyNotesForSave(form.notesRu, snapshot.notesRu, notesReset.ru);
+    const notesEn = policyNotesForSave(form.notesEn, snapshot.notesEn, notesReset.en);
     const payload = {
       request_id: `${config.editRequestPrefix}-${Date.now()}`,
       comment_text: config.commentValue(),
@@ -11833,6 +11946,10 @@ function createCorrectionEditor(config) {
       text_guidance: noteFieldForSave(form.textGuidance, snapshot.textGuidance),
       image_guidance: noteFieldForSave(form.imageGuidance, snapshot.imageGuidance),
       image_prompt: noteFieldForSave(form.imagePrompt, snapshot.imagePrompt),
+      policy_notes_ru: notesRu.notes,
+      policy_notes_ru_auto: notesRu.auto,
+      policy_notes_en: notesEn.notes,
+      policy_notes_en_auto: notesEn.auto,
       run_review: runReview,
       rounds: parsedRounds.ok ? parsedRounds.value : 1,
       regenerate_image: fields.regenerateImage.checked,
@@ -11843,7 +11960,9 @@ function createCorrectionEditor(config) {
       payload.text_guidance,
       payload.image_guidance,
       payload.image_prompt,
-    ].some((value) => value !== null);
+      payload.policy_notes_ru,
+      payload.policy_notes_en,
+    ].some((value) => value !== null) || payload.policy_notes_ru_auto || payload.policy_notes_en_auto;
     const coverDirty = coverSelectionIsDirty();
     if (!touched && !runReview && !payload.regenerate_image && !coverDirty) {
       setStatus(t("edit.nothingToSave"), true);
@@ -11880,7 +11999,7 @@ function createCorrectionEditor(config) {
       const failed = data.ok === false;
       const summary = data.message
         || (needsEdit
-          ? t(data.body_changed ? "edit.saved" : "edit.savedNoChange")
+          ? t(data.body_changed ? "edit.saved" : (data.policy_notes_changed ? "edit.savedNotes" : "edit.savedNoChange"))
           : t("edit.coverSwitched"));
       setStatus(summary, failed);
       showToast(summary, failed ? "error" : "success");
@@ -11929,7 +12048,8 @@ function createCorrectionEditor(config) {
   function disableForm(disabled) {
     [
       fields.bodyRu, fields.bodyEn, fields.textGuidance, fields.imageGuidance,
-      fields.imagePrompt, fields.runReview, fields.regenerateImage,
+      fields.imagePrompt, fields.notesRu, fields.notesEn, fields.notesRuReset, fields.notesEnReset,
+      fields.runReview, fields.regenerateImage,
     ].forEach((node) => {
       node.disabled = disabled;
       node.setAttribute("aria-disabled", String(disabled));
@@ -11943,6 +12063,18 @@ function createCorrectionEditor(config) {
       fields.bodyRu, fields.bodyEn, fields.textGuidance, fields.imageGuidance, fields.imagePrompt,
     ].forEach((node) => {
       node.addEventListener("input", () => syncEditSaveState());
+    });
+    ["ru", "en"].forEach((language) => {
+      const parts = notesParts(language);
+      // Typing after «Вернуть автоматическую» makes the field the moderator's again.
+      parts.field.addEventListener("input", () => {
+        if (notesReset[language]) {
+          notesReset[language] = false;
+          renderNotesState();
+        }
+        syncEditSaveState();
+      });
+      parts.reset.addEventListener("click", () => resetNotes(language));
     });
     fields.runReview.addEventListener("change", () => syncEditSaveState());
     fields.regenerateImage.addEventListener("change", () => {
@@ -12361,7 +12493,7 @@ function renderDigestDetails(digest) {
   const digestEdition = localizedBody(digest);
   renderEditorialText(
     document.getElementById("digestBody"),
-    digestEdition.text
+    editionWithPolicyNotes(digest, digestEdition)
       || (digest.post_count ? t("digest.notBuilt") : t("digest.noPosts")),
     digestEdition.text ? DIGEST_LEAD_LINES : 0,
   );
@@ -15656,6 +15788,12 @@ draftEditor = createCorrectionEditor({
     textGuidance: editTextGuidance,
     imageGuidance: editImageGuidance,
     imagePrompt: editImagePrompt,
+    notesRu: editPolicyNotesRu,
+    notesEn: editPolicyNotesEn,
+    notesRuReset: editPolicyNotesRuReset,
+    notesEnReset: editPolicyNotesEnReset,
+    notesRuState: editPolicyNotesRuState,
+    notesEnState: editPolicyNotesEnState,
     runReview: editRunReview,
     regenerateImage: editRegenerateImage,
     saveBtn: editSaveBtn,
@@ -15698,6 +15836,12 @@ digestEditor = createCorrectionEditor({
     textGuidance: digestEditTextGuidance,
     imageGuidance: digestEditImageGuidance,
     imagePrompt: digestEditImagePrompt,
+    notesRu: digestEditPolicyNotesRu,
+    notesEn: digestEditPolicyNotesEn,
+    notesRuReset: digestEditPolicyNotesRuReset,
+    notesEnReset: digestEditPolicyNotesEnReset,
+    notesRuState: digestEditPolicyNotesRuState,
+    notesEnState: digestEditPolicyNotesEnState,
     runReview: digestEditRunReview,
     regenerateImage: digestEditRegenerateImage,
     saveBtn: digestEditSaveBtn,

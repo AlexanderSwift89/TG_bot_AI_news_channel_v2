@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -59,6 +59,7 @@ from app.material import (
     stored_source_digest,
 )
 from app.models import Draft, RawNewsItem
+from app.policy_marks import apply_policy_notes, clean_policy_notes_edits, policy_notes_view
 from app.state_machine import actions_for_state, normalize_state, transition_state
 from app.surface_service import SurfaceService
 from app.time_utils import utc_now_naive
@@ -439,6 +440,7 @@ class DraftDesk:
         text_guidance: str | None = None,
         image_guidance: str | None = None,
         image_prompt: str | None = None,
+        policy_notes: Mapping[str, str | None] | None = None,
         run_review: bool = False,
         rounds: int = 1,
         regenerate_image: bool = False,
@@ -462,6 +464,12 @@ class DraftDesk:
           finished prompt that replaces the art director entirely. All three are
           stored on the draft and keep applying to later runs until cleared, so
           `""` withdraws one and `None` leaves it as it is.
+        - `policy_notes` holds the editions whose footnotes on organisations
+          from the registers the moderator corrected: the lines every copy of
+          that edition carries from now on, or `None` to hand them back to
+          the service (`app.policy_marks.apply_policy_notes`). They are never
+          written into the text: the review loop and the channels' adaptation
+          read the article, not its footnotes.
         - `run_review` sends the result through the loop; `regenerate_image`
           rebuilds the cover. Both read the instructions just saved.
 
@@ -505,6 +513,7 @@ class DraftDesk:
         text_guidance = clean_moderator_note(text_guidance, field="text_guidance")
         image_guidance = clean_moderator_note(image_guidance, field="image_guidance")
         image_prompt = clean_moderator_note(image_prompt, field="image_prompt")
+        notes_edits = clean_policy_notes_edits(policy_notes)
 
         stored_ru = str(row["body_ru"] or "")
         stored_en = str(row["body_en"] or "")
@@ -545,6 +554,7 @@ class DraftDesk:
 
         final_ru = new_ru if body_changed else stored_ru
         final_en = new_en if translation_edited else (stored_en or None)
+        notes_changed = apply_policy_notes(metadata, notes_edits, {"ru": final_ru, "en": final_en})
         self.db.conn.execute(
             """
             UPDATE post_drafts
@@ -601,6 +611,7 @@ class DraftDesk:
         result.update(
             {
                 "body_changed": body_changed or bool(review and review.get("body_changed")),
+                "policy_notes_changed": notes_changed,
                 "review": review,
                 "review_error": review_error,
                 "translation_error": translation_error,
@@ -637,7 +648,9 @@ class DraftDesk:
             "text_guidance": str(metadata.get(TEXT_GUIDANCE_METADATA_KEY) or ""),
             "image_guidance": str(metadata.get(IMAGE_GUIDANCE_METADATA_KEY) or ""),
             "image_prompt": str(metadata.get(IMAGE_PROMPT_METADATA_KEY) or ""),
+            "policy_notes": policy_notes_view(row["body_ru"], row["body_en"], metadata),
             "body_changed": False,
+            "policy_notes_changed": False,
             "review": None,
             "review_error": "",
             "translation_error": "",

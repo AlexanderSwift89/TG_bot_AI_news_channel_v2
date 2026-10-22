@@ -139,9 +139,10 @@
 `Weekly digest` (отдельные поля формы, те же ключи `edit.*` плюс заголовки дайджеста).
 API: `POST /api/moderation/{draft_id}/edit` и
 `POST /api/moderation/digests/{week_key}/edit` с телом
-`{"body_ru":"...","body_en":"...","text_guidance":"...","image_guidance":"...","image_prompt":"...","run_review":true,"rounds":1,"regenerate_image":false,"request_id":"optional","comment_text":"optional"}`.
+`{"body_ru":"...","body_en":"...","text_guidance":"...","image_guidance":"...","image_prompt":"...","policy_notes_ru":"...","policy_notes_en":"...","policy_notes_ru_auto":false,"policy_notes_en_auto":false,"run_review":true,"rounds":1,"regenerate_image":false,"request_id":"optional","comment_text":"optional"}`.
 
-Четыре вида правки, едущие одним запросом, потому что это одно редакционное решение:
+Четыре вида правки, едущие одним запросом, потому что это одно редакционное решение (и сноски
+издания — ниже):
 
 - **свой текст** (`body_ru`, `body_en`) — сохраняется дословно, без добивки до
   `POST_BODY_MIN_CHARS` и без ремонта структуры: `enforce_body_length()` дописывает
@@ -155,7 +156,12 @@ API: `POST /api/moderation/{draft_id}/edit` и
 - **рекомендации по обложке** (`image_guidance`) — передаются арт-директору вместе с
   текстом статьи; промпт остаётся машинным, но выполняет требование;
 - **свой промпт изображения** (`image_prompt`) — уходит image provider дословно, минуя
-  арт-директора, и сокращается только до лимита провайдера.
+  арт-директора, и сокращается только до лимита провайдера;
+- **сноски издания** (`policy_notes_ru`, `policy_notes_en`) — сноски об организациях из перечней,
+  которыми кончаются копии издания, по строке на сноску, до 600 знаков: поле «Сноска под текстом»
+  заполнено тем, что видит читатель; вариант модератора идёт во все копии, `""` — без сноски,
+  `policy_notes_*_auto` — вернуть сервису. Кабинет предупреждает, когда текст называет
+  организацию, а сноски о ней нет. Правило — change `policy-notes-editable-v1`.
 
 Результат:
 

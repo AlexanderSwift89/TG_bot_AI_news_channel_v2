@@ -1555,6 +1555,7 @@ def _desk_buttons(scope: str) -> dict:
     names = (
         "regenerateTranslationBtn reviewAgainBtn scheduleBtn unscheduleBtn reviewRoundsInput editBodyRu editBodyEn "
         "editTextGuidance editImageGuidance editImagePrompt editRunReview editRegenerateImage scheduleAtInput "
+        "editPolicyNotesRu editPolicyNotesEn editPolicyNotesRuReset editPolicyNotesEnReset "
         "generateDraftBtn"
     ).split()
     script = (

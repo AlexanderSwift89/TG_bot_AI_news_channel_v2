@@ -583,6 +583,7 @@ def moderation_edit_draft(
             text_guidance=payload.text_guidance,
             image_guidance=payload.image_guidance,
             image_prompt=payload.image_prompt,
+            policy_notes=payload.policy_notes_edits(),
             run_review=payload.run_review,
             rounds=payload.rounds,
             regenerate_image=payload.regenerate_image,
@@ -597,6 +598,8 @@ def moderation_edit_draft(
         parts.append("the text was updated")
     else:
         parts.append("the text is unchanged")
+    if result["policy_notes_changed"]:
+        parts.append("the footnotes were updated")
     review = result.get("review")
     if isinstance(review, dict):
         parts.append(

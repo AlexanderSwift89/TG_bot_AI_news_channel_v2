@@ -4,7 +4,7 @@ import json
 import logging
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -1759,12 +1759,13 @@ class AINewsService:
         text_guidance: str | None = None,
         image_guidance: str | None = None,
         image_prompt: str | None = None,
+        policy_notes: Mapping[str, str | None] | None = None,
         run_review: bool = False,
         rounds: int = 1,
         regenerate_image: bool = False,
         comment_text: str | None = None,
     ) -> dict[str, object]:
-        return self.drafts.edit_draft(draft_id, request_id, actor, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
+        return self.drafts.edit_draft(draft_id, request_id, actor, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, policy_notes=policy_notes, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
 
     def review_draft_again(
         self,
@@ -2005,12 +2006,13 @@ class AINewsService:
         text_guidance: str | None = None,
         image_guidance: str | None = None,
         image_prompt: str | None = None,
+        policy_notes: Mapping[str, str | None] | None = None,
         run_review: bool = False,
         rounds: int = 1,
         regenerate_image: bool = False,
         comment_text: str | None = None,
     ) -> dict[str, object]:
-        return self.digests.edit_weekly_digest(week_key, request_id, actor, owner_account_id=owner_account_id, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
+        return self.digests.edit_weekly_digest(week_key, request_id, actor, owner_account_id=owner_account_id, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, policy_notes=policy_notes, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
 
     def select_digest_cover(
         self,

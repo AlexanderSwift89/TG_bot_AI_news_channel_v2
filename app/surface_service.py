@@ -54,7 +54,7 @@ from app.material import (
     parse_editorial_review,
     row_metadata,
 )
-from app.policy_marks import material_marks
+from app.policy_marks import copy_marks
 from app.security_audit import (
     EVENT_SURFACE_CHECKED,
     EVENT_SURFACE_DELETED,
@@ -1101,14 +1101,18 @@ class SurfaceService:
             public_url=public_url,
             link_label=link_label,
             # The footnotes on organisations from the registers, by what this
-            # copy shows (`app/policy_marks.py`, decision R-D46): a messenger
-            # its own text -- the sources stay behind the reading link -- and
-            # Dzen its headline, text and sources. Read from the text at hand
-            # on every build: whatever version names an organisation is marked.
-            policy_marks=(
-                material_marks(body, language="ru")
-                if for_messenger
-                else material_marks(body, links, language="ru", title=title)
+            # copy's own text names (`app/policy_marks.py`, decision R-D46): a
+            # messenger its text, Dzen its headline and text -- a source's
+            # headline or address never counts (decision 21). Read from the
+            # text at hand on every build: whatever version names an
+            # organisation is marked, with the moderator's own wording of the
+            # article's footnotes when the version names what the article does.
+            policy_marks=copy_marks(
+                body,
+                language="ru",
+                metadata=metadata if isinstance(metadata, dict) else {},
+                article=str(entity["body_ru"] or ""),
+                title=None if for_messenger else title,
             ),
             topic=str(metadata.get("topic") or ""),
             topic_label=str(metadata.get("topic_label") or ""),
