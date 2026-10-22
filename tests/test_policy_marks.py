@@ -12,10 +12,12 @@ in every public copy -- the site in both editions, the channel showcase, the
 in the wording `07` §6 proposes, until the lawyer answers Ju-3.
 
 The mark is a footnote right after the text, put in where a copy is
-assembled and never stored: a post published before the marks gets one the
-next time it is shown, and a moderator has nothing to delete (POL-07, POL-10).
-In a message it is a service line like the AI disclosure -- outside the
-editor's 700 characters, inside the platform's cap.
+assembled and never stored in the text: a post published before the marks
+gets one the next time it is shown (POL-07). In a message it is a service
+line like the AI disclosure -- outside the editor's 700 characters, inside
+the platform's cap. A copy is marked by its own text, never by a source's
+headline or address, and a moderator can reword or remove the footnote in
+the edit form (decision 21, `tests/test_policy_notes.py`).
 
 Expectations written before the code (DS-0.11a, strict xfail until DS-0.11b):
 `build_payload` lives in `app/surface_service.py` and the renderers in
@@ -421,9 +423,10 @@ def test_the_english_edition_carries_the_english_wording() -> None:
 
 
 def test_the_list_moves_together_with_its_version() -> None:
-    """A wording, a name or a domain changes only with a new
-    `POLICY_MARKS_VERSION`: the pair is pinned, so an edit of the list that
-    keeps the version fails here. Ju-3 is expected to change the wording."""
+    """A wording or a name changes only with a new `POLICY_MARKS_VERSION`:
+    the pair is pinned, so an edit of the list that keeps the version fails
+    here. Ju-3 is expected to change the wording; version 3 dropped the
+    sources' domains, which no longer mark a copy (decision 21)."""
 
     from dataclasses import asdict
 
@@ -431,7 +434,7 @@ def test_the_list_moves_together_with_its_version() -> None:
 
     data = json.dumps([asdict(entry) for entry in MARKED_ORGANISATIONS], ensure_ascii=False, sort_keys=True)
     assert (POLICY_MARKS_VERSION, hashlib.sha256(data.encode("utf-8")).hexdigest()) == (
-        2, "158516676dbd6799e935e6177a1b15c1b4828d38c44e1fc695d0e2ab5ffa3488",
+        3, "49cbfb8303454418015eaefdf24315f447820a8fb270f81d7693d51853381c78",
     )
     # The wording is the one every copy carries.
     assert [(entry.key, entry.mark_ru, entry.mark_en) for entry in MARKED_ORGANISATIONS] == [
@@ -457,27 +460,6 @@ def test_a_footnote_typed_in_by_hand_is_not_added_twice() -> None:
     assert policy_marks([f"{META_POST_RU}\n\n{META_RU}", "ЛГБТ-сообщество"], language="ru") == (LGBT_RU,)
     # The other language's wording is not this edition's footnote.
     assert policy_marks([f"{META_POST_EN}\n\n{META_RU}"], language="en") == (META_EN,)
-
-
-@pytest.mark.parametrize(
-    ("url", "expected"),
-    [
-        ("https://ai.meta.com/blog/llama-5/", (META_RU,)),
-        ("https://about.fb.com/news/", (META_RU,)),
-        ("https://www.instagram.com/p/abc/", (META_RU,)),
-        ("https://facebook.com/somepage", (META_RU,)),
-        ("https://example.com/meta-and-facebook", ()),
-        ("https://notmeta.com/", ()),
-        ("https://meta.com.example.test/", ()),
-        ("not a url", ()),
-    ],
-)
-def test_a_source_on_the_organisations_domain_counts(url: str, expected: tuple) -> None:
-    """`07` §6: a source matches by its domain exactly."""
-
-    from app.policy_marks import policy_marks
-
-    assert policy_marks(["Новая модель для агентов"], language="ru", urls=[url]) == expected
 
 
 # --- the site and its English edition -------------------------------------------------
@@ -537,21 +519,35 @@ def test_the_site_marks_a_digest_in_both_editions(
         assert digest["body_en"] == f"{LGBT_DIGEST_EN}\n\n{LGBT_EN}"
 
 
-def test_a_source_headline_naming_meta_marks_the_card(
+# The post of 2026-10-22 named nobody; one of its sources' headlines named
+# Meta, and the site showed the footnote under a text without Meta in it
+# (owner's remark OR-14).
+META_HEADLINE = "Chip Stocks Lift Nasdaq As Nvidia, AMD Jump 3%; Meta Defies $25B Penalty Ahead Of Earnings"
+
+
+def test_a_source_naming_meta_does_not_mark_a_text_that_names_nobody(
     surface_service: AINewsService, sample_raw_items
 ) -> None:
-    """`07` §6 (3): the headline of a source in the list names the organisation."""
+    """Decision 21: a copy carries a footnote when its own text names the
+    organisation; a source's headline or address does not count."""
 
     draft_id = _published_post(surface_service, sample_raw_items)
     _rewrite_post(surface_service, draft_id, PLAIN_POST_RU, PLAIN_POST_EN)
     _rewrite_sources(
-        surface_service, draft_id, [{"title": "Meta открыла веса Llama 5", "url": "https://example.com/llama"}]
+        surface_service,
+        draft_id,
+        [
+            {"title": META_HEADLINE, "url": "https://example.com/markets"},
+            {"title": "Новая модель для агентов", "url": "https://ai.meta.com/blog/llama-5/"},
+        ],
     )
+    client = _client(surface_service)
 
-    post = _client(surface_service).get("/api/public/posts/latest").json()["item"]
-
-    assert post["body_ru"] == f"{PLAIN_POST_RU}\n\n{META_RU}"
-    assert post["body_en"] == f"{PLAIN_POST_EN}\n\n{META_EN}"
+    post = client.get("/api/public/posts/latest").json()["item"]
+    assert (post["body_ru"], post["body_en"]) == (PLAIN_POST_RU, PLAIN_POST_EN)
+    page = client.get(f"/news/{publication_slug(POST_DATE, draft_id)}").text
+    assert html.escape(META_RU) not in page
+    assert _payload(surface_service, _dzen_surface(surface_service), "post", draft_id).policy_marks == ()
 
 
 def test_the_site_does_not_double_a_footnote_typed_in_by_hand(

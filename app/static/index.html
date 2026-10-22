@@ -270,9 +270,23 @@
                         placeholder="Заголовок отдельной строкой, далее блоки через пустую строку."></textarea>
             </div>
             <div class="edit-field">
+              <label class="label" for="editPolicyNotesRu" data-i18n="edit.policyNotesRu">Сноска под текстом (RU)</label>
+              <textarea id="editPolicyNotesRu" maxlength="600" aria-describedby="editPolicyNotesRuState"
+                        data-i18n-placeholder="edit.policyNotesPlaceholder" placeholder="Одна сноска — одна строка. Пустое поле — без сноски."></textarea>
+              <p class="provider-hint edit-notes-state" id="editPolicyNotesRuState" aria-live="polite"></p>
+              <button class="auth-link hidden" id="editPolicyNotesRuReset" type="button" data-i18n="edit.policyNotesReset">Вернуть автоматическую</button>
+            </div>
+            <div class="edit-field">
               <label class="label" for="editBodyEn" data-i18n="edit.bodyEn">Текст поста (EN)</label>
               <textarea class="edit-body" id="editBodyEn" maxlength="20000" data-i18n-placeholder="edit.bodyEnPlaceholder"
                         placeholder="Оставьте пустым, чтобы пересобрать перевод автоматически."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="editPolicyNotesEn" data-i18n="edit.policyNotesEn">Сноска под текстом (EN)</label>
+              <textarea id="editPolicyNotesEn" maxlength="600" aria-describedby="editPolicyNotesEnState"
+                        data-i18n-placeholder="edit.policyNotesPlaceholder" placeholder="Одна сноска — одна строка. Пустое поле — без сноски."></textarea>
+              <p class="provider-hint edit-notes-state" id="editPolicyNotesEnState" aria-live="polite"></p>
+              <button class="auth-link hidden" id="editPolicyNotesEnReset" type="button" data-i18n="edit.policyNotesReset">Вернуть автоматическую</button>
             </div>
             <div class="edit-field">
               <label class="label" for="editTextGuidance" data-i18n="edit.textGuidance">Рекомендации по тексту</label>
@@ -589,9 +603,23 @@
                         placeholder="Заголовок отдельной строкой, далее блоки через пустую строку."></textarea>
             </div>
             <div class="edit-field">
+              <label class="label" for="digestEditPolicyNotesRu" data-i18n="edit.policyNotesRu">Сноска под текстом (RU)</label>
+              <textarea id="digestEditPolicyNotesRu" maxlength="600" aria-describedby="digestEditPolicyNotesRuState"
+                        data-i18n-placeholder="edit.policyNotesPlaceholder" placeholder="Одна сноска — одна строка. Пустое поле — без сноски."></textarea>
+              <p class="provider-hint edit-notes-state" id="digestEditPolicyNotesRuState" aria-live="polite"></p>
+              <button class="auth-link hidden" id="digestEditPolicyNotesRuReset" type="button" data-i18n="edit.policyNotesReset">Вернуть автоматическую</button>
+            </div>
+            <div class="edit-field">
               <label class="label" for="digestEditBodyEn" data-i18n="digest.bodyEn">Текст дайджеста (EN)</label>
               <textarea class="edit-body" id="digestEditBodyEn" maxlength="20000" data-i18n-placeholder="edit.bodyEnPlaceholder"
                         placeholder="Оставьте пустым, чтобы пересобрать перевод автоматически."></textarea>
+            </div>
+            <div class="edit-field">
+              <label class="label" for="digestEditPolicyNotesEn" data-i18n="edit.policyNotesEn">Сноска под текстом (EN)</label>
+              <textarea id="digestEditPolicyNotesEn" maxlength="600" aria-describedby="digestEditPolicyNotesEnState"
+                        data-i18n-placeholder="edit.policyNotesPlaceholder" placeholder="Одна сноска — одна строка. Пустое поле — без сноски."></textarea>
+              <p class="provider-hint edit-notes-state" id="digestEditPolicyNotesEnState" aria-live="polite"></p>
+              <button class="auth-link hidden" id="digestEditPolicyNotesEnReset" type="button" data-i18n="edit.policyNotesReset">Вернуть автоматическую</button>
             </div>
             <div class="edit-field">
               <label class="label" for="digestEditTextGuidance" data-i18n="edit.textGuidance">Рекомендации по тексту</label>

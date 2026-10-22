@@ -93,6 +93,8 @@ DRAFT = {
     # labels the card with the first and draws its buttons from the second
     # (`owner-scoped-desk-v1`).
     "owner": "dict|null", "site_allowed": "bool", "parent_draft_id": "str|null",
+    # The footnotes each edition closes with, for the edit form (`policy-notes-editable-v1`).
+    "policy_notes": "dict",
     "prompt_logs": "list", "publication_id": "int|null", "publication_post_date": "str|null",
     "publication_visibility": "str|null", "regenerate_attempts": "int", "scheduled_post_date": "str|null",
     "scheduled_publish_at": "str|null", "scheduled_publish_at_local": "str|null", "skip_reason": "str|null",
@@ -118,8 +120,8 @@ DIGEST = {
     "image_guidance": "str|null", "image_inherited_from": "str|null", "image_prompt": "str|null",
     "image_prompt_override": "str|null", "image_prompt_source": "str|null", "image_provider": "str|null",
     "image_url": "str|null", "manual_edit_at": "str|null", "manual_edit_by": "str|null",
-    "manual_edit_count": "int|null", "owner": "dict|null", "post_count": "int", "post_dates": "list",
-    "prompt_logs": "list",
+    "manual_edit_count": "int|null", "owner": "dict|null", "policy_notes": "dict", "post_count": "int",
+    "post_dates": "list", "prompt_logs": "list",
     "site_allowed": "bool", "source_links": "list", "state": "str", "text_guidance": "str|null",
     "title": "str", "title_en": "str|null", "title_ru": "str", "translation_error": "str|null",
     "translation_provider": "str|null", "visibility": "str", "week_key": "str", "window_end": "str",

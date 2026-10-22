@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from app.api.deps import get_service, get_settings
 from app.config import Settings
 from app.edition import NEWS_EDITION
-from app.policy_marks import material_marks
+from app.policy_marks import edition_marks
 from app.service import AINewsService
 from app.surfaces.base import SurfaceError
 from app.surfaces.dzen import MAX_FEED_BYTES, build_feed, build_item
@@ -33,16 +33,19 @@ from app.surfaces.dzen import MAX_FEED_BYTES, build_feed, build_item
 router = APIRouter()
 
 
-def _marks_html(body: str, links: list) -> str:
+def _marks_html(body: str, metadata: dict) -> str:
     """The footnotes on organisations from the registers, right after the text.
 
     The same paragraphs the Dzen item carries (`app/policy_marks.py`): the page
-    is the reader's copy of a channel's message. Empty -- and the page byte for
-    byte what it was -- when the material names nobody.
+    is the reader's copy of a channel's message, and shows the article -- so
+    its footnotes are the article's, the moderator's own version when they
+    saved one. Empty -- and the page byte for byte what it was -- when the
+    text names nobody and the moderator added none.
     """
 
     return "".join(
-        f"<p><i>{html.escape(mark)}</i></p>" for mark in material_marks(body, links, language="ru")
+        f"<p><i>{html.escape(mark)}</i></p>"
+        for mark in edition_marks(body, language="ru", metadata=metadata)
     )
 
 
@@ -226,7 +229,7 @@ def publication_page(
             else ""
         ),
         cover=f'<img src="{html.escape(cover, quote=True)}" alt="" />' if cover else "",
-        body=body_to_html(body) + _marks_html(body, links if isinstance(links, list) else []),
+        body=body_to_html(body) + _marks_html(body, metadata if isinstance(metadata, dict) else {}),
         sources=sources_to_html(links if isinstance(links, list) else []),
         credit=html.escape(credit),
     )
@@ -297,7 +300,7 @@ def digest_page(
             else ""
         ),
         cover=f'<img src="{html.escape(cover, quote=True)}" alt="" />' if cover else "",
-        body=body_to_html(body) + _marks_html(body, links if isinstance(links, list) else []),
+        body=body_to_html(body) + _marks_html(body, metadata if isinstance(metadata, dict) else {}),
         sources=sources_to_html(links if isinstance(links, list) else []),
         credit=html.escape(
             ai_disclosure_ru(

@@ -587,8 +587,9 @@ Everything in 7.9 asks the machine to try again. This card is the other half: th
 moderator already knows what is wrong and says so.
 
 1. Open **Editorial desk**, select a draft, and scroll to the `Правки черновика` card.
-   Five fields are prefilled from the draft: the Russian body, the English body, a
-   recommendation for the text, a recommendation for the cover, and the image prompt.
+   The fields are prefilled from the draft: the Russian body, the English body, each
+   followed by its footnote field, a recommendation for the text, a recommendation for the
+   cover, and the image prompt.
    The prompt field shows *your* override, not the model's prompt -- see the gallery
    below for what the model actually sent.
 2. Edit any of them. `Сохранить правки` is inactive until a field, a checkbox or the
