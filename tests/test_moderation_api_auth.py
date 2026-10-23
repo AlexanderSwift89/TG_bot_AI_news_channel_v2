@@ -163,11 +163,26 @@ def test_session_endpoint_reports_guest_then_moderator(settings, service, sign_i
 
 
 def test_tampered_session_cookie_is_rejected(settings, service, sign_in) -> None:
+    """The request must carry the tampered cookie alone.
+
+    `client.cookies.set` without the server's domain does not replace the
+    cookie the login set: it adds a second one of the same name, the request
+    carries both, Starlette keeps the last, and which one is last is the
+    client's choice. httpx2 2.16.0 put the genuine cookie last, so the test
+    read a signed-in 200 and the CI of 2026-10-22 went red with no change in
+    the server. The login's cookie is removed first, and the jar is checked
+    to hold the tampered value only.
+    """
+
     client = TestClient(build_app(settings=settings, service=service))
     sign_in(client, settings.moderator_login, settings.moderator_password)
     cookie = client.cookies.get(settings.session_cookie_name)
     assert cookie
+    client.cookies.delete(settings.session_cookie_name)
     client.cookies.set(settings.session_cookie_name, f"{cookie}tampered")
+    assert [item.value for item in client.cookies.jar if item.name == settings.session_cookie_name] == [
+        f"{cookie}tampered"
+    ]
 
     assert client.get("/api/moderation/pending").status_code == 401
 
