@@ -31,10 +31,19 @@ jobs:
         with:
           node-version: "22"
       - name: Install deps
+        # The test tools are locked like the service. The `dev` extra installed
+        # unpinned took the newest httpx2, pytest, coverage and ruff on every
+        # run: on 2026-10-22 httpx2 2.16.0 reordered duplicate cookies, a test
+        # went red on `main` with no change in the repository, and the
+        # production deploy was skipped. `requirements-dev.lock` is the hashed
+        # export of `uv.lock` with the `dev` extra; its runtime pins are those
+        # of `requirements.lock`, so the second install only adds the tools.
+        # The package itself goes in without dependencies, as in the image.
         run: |
           python -m pip install --upgrade pip
           pip install --require-hashes -r requirements.lock
-          pip install .[dev]
+          pip install --require-hashes -r requirements-dev.lock
+          pip install --no-deps .
       - name: Lint (rules the codebase already satisfies)
         run: ruff check app tests scripts
       - name: Run tests with coverage floor
@@ -62,7 +71,10 @@ jobs:
       # The lock file is what the image and the test job install, so it is
       # what is audited -- not an environment with the service itself in it:
       # `ai-news-web-service` is not on PyPI, and `--strict` counts a package
-      # it cannot look up as a failure.
+      # it cannot look up as a failure. The test tools of
+      # `requirements-dev.lock` are not audited: they never reach the image,
+      # and a new advisory against one of them would block the deploy of code
+      # that did not change -- the failure that lock exists to prevent.
       - name: pip-audit
         run: pip-audit --strict --desc -r requirements.lock
 

@@ -5,6 +5,25 @@
 
 ## Не выпущено
 
+### CI: инструменты тестов закреплены по хешам, как зависимости сервиса
+
+Сервис и образ не менялись — меняется только то, что ставит задание `test` в CI. 2026-10-22 `main`
+покраснел без единой правки в репозитории: задание ставило extra `dev` без версий, `httpx2` между
+двумя прогонами перешёл с 2.15.1 на 2.16.0 и уронил
+`tests/test_moderation_api_auth.py::test_tampered_session_cookie_is_rejected`, а `deploy.yml`
+выкладывает `main` только после зелёного `ci` — выкладка PR #55 не состоялась.
+
+- **`requirements-dev.lock`** — экспорт `uv.lock` с хешами и extra `dev`. Задание `test` ставит
+  `requirements.lock`, затем этот файл, оба с `--require-hashes`, и сам пакет с `--no-deps`, как
+  образ. Версии — те, что уже записаны в `uv.lock`: `httpx2` 2.13.0, `pytest` 9.1.1, `pytest-cov`
+  7.1.0, `coverage` 7.16.1, `ruff` 0.16.8 — CI возвращается к ним с последних версий PyPI.
+  `requirements.lock` не менялся.
+- **Обновление** инструментов — только коммитом `build(deps):` с переэкспортом обоих файлов (команды —
+  в `pyproject.toml`). Тест `tests/test_deployment_artifacts.py::test_ci_installs_the_test_tools_from_the_hashed_dev_lock`
+  падает, если `requirements-dev.lock` разошёлся с `uv.lock` или с `requirements.lock`.
+- **Аудит** `pip-audit` по-прежнему читает только `requirements.lock`; почему — комментарий в
+  `.github/workflows/ci.yml`.
+
 ### Сноска об организации из перечней — только при упоминании в тексте, и модератор её правит
 
 Change `policy-notes-editable-v1`, замечание владельца OR-14, решение 21
