@@ -879,6 +879,48 @@ def test_the_image_and_ci_install_from_the_hashed_lock() -> None:
         assert name in pinned, f"{name} declared in pyproject but absent from requirements.lock"
 
 
+def test_ci_installs_the_test_tools_from_the_hashed_dev_lock() -> None:
+    """An unpinned `pip install .[dev]` let a new httpx2 release (2.16.0,
+    2026-10-22) fail a test on `main` with no change in the repository, and
+    the production deploy waits on a green CI. The test tools come from the
+    hashed export of `uv.lock` with the `dev` extra; its runtime pins must be
+    exactly those of `requirements.lock`, or the second install in CI would
+    move a runtime package away from what the image runs."""
+
+    import tomllib
+
+    def blocks(text: str) -> dict[str, str]:
+        found: dict[str, str] = {}
+        name = ""
+        for line in text.splitlines():
+            # `# via` annotations name the dependents, which differ between the two exports.
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line.startswith(" "):
+                name = line.split("==")[0].lower()
+                found[name] = ""
+            found[name] += line.strip()
+        return found
+
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "--require-hashes -r requirements-dev.lock" in workflow
+    assert "pip install --no-deps ." in workflow
+    assert ".[dev]" not in workflow
+
+    runtime = blocks((ROOT / "requirements.lock").read_text(encoding="utf-8"))
+    dev = blocks((ROOT / "requirements-dev.lock").read_text(encoding="utf-8"))
+    for name, block in runtime.items():
+        assert dev.get(name) == block, f"{name} differs between requirements.lock and requirements-dev.lock"
+
+    resolved = {package["name"]: package["version"] for package in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]}
+    for name, block in dev.items():
+        assert block.split()[0] == f"{name}=={resolved.get(name)}", f"{name} in requirements-dev.lock is not the uv.lock version"
+    declared = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]["dev"]
+    for requirement in declared:
+        name = re.split(r"[<>=!~\[ ]", requirement, 1)[0].lower()
+        assert name in dev, f"{name} declared in the dev extra but absent from requirements-dev.lock"
+
+
 def test_the_image_smoke_checks_the_extraction_stack() -> None:
     """Discovery v2 parses XML and HTML from the open web. CI prints the expat
     the image really carries -- defusedxml refuses entity expansion, not
