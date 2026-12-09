@@ -585,6 +585,17 @@ a.btn { text-decoration: none; }
 .policy-card ul,
 .policy-card ol { margin: 0 0 12px; padding-left: 20px; display: grid; gap: 6px; }
 .policy-card a { color: var(--md-sys-color-primary); }
+/* A sample of robots.txt or a User-Agent on the crawler's page: wrapped, so
+   a long line never scrolls the page sideways at 320 px. */
+.policy-code {
+  margin: 0 0 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--md-sys-color-surface-container);
+  font: 14px/20px "Cascadia Code", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .policy-table { border-collapse: collapse; font: var(--md-sys-typescale-body-medium); }
 .policy-table th,
 .policy-table td { padding: 8px 16px 8px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--md-sys-color-outline-variant); }

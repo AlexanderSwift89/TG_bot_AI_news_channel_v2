@@ -4,22 +4,40 @@ Extracted from `build_app()` as written. `settings` and `service` arrive through
 `Depends` from `app.state`; the gates come from `app.api.auth` and stay on the
 routes. Every setting here is stored in `runtime_settings` and survives a
 restart; the `.env` value is only the seed a reset returns to.
+
+The sources of an owner's day are here too -- their feeds (step DS-0b.1) and
+the top-up of a short day with AI material (step DS-0b.2) -- but they are the
+administrator's to set, not the owner's: those routes are `ADMIN_SCOPE`, a
+named administrator reaching the owner through `?owner=`.
 """
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.api.auth import moderator_auth
 from app.api.deps import get_service, get_settings
 from app.api.errors import moderation_error
-from app.api.owner_scope import MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
+from app.api.owner_scope import ADMIN_SCOPE, MODERATOR_SCOPE, SIGNED_SCOPE, OwnerScope
+from app.api.requests import BodyLengthRequest
 from app.config import Settings
 from app.content_generation import generated_by_label, provider_label
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT
+from app.discovery.policy.catalogue import CATALOGUE
+from app.discovery.policy.topic_level import TopicRefused
 from app.generation_models import merged_catalogue
 from app.service import AINewsService
+
+# A rubric the topic policy refuses (step DS-1.5, clarification U-4): the plan
+# is not saved. The code is the contract; `detail` is the moderator's sentence
+# in Russian, as every other refusal of a plan is, and `refusal` carries the
+# category, its reason in both languages and the number of the decision for the
+# console of step 1.8 -- never the words of the rubric (POL-02).
+CODE_TOPIC_REFUSED = "topic_refused"
 
 # Tier 2 of narrowing the operations token (registry N-12): an editorial
 # decision that changes what the site shows -- and the desk's own settings --
@@ -122,6 +140,23 @@ class TopicPlanRequest(BaseModel):
     topics: list[TopicDefinitionRequest] = Field(min_length=1)
     schedule: dict[str, str]
 
+
+class SourceFeedsRequest(BaseModel):
+    """An owner's own feeds, the whole list at once; an empty list -- back to `RSS_URLS`.
+
+    Required, so a body that forgot the key is a 422 rather than a reset. The
+    bounds only cap the request: what a feed address may be, and how many an
+    owner may have, is `validate_source_feeds`'s, whose refusal names the line
+    (`source_feeds_invalid`).
+    """
+
+    feeds: list[Annotated[str, Field(max_length=4096)]] = Field(max_length=200)
+
+
+class AiTopUpRequest(BaseModel):
+    """Whether a short day of the owner is topped up with other AI material."""
+
+    enabled: bool
 
 
 
@@ -247,6 +282,35 @@ def moderation_quota_reset(
     result = service.editorial_for(owner_of(scope)).reset_language_quota(actor=scope.auth.audit_actor)
     return {"message": "language quota restored from the configuration", **result}
 
+@router.get("/api/moderation/body-length")
+def moderation_body_length(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    return service.editorial_for(owner_of(scope)).body_length_card()
+
+@router.post("/api/moderation/body-length")
+def moderation_body_length_update(
+    payload: BodyLengthRequest,
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    try:
+        result = service.editorial_for(owner_of(scope)).update_body_length(
+            payload.min_chars, payload.max_chars, actor=scope.auth.audit_actor
+        )
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return {"message": "body length range updated", **result}
+
+@router.post("/api/moderation/body-length/reset")
+def moderation_body_length_reset(
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    result = service.editorial_for(owner_of(scope)).reset_body_length(actor=scope.auth.audit_actor)
+    return {"message": "body length range restored from the configuration", **result}
+
 @router.get("/api/moderation/providers")
 def moderation_providers(
     scope: OwnerScope = Depends(MODERATOR_SCOPE),
@@ -355,23 +419,56 @@ def moderation_generation_models_refresh(
         "errors": errors,
     }
 
+def with_suspensions(service: AINewsService, owner: str | None, plan: dict[str, object]) -> dict[str, object]:
+    """The plan and the rubrics of it the topic policy suspends, for the cabinet's «Тематики» (step DS-1.7).
+
+    Suspended is the dictionaries' answer about a rubric as it stands (U-4,
+    `TopicLevel.suspension`): the category and its reason in both languages,
+    never the words that matched.
+    """
+
+    suspended = []
+    for topic in plan.get("topics") or []:  # type: ignore[union-attr]
+        found = service.topic_level.suspension(owner, str(topic["slug"]))
+        category = CATALOGUE.category(found.primary) if found is not None and found.primary else None
+        if category is not None:
+            suspended.append(
+                {
+                    "slug": topic["slug"],
+                    "category": category.code,
+                    "label_ru": category.label_ru,
+                    "label_en": category.label_en,
+                    "reason_ru": category.reason_ru,
+                    "reason_en": category.reason_en,
+                }
+            )
+    return {**plan, "suspended": suspended}
+
+
 @router.get("/api/moderation/topics")
 def moderation_topics(
     scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    return service.editorial_for(owner_of(scope)).topic_plan()
+    owner = owner_of(scope)
+    return with_suspensions(service, owner, service.editorial_for(owner).topic_plan())
 
-@router.post("/api/moderation/topics")
+@router.post("/api/moderation/topics", response_model=None)
 def moderation_topics_update(
     payload: TopicPlanRequest,
     scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
-) -> dict[str, object]:
+) -> dict[str, object] | JSONResponse:
+    owner = owner_of(scope)
     try:
-        result = service.editorial_for(owner_of(scope)).update_topic_plan(
+        result = service.editorial_for(owner).update_topic_plan(
             payload.model_dump(),
             actor=scope.auth.audit_actor,
+        )
+    except TopicRefused as exc:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": str(exc), "code": CODE_TOPIC_REFUSED, "refusal": exc.public()},
         )
     except ValueError as exc:
         # Every rejection from `validate_plan_payload()` is a fault in the
@@ -380,14 +477,15 @@ def moderation_topics_update(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
-    return {"message": "topic plan updated", **result}
+    return {"message": "topic plan updated", **with_suspensions(service, owner, result)}
 
 @router.post("/api/moderation/topics/reset")
 def moderation_topics_reset(
     scope: OwnerScope = Depends(SIGNED_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
-    result = service.editorial_for(owner_of(scope)).reset_topic_plan()
+    owner = owner_of(scope)
+    result = with_suspensions(service, owner, service.editorial_for(owner).reset_topic_plan())
     # Without a saved plan the administrator follows the configuration and a
     # moderator has no topics (`moderator-empty-topic-plan-v1`); the message
     # says which of the two the reset left.
@@ -397,4 +495,50 @@ def moderation_topics_reset(
         else "topic plan reset to configuration defaults"
     )
     return {"message": message, **result}
+
+
+# The sources of an owner's day (steps DS-0b.1 and DS-0b.2, decision R-D41).
+# The administrator picks them for a client: a named one, never the operations
+# token, and never the owner -- `admin_auth` refuses a moderator with 403 before
+# `?owner=` is read, and an owner that does not exist is a 404 like any other.
+
+
+@router.get("/api/moderation/source-feeds")
+def moderation_source_feeds(
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    return service.editorial_for(owner_of(scope)).source_feeds_card()
+
+
+@router.post("/api/moderation/source-feeds")
+def moderation_source_feeds_update(
+    payload: SourceFeedsRequest,
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    editorial = service.editorial_for(owner_of(scope))
+    try:
+        result = editorial.update_source_feeds(payload.feeds, actor=scope.auth.audit_actor)
+    except ValueError as exc:
+        raise moderation_error(str(exc)) from exc
+    return {"message": "source feeds updated", **result}
+
+
+@router.post("/api/moderation/source-feeds/ai-top-up")
+def moderation_ai_top_up(
+    payload: AiTopUpRequest,
+    scope: OwnerScope = Depends(ADMIN_SCOPE),
+    service: AINewsService = Depends(get_service),
+) -> dict[str, object]:
+    """Whether a short day of the owner borrows other AI material (step DS-0b.2).
+
+    On for the administrator and off for everybody else until switched: a
+    niche that is not AI got somebody else's news from it. The answer is the
+    card of the owner's sources, which carries the switch.
+    """
+    result = service.editorial_for(owner_of(scope)).update_ai_top_up(
+        payload.enabled, actor=scope.auth.audit_actor
+    )
+    return {"message": "ai top-up updated", **result}
 

@@ -17,6 +17,7 @@ from app.api.errors import (
     moderation_error_code,
     moderation_error_status,
 )
+from app.discovery.policy.topic_level import suspended_detail
 from app.moderation_api import build_app
 from tests import _frontend as fe
 
@@ -43,6 +44,57 @@ from tests import _frontend as fe
         ("showcase slug must be 3-40 latin letters, digits or hyphens, starting and ending with a letter or a digit", 422, "showcase_slug_invalid"),
         ("surface publication is claimed: a message is being sent to this channel", 409, "publication_claimed"),
         ("topic plan is empty: add at least one topic", 409, "topic_plan_empty"),
+        # The day of a rubric the topic policy suspended (step DS-1.5), as
+        # `suspended_detail` writes it.
+        (suspended_detail("dark_rubric", "\N{CYRILLIC CAPITAL LETTER ZE}-04"), 409, "topic_suspended"),
+        ("source feeds: line 2 is not an http or https address", 422, "source_feeds_invalid"),
+        ("source feeds: line 3 is longer than 500 characters", 422, "source_feeds_invalid"),
+        # Discovery v2 (step DS-1.7): the switches, `live` before level P, the
+        # decisions on a brief, the disputes, a refused synchronisation.
+        ("discovery is disabled on this service", 409, "discovery_disabled"),
+        ("discovery is off for this owner", 409, "discovery_off"),
+        ("discovery mode live is not available before level P (step 4.4b)", 409, "live_not_available"),
+        ("topic slug must be 2 to 40 Latin letters, digits or underscores", 422, "topic_slug_invalid"),
+        ("brief not found", 404, "not_found"),
+        ("brief is not awaiting a decision", 409, "brief_not_pending"),
+        ("brief must be classified under the policy in force first", 409, "brief_stale"),
+        ("brief was saved meanwhile: open it again and save", 409, "brief_conflict"),
+        ("approval conditions must be among official_sources_only, ru_only, strict_q3", 422, "conditions_invalid"),
+        ("a comment is required to reject or return a topic", 422, "comment_required"),
+        ("decision not found", 404, "not_found"),
+        ("decision is not a refusal", 409, "dispute_not_allowed"),
+        ("refusal is too old to dispute", 409, "dispute_expired"),
+        ("refusal is already disputed", 409, "dispute_exists"),
+        ("disputes are limited to 3 a month", 409, "dispute_limit"),
+        ("topic input is paused after 5 refusals in 24 hours", 409, "topic_input_paused"),
+        ("dispute not found", 404, "not_found"),
+        ("dispute is already decided", 409, "dispute_decided"),
+        ("refusal cannot be overturned: its category's refusal is final", 409, "overturn_not_allowed"),
+        ("sync run not found", 404, "not_found"),
+        ("sync run is not refused", 409, "sync_not_refused"),
+        ("an empty list is never accepted", 409, "sync_empty"),
+        ("sync run is superseded by a later synchronisation", 409, "sync_superseded"),
+        # A day limit of Discovery v2, and the platform's ceiling of the day
+        # (step DS-2.2, `app/discovery/limits.py`).
+        ("search limit reached: search, synchronous, 30 a day", 409, "search_limit_reached"),
+        ("platform limit reached: 300.000000 of 300.000000 RUB spent on search today", 409, "platform_limit_reached"),
+        # The catalogue of a topic's sources (step DS-2.8, `app/discovery/catalog.py`).
+        ("catalog not found", 404, "not_found"),
+        ("source not found", 404, "not_found"),
+        ("excluded site not found", 404, "not_found"),
+        ("catalog is full: 40 sources at most", 409, "catalog_full"),
+        ("catalog address must be a site's address: a domain name, with a path for a section", 422, "catalog_address_invalid"),
+        ("source is excluded by the topic policy: its site cannot be a source", 409, "source_excluded"),
+        ("site is excluded from this topic or its niche: restore it first", 409, "catalog_site_excluded"),
+        ("catalog rebuild is unavailable: brief_unchanged", 409, "catalog_rebuild_unavailable"),
+        ("catalog price changed: 0.55 RUB at most now", 409, "catalog_price_changed"),
+        ("search limit reached: catalog_add, 10 a day for topic housing", 409, "search_limit_reached"),
+        (
+            "window for yandexsearch web-async must be one of day, night: "
+            "the pair is sold by window and has no price round the clock",
+            422,
+            "rate_window_day_night",
+        ),
     ],
 )
 def test_status_and_code_come_from_one_table(detail: str, status: int, code: str) -> None:

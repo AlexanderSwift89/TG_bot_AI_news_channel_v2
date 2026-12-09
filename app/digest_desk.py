@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import date
 from typing import Any
 
+from app.body_length import BODY_LENGTH_METADATA_KEY, from_metadata
+from app.body_length import metadata_value as body_length_metadata
 from app.calendar_logic import digest_window_dates, week_key_for_date
 from app.config import Settings
 from app.content_generation import (
@@ -28,7 +30,6 @@ from app.content_generation import (
     WEEKLY_DIGEST_HEADER,
     WEEKLY_DIGEST_TOPIC,
     ContentGenerator,
-    ensure_prefixed_headline,
 )
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DIGEST, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
@@ -59,6 +60,7 @@ from app.material import (
     resolve_source_links_json,
 )
 from app.models import DraftState, SourceLink
+from app.policy_marks import apply_policy_notes, clean_policy_notes_edits, policy_notes_view
 from app.state_machine import actions_for_publication, normalize_state, transition_state
 from app.surface_service import SurfaceService
 from app.time_utils import utc_now_naive
@@ -255,7 +257,12 @@ class DigestDesk:
         # Links inherited from already translated posts keep their English
         # headline; only the ones still missing it cost a provider call.
         links = self.generator.translate_source_titles(links)
-        body = self.generator.generate_weekly_digest(bodies, week_key=week_key)
+        # The digest keeps the length range of its first build: the week's
+        # moderation actions rebuild it, and an owner who changed their range
+        # mid-week must not see the digest jump to it (`post-body-length-range-v1`).
+        with self.generator.body_length_scope(from_metadata(metadata)):
+            body = self.generator.generate_weekly_digest(bodies, week_key=week_key)
+            metadata[BODY_LENGTH_METADATA_KEY] = body_length_metadata(self.generator.body_length)
         metadata["content_provider"] = (
             self.generator.last_content_provider or self.generator.resolve_content_provider()
         )
@@ -270,11 +277,12 @@ class DigestDesk:
         for key in EDITORIAL_REVIEW_VERDICT_KEYS:
             metadata.pop(key, None)
         metadata.update(editorial_review_metadata(self.generator.last_editorial_review))
-        body_en = self.generator.translate_to_en(
-            body,
-            kind="digest_translation",
-            digest=True,
-        )
+        with self.generator.body_length_scope(from_metadata(metadata)):
+            body_en = self.generator.translate_to_en(
+                body,
+                kind="digest_translation",
+                digest=True,
+            )
         metadata["translation_provider"] = self.generator.last_translation_provider or ""
         if self.generator.last_translation_error:
             metadata["translation_error"] = self.generator.last_translation_error
@@ -738,11 +746,12 @@ class DigestDesk:
             raise ValueError("digest not found")
         metadata = self._digest_metadata(row["metadata_json"])
         self.generator.drain_prompt_logs()
-        body_en = self.generator.translate_to_en(
-            row["body_ru"],
-            kind="digest_translation",
-            digest=True,
-        )
+        with self.generator.body_length_scope(from_metadata(metadata)):
+            body_en = self.generator.translate_to_en(
+                row["body_ru"],
+                kind="digest_translation",
+                digest=True,
+            )
         source_links = self.generator.translate_source_titles(
             resolve_source_links_json(self.db, row["source_links_json"]),
             force=True,
@@ -817,14 +826,21 @@ class DigestDesk:
 
         metadata = self._digest_metadata(row["metadata_json"])
         self.generator.drain_prompt_logs()
-        reviewed = self.generator.run_editorial_review(
-            stored_body,
-            topic=WEEKLY_DIGEST_TOPIC,
-            sources=[str(item["body_ru"])[:600] for item in source_rows],
-            digest=True,
-            max_rounds=rounds,
-            moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
-        )
+        frozen_length = from_metadata(metadata)
+        with self.generator.body_length_scope(frozen_length):
+            reviewed = self.generator.run_editorial_review(
+                stored_body,
+                topic=WEEKLY_DIGEST_TOPIC,
+                sources=[str(item["body_ru"])[:600] for item in source_rows],
+                digest=True,
+                max_rounds=rounds,
+                moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
+                entry_author="stored_text",
+                # The author read every post whole; so does its fact-checker.
+                evidence=[str(item["body_ru"]) for item in source_rows],
+                headline_prefix=WEEKLY_DIGEST_HEADER,
+                fallback_title=DIGEST_TITLE_FALLBACK,
+            )
         review = self.generator.last_editorial_review
         merge_prompt_logs(metadata, self.generator.drain_prompt_logs())
 
@@ -838,12 +854,12 @@ class DigestDesk:
             self.db.conn.commit()
             raise ValueError(f"editorial review failed: {detail}")
 
-        new_body = ensure_prefixed_headline(
-            reviewed,
-            WEEKLY_DIGEST_HEADER,
-            fallback_title=DIGEST_TITLE_FALLBACK,
-        )
-        new_body = self.generator.enforce_body_length(new_body)
+        with self.generator.body_length_scope(frozen_length):
+            new_body = self.generator.finalize_reviewed_body(
+                reviewed,
+                prefix=WEEKLY_DIGEST_HEADER,
+                fallback_title=DIGEST_TITLE_FALLBACK,
+            )
         body_changed = new_body.strip() != stored_body.strip()
         metadata.update(editorial_review_metadata(review))
         previous_cycles = 0
@@ -933,6 +949,7 @@ class DigestDesk:
         text_guidance: str | None = None,
         image_guidance: str | None = None,
         image_prompt: str | None = None,
+        policy_notes: Mapping[str, str | None] | None = None,
         run_review: bool = False,
         rounds: int = 1,
         regenerate_image: bool = False,
@@ -940,10 +957,10 @@ class DigestDesk:
     ) -> dict[str, object]:
         """Moderator corrections to a weekly digest, the counterpart of `edit_draft`.
 
-        The digest has no `post_drafts` row: instructions live on
-        `weekly_summaries.metadata_json` under the same keys a daily post uses.
-        Public APIs read that same row, so a published digest shows the edit
-        without a second table to keep in step.
+        The digest has no `post_drafts` row: instructions and the moderator's
+        footnotes live on `weekly_summaries.metadata_json` under the same keys
+        a daily post uses. Public APIs read that same row, so a published
+        digest shows the edit without a second table to keep in step.
         """
         if rounds < 1 or rounds > MAX_MANUAL_REVIEW_ROUNDS:
             raise ValueError(
@@ -972,6 +989,7 @@ class DigestDesk:
         text_guidance = clean_moderator_note(text_guidance, field="text_guidance")
         image_guidance = clean_moderator_note(image_guidance, field="image_guidance")
         image_prompt = clean_moderator_note(image_prompt, field="image_prompt")
+        notes_edits = clean_policy_notes_edits(policy_notes)
 
         stored_ru = str(row["body_ru"] or "")
         stored_en = str(row["body_en"] or "")
@@ -1006,6 +1024,7 @@ class DigestDesk:
 
         final_ru = new_ru if body_changed else stored_ru
         final_en = new_en if translation_edited else (stored_en or None)
+        notes_changed = apply_policy_notes(metadata, notes_edits, {"ru": final_ru, "en": final_en})
         self.db.conn.execute(
             """
             UPDATE weekly_summaries
@@ -1045,6 +1064,7 @@ class DigestDesk:
         result.update(
             {
                 "body_changed": body_changed or bool(review and review.get("body_changed")),
+                "policy_notes_changed": notes_changed,
                 "review": review,
                 "review_error": review_error,
                 "translation_error": translation_error,
@@ -1077,7 +1097,9 @@ class DigestDesk:
             "text_guidance": str(metadata.get(TEXT_GUIDANCE_METADATA_KEY) or ""),
             "image_guidance": str(metadata.get(IMAGE_GUIDANCE_METADATA_KEY) or ""),
             "image_prompt": str(metadata.get(IMAGE_PROMPT_METADATA_KEY) or ""),
+            "policy_notes": policy_notes_view(row["body_ru"], row["body_en"], metadata),
             "body_changed": False,
+            "policy_notes_changed": False,
             "review": None,
             "review_error": "",
             "translation_error": "",

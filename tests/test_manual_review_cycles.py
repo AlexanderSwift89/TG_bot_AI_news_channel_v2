@@ -118,6 +118,25 @@ def test_one_cycle_is_one_pass(settings: Settings) -> None:
     assert len([c for c in calls if c["kind"] == "editorial_review"]) == 1
 
 
+def test_a_cycle_gives_a_stored_draft_its_orphaned_title_back(settings: Settings) -> None:
+    # Stored before `headline-title-case-v1`: the fallback name over the real title.
+    stored = (
+        "LLM и агенты: Что меняется в теме сегодня\n\n"
+        "контроль и ответственность в эпоху автономного ИИ\n\n"
+        + _long_body("Вводный абзац.").split("\n\n", 1)[1]
+    )
+    service, calls = _service(settings, {"editorial_review": _approval()})
+    draft_id = _seed_draft(service, stored)
+
+    service.review_draft_again(draft_id=draft_id, request_id="req-1", actor="moderator", rounds=1)
+
+    editor_read = next(str(c["user_prompt"]) for c in calls if c["kind"] == "editorial_review")
+    assert "LLM и агенты: контроль и ответственность в эпоху автономного ИИ" in editor_read
+    body = _stored(service, draft_id)["body_ru"]
+    assert body.splitlines()[0] == "LLM и агенты: контроль и ответственность в эпоху автономного ИИ"
+    assert "Что меняется в теме сегодня" not in body
+
+
 def test_the_revised_text_replaces_the_stored_russian_edition(settings: Settings) -> None:
     service, _ = _service(
         settings,

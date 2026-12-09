@@ -17,6 +17,7 @@ import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,6 +33,8 @@ _spec.loader.exec_module(ops_check)
 TUESDAY = datetime(2026, 9, 29, 12, 0, tzinfo=timezone.utc)
 # Monday, 13:00 in Moscow: the previous weekday is Friday 2026-09-25.
 MONDAY = datetime(2026, 9, 28, 10, 0, tzinfo=timezone.utc)
+GIB = 2**30
+MIB = 2**20
 
 HEALTHY_READYZ = {
     "status": "ok",
@@ -72,6 +75,32 @@ def readyz() -> Iterator[type[_Readyz]]:
         server.server_close()
 
 
+class _Disk:
+    """`shutil.disk_usage` of the data disk: 10 GiB, 8 GiB of it free."""
+
+    def __init__(self) -> None:
+        self.total = 10 * GIB
+        self.free = 8 * GIB
+        self.error: OSError | None = None
+        self.asked: list[str] = []
+
+    def __call__(self, path) -> SimpleNamespace:
+        self.asked.append(str(path))
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(total=self.total, used=self.total - self.free, free=self.free)
+
+
+@pytest.fixture(autouse=True)
+def disk(monkeypatch) -> _Disk:
+    """The disk of the machine running the tests is not the VM's: every run
+    measures this one, so no verdict depends on where the suite runs."""
+
+    fake = _Disk()
+    monkeypatch.setattr(ops_check.shutil, "disk_usage", fake)
+    return fake
+
+
 def _execute(path: Path, sql: str, params: tuple = ()) -> None:
     conn = sqlite3.connect(path)
     conn.execute(sql, params)
@@ -109,6 +138,23 @@ def _event(path: Path, event_type: str, outcome: str, created_at: str = "2026-09
     conn.close()
 
 
+def _sync_run(
+    path: Path, register: str, status: str, finished_at: str, error: str | None = None, in_force: int | None = None
+) -> None:
+    _execute(
+        path,
+        "INSERT INTO policy_sync_runs(register, started_at, finished_at, status, error, entries_in_force) VALUES(?, ?, ?, ?, ?, ?)",
+        (register, finished_at, finished_at, status, error, in_force),
+    )
+
+
+def _registers_synchronised(path: Path, finished_at: str) -> None:
+    """Every mandatory register of the topic policy synchronised at `finished_at`."""
+
+    for register in ops_check.MANDATORY_REGISTERS:
+        _sync_run(path, register, "ok" if register != "cbr_warning" else "unchanged", finished_at, in_force=155)
+
+
 def _backup(directory: Path, stamp: str, label: str) -> None:
     directory.mkdir(exist_ok=True)
     (directory / f"service-{stamp}-{label}.sqlite3").write_bytes(b"SQLite format 3\x00")
@@ -130,6 +176,7 @@ def site(tmp_path: Path) -> Path:
     _surface_publication(path, "draft-2026-09-29", "published")
     _event(path, "login_succeeded", "success")
     _event(path, "login_failed", "failure", count=3)
+    _registers_synchronised(path, "2026-09-29T00:30:00")
     _backup(data / "backups", "20260927T204912Z", "pre-deploy")
     _backup(data / "backups", "20260928T023000Z", "nightly")
     _backup(data / "backups", "20260929T023000Z", "nightly")
@@ -151,14 +198,15 @@ def _lines(output: str, level: str, section: str) -> list[str]:
     return [line for line in output.splitlines() if line.startswith(level) and line.split(None, 1)[1].startswith(f"{section}:")]
 
 
-def test_a_healthy_service_needs_no_attention(site: Path, readyz, capsys) -> None:
+def test_a_healthy_service_needs_no_attention(site: Path, readyz, capsys, disk: _Disk) -> None:
     code, output = _run(site, readyz, capsys)
 
     assert code == 0, output
     assert "ATTENTION" not in output
-    for section in ("readyz", "backups", "integrity"):
+    for section in ("readyz", "registers", "backups", "disk", "integrity"):
         assert _lines(output, "OK", section), (section, output)
-    for section in ("publication", "channels", "security", "leads"):
+    assert len(_lines(output, "OK", "registers")) == len(ops_check.MANDATORY_REGISTERS)
+    for section in ("publication", "channels", "security", "leads", "disk"):
         assert _lines(output, "INFO", section), (section, output)
     # Every line is a finding with its level first.
     for line in output.splitlines():
@@ -166,15 +214,27 @@ def test_a_healthy_service_needs_no_attention(site: Path, readyz, capsys) -> Non
     assert any("published 1" in line for line in _lines(output, "INFO", "channels"))
     assert any("login_failed/failure 3" in line for line in _lines(output, "INFO", "security"))
     assert any("20260929T023000Z-nightly" in line for line in _lines(output, "OK", "backups"))
+    # The disk measured is the one the database lives on.
+    assert disk.asked == [str(site / "data")]
+    assert _lines(output, "OK", "disk") == [
+        f"OK        disk: 8.0 GiB free of 10.0 GiB (80 %) on the disk of {site / 'data' / 'service.sqlite3'}"
+    ]
+    assert any("3 copies" in line and "(nightly 2, pre-deploy 1)" in line for line in _lines(output, "INFO", "disk"))
+
+
+def _listing(directory: Path) -> list[tuple[str, int, int]]:
+    return sorted((item.name, item.stat().st_size, item.stat().st_mtime_ns) for item in directory.iterdir())
 
 
 def test_the_check_never_writes(site: Path, readyz, capsys) -> None:
     path = site / "data" / "service.sqlite3"
     before = hashlib.sha256(path.read_bytes()).hexdigest()
+    backups = _listing(site / "data" / "backups")
 
     _run(site, readyz, capsys)
 
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+    assert _listing(site / "data" / "backups") == backups
 
 
 def test_a_failed_channel_publication_needs_attention(site: Path, readyz, capsys) -> None:
@@ -221,6 +281,117 @@ def test_an_old_or_missing_nightly_backup_needs_attention(site: Path, readyz, ca
     assert any("no nightly backup" in line for line in _lines(output, "ATTENTION", "backups"))
     # The pre-deploy copy is reported, but it is not the nightly one.
     assert any("20260927T204912Z-pre-deploy" in line for line in _lines(output, "INFO", "backups"))
+
+
+@pytest.mark.parametrize(
+    ("total", "free", "attention"),
+    [
+        (10 * GIB, 8 * GIB, False),
+        # Exactly a fifth and exactly 2 GiB: not below either floor.
+        (10 * GIB, 2 * GIB, False),
+        (20 * GIB, 4 * GIB, False),
+        (10 * GIB, 3 * GIB // 2, True),
+        # A grown disk: 15 GiB free is far above 2 GiB, but below a fifth of it.
+        (100 * GIB, 15 * GIB, True),
+        # A small disk: a quarter of it free, but less than 2 GiB.
+        (8 * GIB, 2 * GIB - MIB, True),
+        # A filesystem that reports no size is not a reason to crash.
+        (0, 0, True),
+    ],
+)
+def test_free_space_below_a_fifth_or_2_gib_needs_attention(
+    site: Path, readyz, capsys, disk: _Disk, total: int, free: int, attention: bool
+) -> None:
+    disk.total, disk.free = total, free
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == (1 if attention else 0), output
+    lines = _lines(output, "ATTENTION" if attention else "OK", "disk")
+    assert len(lines) == 1, output
+    assert ("below 20 % or 2.0 GiB" in lines[0]) is attention
+
+
+def test_the_attention_line_says_how_much_is_left(site: Path, readyz, capsys, disk: _Disk) -> None:
+    disk.free = 3 * GIB // 2
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == 1
+    assert _lines(output, "ATTENTION", "disk") == [
+        f"ATTENTION disk: 1.5 GiB free of 10.0 GiB (15 %) on the disk of {site / 'data' / 'service.sqlite3'}: "
+        "below 20 % or 2.0 GiB, the next backups may not fit"
+    ]
+    # The sizes are still reported: they are what the projection is made of.
+    assert len(_lines(output, "INFO", "disk")) == 2
+
+
+def test_the_disk_report_counts_the_database_its_copies_and_the_leftovers(site: Path, readyz, capsys) -> None:
+    data = site / "data"
+    for copy in (data / "backups").iterdir():
+        copy.write_bytes(b"\0" * MIB)
+    # The manual copy of §11, a copy put aside by hand and the file
+    # restore-backend.sh replaced: nothing removes any of them.
+    (data / "backups" / "manual.sqlite3").write_bytes(b"\0" * MIB)
+    # Named like a copy without the stamp: the retention removes it by age all the same.
+    (data / "backups" / "service-before-v4.sqlite3").write_bytes(b"\0" * MIB)
+    (data / "backups" / "keep").mkdir()
+    (data / "backups" / "keep" / "service-20260901T023000Z-nightly.sqlite3").write_bytes(b"\0" * MIB)
+    (data / "service.sqlite3.before-restore-20260929T120000Z").write_bytes(b"\0" * 3 * MIB)
+    (data / "lost+found").mkdir()
+    # A writer that has not checkpointed yet: the WAL holds a cover the main file does not.
+    writer = sqlite3.connect(data / "service.sqlite3")
+    writer.execute("PRAGMA wal_autocheckpoint = 0")
+    writer.execute(
+        "INSERT INTO post_images(sha256, media_type, bytes, created_at) VALUES('cover', 'image/png', zeroblob(?), ?)",
+        (MIB, "2026-09-29T08:00:00"),
+    )
+    writer.commit()
+    try:
+        code, output = _run(site, readyz, capsys)
+    finally:
+        writer.close()
+
+    assert code == 0, output
+    database, backups = _lines(output, "INFO", "disk")
+    assert database.startswith(f"INFO      disk: database {data / 'service.sqlite3'} ")
+    assert ", WAL 1.0 MiB;" in database
+    assert database.endswith("; 1 other file(s) beside it, 3.0 MiB")
+    assert backups == (
+        f"INFO      disk: backups {data / 'backups'}: 4 copies, 4.0 MiB (nightly 2, other 1, pre-deploy 1); "
+        "2 other file(s), 2.0 MiB, which the retention never removes"
+    )
+
+
+def test_no_backups_is_reported_once_as_attention(tmp_path: Path, readyz, capsys) -> None:
+    """A missing backup directory is the backups section's ATTENTION; the disk
+    section only counts what is there."""
+
+    data = tmp_path / "data"
+    database = Database(str(data / "service.sqlite3"))
+    database.init_schema()
+    database.conn.close()
+    _publish(data / "service.sqlite3", "2026-09-29", "2026-09-29T06:00:00")
+    _registers_synchronised(data / "service.sqlite3", "2026-09-29T00:30:00")
+
+    code, output = _run(tmp_path, readyz, capsys)
+
+    assert code == 1
+    assert [line for line in output.splitlines() if line.startswith("ATTENTION") and "summary" not in line] == [
+        f"ATTENTION backups: no backup directory {data / 'backups'}"
+    ]
+    assert any(f"backups {data / 'backups'}: 0 copies, 0.0 MiB" in line for line in _lines(output, "INFO", "disk"))
+
+
+def test_a_disk_that_cannot_be_measured_needs_attention(site: Path, readyz, capsys, disk: _Disk) -> None:
+    disk.error = PermissionError(13, "Permission denied")
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == 1
+    attention = _lines(output, "ATTENTION", "disk")
+    assert len(attention) == 1
+    assert "cannot measure the disk of" in attention[0] and "Permission denied" in attention[0]
 
 
 def test_an_undelivered_email_needs_attention(site: Path, readyz, capsys) -> None:
@@ -284,6 +455,7 @@ def test_friday_covers_monday(tmp_path: Path, readyz, capsys) -> None:
     database.conn.close()
     path = data / "service.sqlite3"
     _publish(path, "2026-09-25", "2026-09-25T06:00:00")
+    _registers_synchronised(path, "2026-09-28T00:30:00")
     _backup(data / "backups", "20260928T023000Z", "nightly")
 
     code, output = _run(tmp_path, readyz, capsys, now=MONDAY)
@@ -297,15 +469,93 @@ def test_friday_covers_monday(tmp_path: Path, readyz, capsys) -> None:
     assert _lines(output, "ATTENTION", "publication")
 
 
+def test_the_registers_rules_are_the_applications() -> None:
+    """The script repeats the mandatory registers, the 72 hours of I-D11 and
+    the statuses of a success instead of importing `app`; these keep the
+    copies honest."""
+
+    from app.discovery.policy import CATALOGUE
+    from app.discovery.policy.freshness import FRESHNESS_WINDOW, SUCCESS_STATUSES
+
+    assert ops_check.MANDATORY_REGISTERS == CATALOGUE.mandatory_registers
+    assert ops_check.REGISTER_FRESH_HOURS * 3600 == FRESHNESS_WINDOW.total_seconds()
+    assert ops_check.REGISTER_SUCCESS == SUCCESS_STATUSES
+
+
+def test_a_stale_register_needs_attention_with_its_last_attempt(site: Path, readyz, capsys) -> None:
+    """I-D11: past 72 hours without a success the policy is closed, so a
+    stale register is the operator's business -- the line names it, its last
+    success and the code of its last attempt, never an error text."""
+
+    path = site / "data" / "service.sqlite3"
+    _execute(path, "DELETE FROM policy_sync_runs WHERE register = 'foreign_agents'")
+    _sync_run(path, "foreign_agents", "ok", "2026-09-26T08:00:00")
+    _sync_run(path, "foreign_agents", "failed", "2026-09-29T10:00:00", error="tls_failed")
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == 1
+    assert _lines(output, "ATTENTION", "registers") == [
+        "ATTENTION registers: foreign_agents stale: last synchronised 2026-09-26T08:00:00 UTC, more than 72 h; "
+        "the last attempt was failed (tls_failed) at 2026-09-29T10:00:00 UTC"
+    ]
+    assert len(_lines(output, "OK", "registers")) == len(ops_check.MANDATORY_REGISTERS) - 1
+
+
+def test_a_refused_list_of_a_fresh_register_is_information(site: Path, readyz, capsys) -> None:
+    """A list the guard refused leaves the previous one in force: while it is
+    fresh nothing is closed, and the operator reads that the last attempt was
+    refused."""
+
+    path = site / "data" / "service.sqlite3"
+    _sync_run(path, "undesirable", "refused", "2026-09-29T11:00:00", error="shrunk")
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == 0, output
+    assert any(
+        line.startswith("OK        registers: undesirable ok, 155 in force, last synchronised 2026-09-29T00:30:00 UTC")
+        for line in output.splitlines()
+    ), output
+    assert _lines(output, "INFO", "registers") == [
+        "INFO      registers: undesirable: the last attempt was refused (shrunk) at 2026-09-29T11:00:00 UTC"
+    ]
+
+
+def test_registers_never_synchronised_need_attention_once(site: Path, readyz, capsys) -> None:
+    """`POLICY_SYNC_ENABLED` stays off until the counters act of schema S1;
+    left off after it, the policy stays closed. One line says so."""
+
+    _execute(site / "data" / "service.sqlite3", "DELETE FROM policy_sync_runs")
+
+    code, output = _run(site, readyz, capsys)
+
+    assert code == 1
+    [line] = _lines(output, "ATTENTION", "registers")
+    assert "never synchronised" in line and "POLICY_SYNC_ENABLED" in line
+
+
+def test_a_database_before_schema_s1_has_no_registers_to_check(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(path)
+    try:
+        assert ops_check.check_registers(conn, TUESDAY) == [
+            ops_check.Finding(ops_check.INFO, "registers", "no policy_sync_runs table")
+        ]
+    finally:
+        conn.close()
+
+
 def test_a_job_error_or_a_silent_api_needs_attention(site: Path, readyz, capsys) -> None:
     broken = json.loads(json.dumps(HEALTHY_READYZ))
-    broken["jobs"]["surface_dispatch"]["last_error"] = "RuntimeError: channel down"
+    # `/readyz` names only the class of the failure; the message is in the api log.
+    broken["jobs"]["surface_dispatch"]["last_error"] = "RuntimeError"
     readyz.answer = broken
 
     code, output = _run(site, readyz, capsys)
     assert code == 1
     attention = _lines(output, "ATTENTION", "readyz")
-    assert len(attention) == 1 and "surface_dispatch" in attention[0] and "channel down" in attention[0]
+    assert len(attention) == 1 and "surface_dispatch" in attention[0] and "RuntimeError" in attention[0]
 
     readyz.answer = {"status": "ok", "jobs": {}}
     code, output = _run(site, readyz, capsys)

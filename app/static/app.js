@@ -184,6 +184,12 @@ const editBodyEn = document.getElementById("editBodyEn");
 const editTextGuidance = document.getElementById("editTextGuidance");
 const editImageGuidance = document.getElementById("editImageGuidance");
 const editImagePrompt = document.getElementById("editImagePrompt");
+const editPolicyNotesRu = document.getElementById("editPolicyNotesRu");
+const editPolicyNotesEn = document.getElementById("editPolicyNotesEn");
+const editPolicyNotesRuReset = document.getElementById("editPolicyNotesRuReset");
+const editPolicyNotesEnReset = document.getElementById("editPolicyNotesEnReset");
+const editPolicyNotesRuState = document.getElementById("editPolicyNotesRuState");
+const editPolicyNotesEnState = document.getElementById("editPolicyNotesEnState");
 const editRunReview = document.getElementById("editRunReview");
 const editRegenerateImage = document.getElementById("editRegenerateImage");
 const editSaveBtn = document.getElementById("editSaveBtn");
@@ -227,6 +233,12 @@ const digestEditBodyEn = document.getElementById("digestEditBodyEn");
 const digestEditTextGuidance = document.getElementById("digestEditTextGuidance");
 const digestEditImageGuidance = document.getElementById("digestEditImageGuidance");
 const digestEditImagePrompt = document.getElementById("digestEditImagePrompt");
+const digestEditPolicyNotesRu = document.getElementById("digestEditPolicyNotesRu");
+const digestEditPolicyNotesEn = document.getElementById("digestEditPolicyNotesEn");
+const digestEditPolicyNotesRuReset = document.getElementById("digestEditPolicyNotesRuReset");
+const digestEditPolicyNotesEnReset = document.getElementById("digestEditPolicyNotesEnReset");
+const digestEditPolicyNotesRuState = document.getElementById("digestEditPolicyNotesRuState");
+const digestEditPolicyNotesEnState = document.getElementById("digestEditPolicyNotesEnState");
 const digestEditRunReview = document.getElementById("digestEditRunReview");
 const digestEditRegenerateImage = document.getElementById("digestEditRegenerateImage");
 const digestEditSaveBtn = document.getElementById("digestEditSaveBtn");
@@ -311,6 +323,17 @@ function writePublishTime(value) {
 const quotaInput = document.getElementById("quotaInput");
 const saveQuotaBtn = document.getElementById("saveQuotaBtn");
 const resetQuotaBtn = document.getElementById("resetQuotaBtn");
+const bodyLengthMinInput = document.getElementById("bodyLengthMinInput");
+const bodyLengthMaxInput = document.getElementById("bodyLengthMaxInput");
+const saveBodyLengthBtn = document.getElementById("saveBodyLengthBtn");
+const resetBodyLengthBtn = document.getElementById("resetBodyLengthBtn");
+const bodyLengthHint = document.getElementById("bodyLengthHint");
+const generateLengthPanel = document.getElementById("generateLengthPanel");
+const generateLengthSummary = document.getElementById("generateLengthSummary");
+const generateMinCharsInput = document.getElementById("generateMinCharsInput");
+const generateMaxCharsInput = document.getElementById("generateMaxCharsInput");
+const generateRememberLength = document.getElementById("generateRememberLength");
+const generateLengthHint = document.getElementById("generateLengthHint");
 const quotaHint = document.getElementById("quotaHint");
 const topicsRows = document.getElementById("topicsRows");
 const topicsSchedule = document.getElementById("topicsSchedule");
@@ -392,6 +415,10 @@ const guestOnlyNodes = document.querySelectorAll(".guest-only");
 const moderatorOnlyNodes = document.querySelectorAll(".moderator-only");
 const authRegisterEmailField = document.getElementById("authRegisterEmailField");
 const authRegisterEmail = document.getElementById("authRegisterEmail");
+// The consent of the privacy policy, where an account is created
+// (`registration-consent-v1`); the box carries the policy's edition.
+const authConsentField = document.getElementById("authConsentField");
+const authConsent = document.getElementById("authConsent");
 const toggleRegisterBtn = document.getElementById("toggleRegisterBtn");
 const accessRequestNote = document.getElementById("accessRequestNote");
 const accessRequestBtn = document.getElementById("accessRequestBtn");
@@ -513,12 +540,20 @@ let publishTimeSettings = null;
 let publishTimeSaveInFlight = false;
 let languageQuota = null;
 let quotaSaveInFlight = false;
+let bodyLength = null;
+let bodyLengthSaveInFlight = false;
 
 // Mirrors MIN_RU_PERCENT / MAX_RU_PERCENT in app/dedup.py, which in turn mirror the
 // `.env` bounds: a post here is bilingual by definition, so neither language can be
 // switched off. The server stays the authority; this only spares a refused request.
 const MIN_RU_PERCENT = 1;
 const MAX_RU_PERCENT = 99;
+// Mirrors MIN_BODY_CHARS_FLOOR / MAX_BODY_CHARS_CEILING / MIN_BODY_LENGTH_GAP in
+// app/body_length.py: the article length an owner may choose. The server stays
+// the authority; this only spares a refused request.
+const BODY_LENGTH_FLOOR = 600;
+const BODY_LENGTH_CEILING = 5000;
+const BODY_LENGTH_GAP = 300;
 let providerSaveInFlight = false;
 // Working copy of the topic plan the moderator is editing, and the provenance
 // of the revision it was loaded from. The copy is mutated in place by the row
@@ -697,6 +732,20 @@ const FIELD_LIMITS = Object.freeze({
   // The name in a channel showcase's address (`SLUG_MAX_CHARS`,
   // `app/channel_showcase.py`).
   channelShowcaseSlug: 40,
+  // The brief of a topic (`app/discovery/brief.py`, `topic_brief_draft.v2`):
+  // the description, the scope, a chip of the included and excluded aspects
+  // and how many, a place and how many, an answer to a question; the comments
+  // of a dispute and of the administrator's decision (`app/api/requests.py`).
+  briefSourceMin: 2,
+  briefSourceMax: 2000,
+  briefScope: 200,
+  briefAspect: 60,
+  briefAspects: 15,
+  briefPlace: 60,
+  briefPlaces: 10,
+  briefAnswer: 200,
+  disputeComment: 500,
+  reviewComment: 1000,
 });
 
 // `auth_accounts.LOGIN_PATTERN`. The service trims and lowercases a login
@@ -1440,6 +1489,11 @@ function refreshExpansionStates() {
   }
   setExpansionState("opsPublishTimeState", firstSentence("publishTimeHint"));
   setExpansionState("opsQuotaState", firstSentence("quotaHint"));
+  setExpansionState("opsSourceFeedsState", firstSentence("sourceFeedsHint"));
+  setExpansionState(
+    "opsBodyLengthState",
+    bodyLength ? t("length.state", { min: bodyLength.min_chars, max: bodyLength.max_chars }) : "",
+  );
   setExpansionState("usageChartState", textOf("usageChartSummary"));
   setExpansionState("usageRatesState", textOf("usageFreshness") || t("panel.ratesFresh"));
   setExpansionState("deskProvidersState", textOf("presetActive"));
@@ -1566,6 +1620,17 @@ const CONCLUSION_AFTER_SENTENCE =
 const CONCLUSION_AT_LINE_START =
   /^(Что (?:это|всё это) значит(?: для [а-яё]+)?)[ \t]*[:?!.]*[ \t]*(?=\n|$|[А-ЯЁ])/gm;
 const INLINE_HEADING = /^([^.!?:\n]{8,69}:)[ \t]+(\S[^\n]{40,})$/;
+const DISPLAY_HEADLINE_MAX = 120;
+const SENTENCE_INSIDE = /[.!?…][ \t]+\S/;
+
+// Mirrors `looks_like_headline()`: one sentence within the headline budget and
+// no full stop at its end, so «LLM и агенты: контроль и …» stays the headline
+// in either case (`headline-title-case-v1`).
+function looksLikeDisplayHeadline(line) {
+  const value = line.trim();
+  return Boolean(value) && value.length <= DISPLAY_HEADLINE_MAX
+    && !/[.!…,;:]$/.test(value) && !SENTENCE_INSIDE.test(value);
+}
 
 function isDisplaySubheading(line) {
   const value = line.trim();
@@ -1607,7 +1672,8 @@ function normalizeDisplayStructure(text) {
       const inline = line.match(INLINE_HEADING);
       if (inline && inline[1].replace(/:$/, "").includes(" ")) {
         const remainder = inline[2].trim();
-        const keepHeadline = blockIndex === 0 && remainder && remainder[0] === remainder[0].toUpperCase();
+        const keepHeadline = blockIndex === 0
+          && (looksLikeDisplayHeadline(line) || (remainder && remainder[0] === remainder[0].toUpperCase()));
         if (!keepHeadline) {
           flush();
           blocks.push(inline[1].trim());
@@ -1746,8 +1812,10 @@ function renderEditorialReview(container, review, extras) {
   const badge = document.createElement("span");
   badge.className = "review-badge";
   if (review.error && !review.rounds) {
-    badge.classList.add("is-skipped");
-    badge.textContent = t("review.skipped");
+    // The loop was started and could not read a single verdict: a failure the
+    // moderator has to see, not a review that never ran (`structured-answers-v1`).
+    badge.classList.add("is-attention");
+    badge.textContent = t("review.failed");
   } else if (review.ready) {
     badge.classList.add("is-ready");
     badge.textContent = t("review.ready");
@@ -1762,7 +1830,8 @@ function renderEditorialReview(container, review, extras) {
     t("review.rounds", { used: review.rounds || 0, max: review.max_rounds || 0 }),
     t("review.revisions", { count: review.revisions_applied || 0 }),
   ];
-  if (review.fact_check_ran) bits.push(t("review.factCheck"));
+  if (review.fact_check_mode === "every_version") bits.push(t("review.factCheckEvery"));
+  else if (review.fact_check_ran) bits.push(t("review.factCheck"));
   if (review.provider) bits.push(review.provider);
   meta.textContent = bits.join(" · ");
   head.appendChild(meta);
@@ -1826,6 +1895,8 @@ function renderEditorialReview(container, review, extras) {
     panel.append(label, list);
   }
 
+  renderReviewChain(panel, review, extras);
+
   if (review.unreviewed_revision_dropped) {
     const dropped = document.createElement("div");
     dropped.className = "review-meta";
@@ -1841,6 +1912,314 @@ function renderEditorialReview(container, review, extras) {
   }
 
   container.appendChild(panel);
+}
+
+// The author → editor → fact-checker chain of a protocol (version 2 and
+// later, `app/editorial_chain.py`): one line per round, which version will be
+// published and who read it, the steps after the loop, the claims of that
+// version. Model text goes in through textContent only.
+function claimCounts(counts) {
+  const source = counts && typeof counts === "object" ? counts : {};
+  return {
+    supported: Number(source.supported || 0),
+    unsupported: Number(source.unsupported || 0),
+    contradicted: Number(source.contradicted || 0),
+    unverifiable: Number(source.unverifiable || 0),
+    background: Number(source.background || 0),
+  };
+}
+
+function reviewChainRoundText(entry) {
+  const parts = [];
+  const authorKey = `review.chain.author.${entry.author || "post_summary"}`;
+  const author = t(authorKey);
+  parts.push(
+    `${author === authorKey ? entry.author || "" : author} (${t("review.chain.chars", { count: entry.chars || 0 })})`,
+  );
+  const editor = entry.editor && typeof entry.editor === "object" ? entry.editor : {};
+  const editorBits = [
+    editor.verdict === "approve" ? t("review.chain.editorApprove") : t("review.chain.editorRevise"),
+  ];
+  const issues = Array.isArray(editor.issues) ? editor.issues.length : 0;
+  if (issues) editorBits.push(t("review.chain.issues", { count: issues }));
+  const resolved = Array.isArray(editor.resolved) ? editor.resolved.length : 0;
+  if (resolved) editorBits.push(t("review.chain.resolved", { count: resolved }));
+  parts.push(editorBits.join(", "));
+  const check = entry.fact_check && typeof entry.fact_check === "object" ? entry.fact_check : {};
+  if (!check.ran) {
+    parts.push(t("review.chain.factCheckOff"));
+  } else if (!check.ok) {
+    parts.push(t("review.chain.factCheckFailed", { detail: check.error || "—" }));
+  } else if (check.reused) {
+    parts.push(t("review.chain.factCheckReused"));
+  } else {
+    parts.push(t("review.chain.factCheck", claimCounts(check.counts)));
+  }
+  const python = Array.isArray(entry.python) ? entry.python.length : 0;
+  if (python) parts.push(t("review.chain.python", { count: python }));
+  if (entry.revised) parts.push(t("review.chain.revised"));
+  return parts.join(" → ");
+}
+
+// The knowledge sheet the author wrote with, or why there was none
+// (`structured-answers-v1`): the thesis, the facts with their source numbers,
+// what the check dropped. Model text goes in through textContent only.
+function renderKnowledgeSheet(panel, record) {
+  if (!record || typeof record !== "object") return false;
+  const details = document.createElement("details");
+  details.className = "review-claims";
+  const summary = document.createElement("summary");
+  details.appendChild(summary);
+  const sheet = record.sheet && typeof record.sheet === "object" ? record.sheet : null;
+  if (!sheet) {
+    const reasonKey = `review.sheet.reason.${record.reason || "no_answer"}`;
+    const reason = t(reasonKey);
+    summary.textContent = `${t("review.sheet.title")}: ${reason === reasonKey ? record.reason : reason}`;
+    if (record.error) {
+      const line = document.createElement("div");
+      line.className = "review-meta";
+      line.textContent = record.error;
+      details.appendChild(line);
+    }
+    panel.appendChild(details);
+    return true;
+  }
+  summary.textContent = `${t("review.sheet.title")}: ${
+    sheet.angle ? t("review.sheet.angle", { angle: sheet.angle }) : t("review.sheet.noAngle")
+  }`;
+  const facts = Array.isArray(sheet.facts) ? sheet.facts : [];
+  if (facts.length) {
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t("review.sheet.facts");
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    facts.forEach((fact) => {
+      const item = document.createElement("li");
+      item.textContent = t("review.sheet.factLine", { source: fact.source, fact: fact.fact || "" });
+      list.appendChild(item);
+    });
+    details.append(label, list);
+  }
+  const dropped = sheet.dropped && typeof sheet.dropped === "object" ? Object.entries(sheet.dropped) : [];
+  if (dropped.length) {
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    const parts = dropped.map(([kind, count]) => {
+      const key = `review.sheet.kind.${kind}`;
+      const name = t(key);
+      return `${name === key ? kind : name} ${count}`;
+    });
+    line.textContent = t("review.sheet.dropped", { details: parts.join(", ") });
+    details.appendChild(line);
+  }
+  panel.appendChild(details);
+  return true;
+}
+
+// The author's dossier (`post-author-dossier-v1`), or why there was none: the
+// verdict on the thesis and how many questions kept an answer in the heading,
+// then the thesis, each answer with its status and sources, the quotes and
+// what the check dropped. Model text goes in through textContent only.
+function renderAuthorDossier(panel, record) {
+  if (!record || typeof record !== "object") return false;
+  const details = document.createElement("details");
+  details.className = "review-claims";
+  const summary = document.createElement("summary");
+  details.appendChild(summary);
+  const named = (prefix, value) => {
+    const key = `${prefix}.${value}`;
+    const text = t(key);
+    return text === key ? String(value) : text;
+  };
+  const dossier = record.dossier && typeof record.dossier === "object" ? record.dossier : null;
+  if (!dossier) {
+    summary.textContent = `${t("review.dossier.title")}: ${named("review.dossier.reason", record.reason || "no_answer")}`;
+    if (record.error) {
+      const line = document.createElement("div");
+      line.className = "review-meta";
+      line.textContent = record.error;
+      details.appendChild(line);
+    }
+    panel.appendChild(details);
+    return true;
+  }
+  const answers = Array.isArray(dossier.answers) ? dossier.answers : [];
+  const answered = answers.filter((answer) => answer.answer && answer.status !== "not_in_sources").length;
+  const dropped = dossier.dropped && typeof dossier.dropped === "object" ? Object.entries(dossier.dropped) : [];
+  const heading = [
+    named("review.dossier.verdict", dossier.verdict || "narrow"),
+    t("review.dossier.answered", { count: answered, total: answers.length }),
+  ];
+  const droppedTotal = dropped.reduce((sum, [, count]) => sum + Number(count || 0), 0);
+  if (droppedTotal) heading.push(t("review.dossier.droppedCount", { count: droppedTotal }));
+  summary.textContent = `${t("review.dossier.title")}: ${heading.join(" · ")}`;
+
+  const thesis = document.createElement("div");
+  thesis.className = "review-meta";
+  thesis.textContent = t(dossier.revised ? "review.dossier.thesisRevised" : "review.dossier.thesis", {
+    thesis: dossier.thesis || "",
+  });
+  details.appendChild(thesis);
+
+  if (answers.length) {
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    answers.forEach((answer) => {
+      const item = document.createElement("li");
+      const label = named("review.dossier.slot", answer.question);
+      const status = named("review.dossier.status", answer.answer ? answer.status : "not_in_sources");
+      const sources = Array.isArray(answer.sources) ? answer.sources.join(", ") : "";
+      item.textContent = answer.answer
+        ? t("review.dossier.answerLine", { label, status, sources, answer: answer.answer })
+        : t("review.dossier.noAnswerLine", { label, status });
+      if (answer.explain) {
+        const explain = document.createElement("div");
+        explain.className = "review-meta";
+        explain.textContent = t("review.dossier.explain", { explain: answer.explain });
+        item.appendChild(explain);
+      }
+      list.appendChild(item);
+    });
+    details.appendChild(list);
+  }
+
+  const quotes = Array.isArray(dossier.quotes) ? dossier.quotes : [];
+  if (quotes.length) {
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = t("review.dossier.quotes");
+    const list = document.createElement("ul");
+    list.className = "review-list";
+    quotes.forEach((quote) => {
+      const item = document.createElement("li");
+      item.textContent = t("review.dossier.quoteLine", { source: quote.source, quote: quote.quote || "" });
+      list.appendChild(item);
+    });
+    details.append(label, list);
+  }
+  if (dropped.length) {
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    const parts = dropped.map(([kind, count]) => `${named("review.dossier.kind", kind)} ${count}`);
+    line.textContent = t("review.dossier.dropped", { details: parts.join(", ") });
+    details.appendChild(line);
+  }
+  panel.appendChild(details);
+  return true;
+}
+
+function renderReviewChain(panel, review, extras) {
+  const chain = Array.isArray(review.chain) ? review.chain : [];
+  if (!chain.length) return;
+
+  const label = document.createElement("div");
+  label.className = "label";
+  label.textContent = t("review.chain.title");
+  const list = document.createElement("ol");
+  list.className = "review-chain";
+  chain.forEach((entry) => {
+    const item = document.createElement("li");
+    if (entry.round === review.published_round) item.classList.add("is-published");
+    const round = document.createElement("span");
+    round.className = "review-severity";
+    round.textContent = t("review.chain.round", { round: entry.round });
+    item.append(round, document.createTextNode(reviewChainRoundText(entry)));
+    list.appendChild(item);
+  });
+  panel.append(label, list);
+
+  const outcome = document.createElement("div");
+  outcome.className = "review-meta";
+  if (review.fact_check_mode === "disabled") {
+    outcome.textContent = t("review.chain.publishedNoCheck", { round: review.published_round || 0 });
+  } else if (review.fact_check_complete) {
+    outcome.textContent = t("review.chain.published", { round: review.published_round || 0 });
+  } else {
+    outcome.classList.add("is-attention");
+    outcome.textContent = t("review.chain.incomplete");
+  }
+  panel.appendChild(outcome);
+
+  if (review.evidence === "headlines") {
+    const limited = document.createElement("div");
+    limited.className = "review-meta is-attention";
+    limited.textContent = t("review.chain.headlinesOnly");
+    panel.appendChild(limited);
+  }
+
+  // The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`).
+  const knowledge = review.knowledge && typeof review.knowledge === "object" ? review.knowledge : null;
+  const sheetShown = renderKnowledgeSheet(panel, extras && extras.knowledge);
+  if (knowledge && !sheetShown) {
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    const numbers = {
+      facts: knowledge.facts || 0,
+      context: knowledge.context || 0,
+      terms: knowledge.terms || 0,
+      dropped: knowledge.dropped || 0,
+    };
+    line.textContent = knowledge.angle
+      ? t("review.knowledge", { ...numbers, angle: knowledge.angle })
+      : t("review.knowledgeNoAngle", numbers);
+    panel.appendChild(line);
+  }
+  // The author's dossier (`post-author-dossier-v1`); nothing for a draft without one.
+  renderAuthorDossier(panel, extras && extras.dossier);
+
+  const steps = Array.isArray(review.post_loop) ? review.post_loop : [];
+  steps.forEach((step) => {
+    let text = "";
+    if (step.step === "headline_prefix" && step.changed) text = t("review.chain.postPrefix");
+    if (step.step === "length" && step.action === "trimmed") {
+      text = t("review.chain.postTrimmed", { before: step.before, after: step.after });
+      // How it was cut (`post-length-fit-v1`); a protocol written before has no method.
+      if (["sentences", "block", "conclusion", "cut"].includes(step.method)) {
+        text = `${text} ${t(`review.chain.trim.${step.method}`)}`;
+      }
+    }
+    if (step.step === "length" && step.action === "padded") {
+      text = t("review.chain.postPadded", { before: step.before, after: step.after });
+    }
+    if (step.step === "length" && step.action === "short") {
+      text = t("review.chain.postShort", { before: step.before, after: step.after });
+    }
+    if (!text) return;
+    const line = document.createElement("div");
+    line.className = "review-meta";
+    line.textContent = text;
+    panel.appendChild(line);
+  });
+
+  const claims = Array.isArray(review.claims) ? review.claims : [];
+  if (!claims.length) return;
+  const counts = { supported: 0, unsupported: 0, contradicted: 0, unverifiable: 0, background: 0 };
+  claims.forEach((claim) => {
+    if (claim.status in counts) counts[claim.status] += 1;
+  });
+  const details = document.createElement("details");
+  details.className = "review-claims";
+  const summary = document.createElement("summary");
+  summary.textContent = `${t("review.claims.title")}: ${t("review.claims.summary", counts)}`;
+  const claimList = document.createElement("ul");
+  claimList.className = "review-list";
+  claims.forEach((claim) => {
+    const item = document.createElement("li");
+    const status = document.createElement("span");
+    status.className = "review-severity";
+    const statusKey = `review.claims.status.${claim.status}`;
+    const statusText = t(statusKey);
+    status.textContent = statusText === statusKey ? String(claim.status || "") : statusText;
+    item.append(status, document.createTextNode(claim.claim || ""));
+    if (claim.source) {
+      item.append(document.createTextNode(` (${t("review.claims.source", { index: claim.source })})`));
+    }
+    if (claim.note) item.append(document.createTextNode(` — ${claim.note}`));
+    claimList.appendChild(item);
+  });
+  details.append(summary, claimList);
+  panel.appendChild(details);
 }
 
 function uniqueSourceLinks(links) {
@@ -2011,6 +2390,7 @@ function updateActionButtons(draft) {
   const editDisabled = actionInFlight || overview || !actions.has("edit");
   [
     editBodyRu, editBodyEn, editTextGuidance, editImageGuidance, editImagePrompt,
+    editPolicyNotesRu, editPolicyNotesEn, editPolicyNotesRuReset, editPolicyNotesEnReset,
     editRunReview, editRegenerateImage,
   ].forEach((node) => {
     node.disabled = editDisabled;
@@ -4266,6 +4646,22 @@ function createShareButton(item, isDigest, heading, weekKey) {
   return button;
 }
 
+// The line a public card ends with, the same line the channel's message ends
+// with (`ai-content-disclosure-v1`): the service says what a model made --
+// `ai_disclosure` -- and the dictionary words it in the reader's language. An
+// unknown kind says nothing rather than a dictionary key.
+const AI_DISCLOSURE_KEYS = {
+  text_and_cover: "common.aiDisclosureTextAndCover",
+  text: "common.aiDisclosureText",
+  cover: "common.aiDisclosureCover",
+};
+
+function aiDisclosureText(item) {
+  const kind = item ? item.ai_disclosure : null;
+  if (!kind || !Object.prototype.hasOwnProperty.call(AI_DISCLOSURE_KEYS, kind)) return "";
+  return t(AI_DISCLOSURE_KEYS[kind]);
+}
+
 function createArchiveItem(item, isDigest = false) {
   const article = document.createElement("article");
   article.className = `archive-item${isDigest ? " digest-item" : ""}`;
@@ -4277,14 +4673,14 @@ function createArchiveItem(item, isDigest = false) {
   title.textContent = heading;
   const meta = document.createElement("div");
   meta.className = "meta";
-  // Credit the networks that produced the text and the cover, e.g. "DeepSeek/Alice AI ART".
-  const credit = item.generated_by ? ` · ${t("common.aiCredit")}: ${item.generated_by}` : "";
+  // No network names here: the card ends with the AI disclosure instead
+  // (`aiDisclosureText`), and the names stay with the editors.
   const edition = localizedBody(item);
   const shown = edition.fallback ? (currentLanguage === "en" ? "RU" : "EN") : currentLanguage.toUpperCase();
   const digestWeek = isDigest ? digestWeekLabel(item) : "";
   meta.textContent = isDigest
-    ? `${t("digest.label")}${digestWeek} · ${formatPublishStamp(item.published_at)}${credit}`
-    : `${item.post_date} · ${formatPublishStamp(item.published_at)} · ${shown}${credit}`;
+    ? `${t("digest.label")}${digestWeek} · ${formatPublishStamp(item.published_at)}`
+    : `${item.post_date} · ${formatPublishStamp(item.published_at)} · ${shown}`;
   if (edition.fallback) {
     // A record written before the bilingual feature carries one language only.
     const note = document.createElement("span");
@@ -4322,6 +4718,13 @@ function createArchiveItem(item, isDigest = false) {
   sources.className = "sources-block";
   renderSourceLinks(sources, item.source_links, t("common.sourcesMissing"));
   article.append(sourceLabel, sources);
+  const disclosure = aiDisclosureText(item);
+  if (disclosure) {
+    const note = document.createElement("p");
+    note.className = "ai-disclosure";
+    note.textContent = disclosure;
+    article.appendChild(note);
+  }
   return article;
 }
 
@@ -4478,6 +4881,12 @@ function rerenderForLanguage() {
   if (typeof renderLanguageQuota === "function") {
     renderLanguageQuota(languageQuota);
   }
+  if (typeof renderSourceFeeds === "function") {
+    renderSourceFeeds(sourceFeeds);
+  }
+  if (typeof renderBodyLength === "function") {
+    renderBodyLength(bodyLength);
+  }
   if (typeof renderPublishTime === "function") {
     // The hint is composed in JS, so `applyStaticTranslations()` would leave the
     // element showing its markup default until the next reload.
@@ -4499,6 +4908,11 @@ function rerenderForLanguage() {
     renderSecurityEvents();
   }
   if (typeof renderAccessRequest === "function") renderAccessRequest();
+  // The cabinet «Тематики» of v2, an open window of a brief (step DS-1.8) and
+  // of a topic's catalogue (step DS-2.10) are drawn by script.
+  if (typeof renderDiscovery === "function") renderDiscovery();
+  if (typeof renderBriefDialog === "function") renderBriefDialog();
+  if (typeof renderCatalogDialog === "function") renderCatalogDialog();
   if (typeof renderAdminAccounts === "function") renderAdminAccounts();
   if (typeof refreshYandexSignInButton === "function") refreshYandexSignInButton();
   // The password meters and generators are composed in JS.
@@ -4620,7 +5034,7 @@ function renderDraftDetails(draft) {
   const draftEdition = localizedBody(draft);
   renderEditorialText(
     document.getElementById("draftBody"),
-    draftEdition.text,
+    editionWithPolicyNotes(draft, draftEdition),
     POST_LEAD_LINES,
   );
   renderTranslationNotice(draft);
@@ -4659,6 +5073,8 @@ function renderDraftDetails(draft) {
   renderEditorialReview(editorialReviewBox, draft.editorial_review, {
     content_generation_error: draft.content_generation_error,
     content_provider: draft.content_provider,
+    knowledge: draft.knowledge,
+    dossier: draft.dossier,
   });
   renderDraftEditor(draft);
   updateActionButtons(draft);
@@ -5241,6 +5657,15 @@ function fillSecurityFilters() {
     "password_reset_requested",
     "password_reset_completed",
     "password_reset_by_operator",
+    "policy_gnews_mode_set",
+    "topic_brief_decided",
+    "topic_disputed",
+    "topic_dispute_decided",
+    "discovery_mode_set",
+    "discovery_switch_set",
+    "policy_sync_accepted",
+    "topic_input_paused",
+    "topic_held_for_review",
   ];
   const selectedType = securityEventTypeSelect.value;
   const selectedOutcome = securityOutcomeSelect.value;
@@ -6580,6 +7005,157 @@ async function resetPublishTime() {
   }
 }
 
+// --- Article length «от и до» (`post-body-length-range-v1`) -------------------
+
+// Both fields as whole numbers inside the bounds and far enough apart; marks
+// the offending field. `{ok, min, max}`.
+function readBodyLengthPair(minInput, maxInput) {
+  const bounds = { min: BODY_LENGTH_FLOOR, max: BODY_LENGTH_CEILING };
+  const low = parseIntegerField(minInput.value, bounds);
+  const high = parseIntegerField(maxInput.value, bounds);
+  markFieldInvalid(minInput, !low.ok);
+  markFieldInvalid(maxInput, !high.ok);
+  if (!low.ok || !high.ok) return { ok: false };
+  if (high.value - low.value < BODY_LENGTH_GAP) {
+    markFieldInvalid(maxInput, true);
+    return { ok: false };
+  }
+  return { ok: true, min: low.value, max: high.value };
+}
+
+function bodyLengthInvalidText() {
+  return t("length.invalid", {
+    floor: BODY_LENGTH_FLOOR,
+    ceiling: BODY_LENGTH_CEILING,
+    gap: BODY_LENGTH_GAP,
+  });
+}
+
+function renderBodyLength(data) {
+  // The range is one owner's (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  bodyLength = overview ? null : data || null;
+  const editable = isModeratorAuthorized && !overview && !bodyLengthSaveInFlight;
+  [bodyLengthMinInput, bodyLengthMaxInput, saveBodyLengthBtn, resetBodyLengthBtn].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  renderGenerateLength();
+  if (!bodyLength) {
+    bodyLengthMinInput.value = "";
+    bodyLengthMaxInput.value = "";
+    bodyLengthHint.textContent = !isModeratorAuthorized
+      ? t("length.authRequired")
+      : overview ? t("owner.singleOnly") : t("length.loadFailed");
+    return;
+  }
+  if (document.activeElement !== bodyLengthMinInput) bodyLengthMinInput.value = String(bodyLength.min_chars);
+  if (document.activeElement !== bodyLengthMaxInput) bodyLengthMaxInput.value = String(bodyLength.max_chars);
+  resetBodyLengthBtn.disabled = !editable || !bodyLength.is_custom;
+  const range = { min: bodyLength.min_chars, max: bodyLength.max_chars };
+  bodyLengthHint.textContent = bodyLength.is_custom
+    ? t("length.hintCustom", {
+        ...range,
+        actor: bodyLength.updated_by || "n/a",
+        stamp: formatPlanStamp(bodyLength.updated_at) || "n/a",
+      })
+    : t("length.hintEnv", range);
+}
+
+// The desk's one-off fields start from the owner's range every time it loads.
+// «Сгенерировать сейчас» writes the caller's own draft, so the one-off range is
+// offered only on the caller's own desk, never while viewing another owner.
+function renderGenerateLength() {
+  if (!generateLengthPanel) return;
+  generateLengthPanel.hidden = isAdmin && ownerScope !== OWNER_SCOPE_OWN;
+  if (!bodyLength) {
+    generateLengthSummary.textContent = t("length.generateTitle");
+    return;
+  }
+  generateLengthSummary.textContent = t("length.generateSummary", {
+    min: bodyLength.min_chars,
+    max: bodyLength.max_chars,
+  });
+  if (document.activeElement !== generateMinCharsInput) generateMinCharsInput.value = String(bodyLength.min_chars);
+  if (document.activeElement !== generateMaxCharsInput) generateMaxCharsInput.value = String(bodyLength.max_chars);
+  generateLengthHint.textContent = t("length.generateHint");
+}
+
+// What «Сгенерировать сейчас» sends: nothing when the fields hold the owner's
+// range and «Запомнить» is not ticked, so an untouched desk asks exactly as before.
+function generateLengthChoice() {
+  if (!generateLengthPanel || generateLengthPanel.hidden || !bodyLength) {
+    return { ok: true, bodyLength: null, remember: false };
+  }
+  const remember = Boolean(generateRememberLength.checked);
+  // Untouched fields send nothing before anything is checked: they hold the
+  // range in force, which may be an operator's `.env` pair outside the bounds
+  // an owner may choose, and refusing the button for it would block the desk.
+  const changed = generateMinCharsInput.value.trim() !== String(bodyLength.min_chars)
+    || generateMaxCharsInput.value.trim() !== String(bodyLength.max_chars);
+  if (!changed && !remember) return { ok: true, bodyLength: null, remember: false };
+  const pair = readBodyLengthPair(generateMinCharsInput, generateMaxCharsInput);
+  if (!pair.ok) {
+    generateLengthHint.textContent = bodyLengthInvalidText();
+    return { ok: false };
+  }
+  return { ok: true, bodyLength: { min_chars: pair.min, max_chars: pair.max }, remember };
+}
+
+async function loadBodyLength() {
+  if (!isModeratorAuthorized || ownerScopeIsAll()) {
+    renderBodyLength(null);
+    return;
+  }
+  try {
+    renderBodyLength(await apiFetch("/api/moderation/body-length"));
+  } catch (error) {
+    renderBodyLength(null);
+    reportLoadFailure(error);
+  }
+}
+
+async function saveBodyLength() {
+  if (bodyLengthSaveInFlight || !bodyLength) return;
+  const pair = readBodyLengthPair(bodyLengthMinInput, bodyLengthMaxInput);
+  if (!pair.ok) {
+    bodyLengthHint.textContent = bodyLengthInvalidText();
+    return;
+  }
+  bodyLengthSaveInFlight = true;
+  renderBodyLength(bodyLength);
+  try {
+    const data = await apiFetch("/api/moderation/body-length", {
+      method: "POST",
+      body: JSON.stringify({ min_chars: pair.min, max_chars: pair.max }),
+    });
+    bodyLengthSaveInFlight = false;
+    renderBodyLength(data);
+    showToast(t("length.saved", { min: data.min_chars, max: data.max_chars }), "success");
+  } catch (error) {
+    bodyLengthSaveInFlight = false;
+    // Restore the stored range so the console never shows an unsaved value.
+    await loadBodyLength();
+    showToast(t("length.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+async function resetBodyLength() {
+  if (bodyLengthSaveInFlight) return;
+  bodyLengthSaveInFlight = true;
+  renderBodyLength(bodyLength);
+  try {
+    const data = await apiFetch("/api/moderation/body-length/reset", { method: "POST" });
+    bodyLengthSaveInFlight = false;
+    renderBodyLength(data);
+    showToast(t("length.resetDone", { min: data.min_chars, max: data.max_chars }), "success");
+  } catch (error) {
+    bodyLengthSaveInFlight = false;
+    await loadBodyLength();
+    showToast(t("length.saveFailed", { detail: error.message }), "error");
+  }
+}
+
 function renderLanguageQuota(data) {
   // The quota is one owner's (see `renderProviderSettings`).
   const overview = ownerScopeIsAll();
@@ -6684,6 +7260,161 @@ async function resetLanguageQuota() {
     await loadLanguageQuota();
     showToast(t("quota.saveFailed", { detail: error.message }), "error");
   }
+}
+
+// --- the feeds of an owner's day (step DS-0b.1) ----------------------------
+//
+// The administrator lists the feeds of the owner on the selector: that owner's
+// day reads them instead of `RSS_URLS`. The card is the administrator's alone
+// (`admin-only` here, `admin_auth` on the route), so a moderator's console never
+// asks for it. One address a line; the service checks the list as text, names
+// the line it refuses (`source_feeds_invalid`) and fetches nothing at the save.
+// The field is filled from the service only when a list arrives -- a load or a
+// save -- so a refusal leaves what the administrator typed in place. The same
+// card switches the top-up of a short day with AI material (step DS-0b.2): on
+// for the administrator, off for every other owner until switched here.
+
+let sourceFeeds = null;
+let sourceFeedsSaveInFlight = false;
+
+function sourceFeedsLines(text) {
+  return String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function sourceFeedsHint(data) {
+  const parts = [];
+  if (data.feeds_error) parts.push(t("sourceFeeds.storedError", { detail: data.feeds_error }));
+  parts.push(
+    data.is_custom
+      ? t("sourceFeeds.hintCustom", {
+          count: data.feeds.length,
+          actor: data.updated_by || "n/a",
+          stamp: formatPlanStamp(data.updated_at) || "n/a",
+        })
+      : t("sourceFeeds.hintShared", { shared: data.shared_feeds_count, max: data.max_feeds }),
+  );
+  parts.push(t(data.ai_top_up ? "sourceFeeds.aiTopUpOn" : "sourceFeeds.aiTopUpOff"));
+  return parts.join(" ");
+}
+
+function renderSourceFeeds(data) {
+  const feedsField = document.getElementById("sourceFeedsInput");
+  const save = document.getElementById("saveSourceFeedsBtn");
+  const reset = document.getElementById("resetSourceFeedsBtn");
+  const aiTopUp = document.getElementById("sourceFeedsAiTopUp");
+  const hint = document.getElementById("sourceFeedsHint");
+  if (!feedsField || !save || !reset || !aiTopUp || !hint) return;
+  // One owner's list, like the quota (see `renderProviderSettings`).
+  const overview = ownerScopeIsAll();
+  sourceFeeds = overview ? null : data || null;
+  const editable = isAdmin && isModeratorAuthorized && !overview && !sourceFeedsSaveInFlight;
+  [feedsField, save, reset, aiTopUp].forEach((node) => {
+    node.disabled = !editable;
+    node.setAttribute("aria-disabled", String(!editable));
+  });
+  aiTopUp.checked = Boolean(sourceFeeds && sourceFeeds.ai_top_up);
+  if (!sourceFeeds) {
+    // The previous owner's list must not stay on screen under another owner.
+    feedsField.value = "";
+    markFieldInvalid(feedsField, false);
+    hint.textContent = !isAdmin || !isModeratorAuthorized
+      ? ""
+      : overview ? t("owner.singleOnly") : t("sourceFeeds.loadFailed");
+    return;
+  }
+  reset.disabled = !editable || !sourceFeeds.is_custom;
+  hint.textContent = sourceFeedsHint(sourceFeeds);
+}
+
+function fillSourceFeeds(data) {
+  const feedsField = document.getElementById("sourceFeedsInput");
+  if (feedsField && data) {
+    feedsField.value = (data.feeds || []).join("\n");
+    markFieldInvalid(feedsField, false);
+  }
+  renderSourceFeeds(data);
+}
+
+async function loadSourceFeeds() {
+  if (!isAdmin || !isModeratorAuthorized || ownerScopeIsAll()) {
+    renderSourceFeeds(null);
+    return;
+  }
+  try {
+    fillSourceFeeds(await apiFetch("/api/moderation/source-feeds"));
+  } catch (error) {
+    renderSourceFeeds(null);
+    reportLoadFailure(error);
+  }
+}
+
+// `[]` takes the owner back to `RSS_URLS`: the service removes the list.
+async function saveSourceFeeds(feeds) {
+  if (sourceFeedsSaveInFlight || !sourceFeeds) return;
+  const feedsField = document.getElementById("sourceFeedsInput");
+  const hint = document.getElementById("sourceFeedsHint");
+  sourceFeedsSaveInFlight = true;
+  renderSourceFeeds(sourceFeeds);
+  try {
+    const data = await apiFetch("/api/moderation/source-feeds", {
+      method: "POST",
+      body: JSON.stringify({ feeds }),
+    });
+    sourceFeedsSaveInFlight = false;
+    fillSourceFeeds(data);
+    showToast(
+      data.is_custom ? t("sourceFeeds.saved", { count: data.feeds.length }) : t("sourceFeeds.resetDone"),
+      "success",
+    );
+  } catch (error) {
+    sourceFeedsSaveInFlight = false;
+    if (error && error.code === "source_feeds_invalid") {
+      // The list stays as typed; the line under it says which address and why.
+      renderSourceFeeds(sourceFeeds);
+      markFieldInvalid(feedsField, true);
+      if (hint) hint.textContent = error.message;
+      return;
+    }
+    await loadSourceFeeds();
+    showToast(t("sourceFeeds.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+// The switch saves on change, like «Автовыпуск по расписанию»; the list being
+// typed beside it stays as it is.
+async function saveAiTopUp(enabled) {
+  if (sourceFeedsSaveInFlight || !sourceFeeds) return;
+  sourceFeedsSaveInFlight = true;
+  renderSourceFeeds(sourceFeeds);
+  try {
+    const data = await apiFetch("/api/moderation/source-feeds/ai-top-up", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    sourceFeedsSaveInFlight = false;
+    renderSourceFeeds(data);
+    showToast(t(enabled ? "sourceFeeds.aiTopUpSaved" : "sourceFeeds.aiTopUpCleared"), "success");
+  } catch (error) {
+    sourceFeedsSaveInFlight = false;
+    // The switch goes back to where the service last said it was.
+    renderSourceFeeds(sourceFeeds);
+    showToast(t("sourceFeeds.saveFailed", { detail: error.message }), "error");
+  }
+}
+
+function bindSourceFeedsControls() {
+  const feedsField = document.getElementById("sourceFeedsInput");
+  const save = document.getElementById("saveSourceFeedsBtn");
+  const reset = document.getElementById("resetSourceFeedsBtn");
+  const aiTopUp = document.getElementById("sourceFeedsAiTopUp");
+  if (!feedsField || !save || !reset || !aiTopUp) return;
+  save.addEventListener("click", () => saveSourceFeeds(sourceFeedsLines(feedsField.value)));
+  reset.addEventListener("click", () => saveSourceFeeds([]));
+  feedsField.addEventListener("input", () => markFieldInvalid(feedsField, false));
+  aiTopUp.addEventListener("change", () => saveAiTopUp(aiTopUp.checked));
 }
 
 async function loadProviderSettings() {
@@ -7904,6 +8635,19 @@ function renderTopicRows() {
     fields.appendChild(keywords);
 
     card.append(head, fields);
+    // A rubric the topic policy suspends (U-4): a decision, not a failure, so
+    // the line is the support colour, never red -- and last, so the row keeps
+    // its shape (step DS-1.8).
+    const suspension = typeof topicSuspension === "function" ? topicSuspension(row.saved_slug) : null;
+    if (suspension) {
+      const flag = document.createElement("p");
+      flag.className = "md-field__support topic-suspended-note";
+      flag.textContent = t("topics.suspendedNote", {
+        category: briefCategoryLabel(suspension),
+        reason: briefCategoryReason(suspension),
+      });
+      card.appendChild(flag);
+    }
     topicsRows.appendChild(card);
   });
 }
@@ -8019,6 +8763,10 @@ function renderTopicPlan() {
   renderTopicRows();
   renderTopicSchedule();
   renderTopicsHint();
+  // What the policy decided about the plan, and the cabinet of v2, which
+  // lists the rubrics of this plan (step DS-1.8).
+  if (typeof renderTopicsPolicyNote === "function") renderTopicsPolicyNote();
+  if (typeof renderDiscoveryCabinet === "function") renderDiscoveryCabinet();
 }
 
 function adoptTopicPlan(data) {
@@ -8185,12 +8933,22 @@ async function saveTopicPlan() {
       body: JSON.stringify(payload),
     });
     topicsSaveInFlight = false;
+    if (typeof topicsRefusal !== "undefined") topicsRefusal = null;
     adoptTopicPlan(data);
     showToast(t("topics.saved"), "success");
   } catch (error) {
     topicsSaveInFlight = false;
     // The edits stay on screen so the moderator can fix what the server named.
     renderTopicPlan();
+    // A rubric the topic policy refuses (`topic_refused`, step DS-1.5): a
+    // decision -- its category, reason and number in the reader's language,
+    // kept under the catalogue -- never the server's sentence in a red toast.
+    if (error.code === "topic_refused" && error.payload && error.payload.refusal && typeof topicsRefusalText === "function") {
+      topicsRefusal = { ...error.payload.refusal, disputed: "" };
+      renderTopicsPolicyNote();
+      showToast(topicsRefusalText(topicsRefusal));
+      return;
+    }
     showToast(t("topics.saveFailed", { detail: error.message }), "error");
   }
 }
@@ -8212,6 +8970,2459 @@ async function resetTopicPlan() {
     renderTopicPlan();
     showToast(t("topics.resetFailed", { detail: error.message }), "error");
   }
+}
+
+// --- Discovery v2: «Тематики» — topics in the owner's words (step DS-1.8) ---
+//
+// `docs/discovery/12-topic-intake-ux.md` U2-U3, `docs/design/material-guide.ru.md`.
+// The block is drawn only when the service says so. `GET /api/moderation/discovery`
+// answers `available` for an owner whose effective mode is not `off`, and
+// `409 discovery_disabled` while `DISCOVERY_ENABLED` is off: then nothing of it
+// shows, and the plan of v1 below works as it always did. The administrator's
+// queue shows whenever v2 is enabled, whatever their own mode; the registers of
+// the policy whatever `DISCOVERY_ENABLED` says -- the policy works from wave 1.
+//
+// Three rules hold for every node below:
+// - whatever came from a model, the open web or a moderator is text
+//   (`textContent`), never markup; a link is made of an `http`/`https` address
+//   alone (`safeExternalHref`), in a new tab, `noopener noreferrer`;
+// - red is for a failure: a refusal, a wait for approval and a suspension are
+//   decisions and states (guide §2.4);
+// - one filled button in each state of a window (guide §1).
+
+const DISCOVERY_NICHE_SLUG = "@niche";
+// Refusals that only say the cabinet is not for this view.
+const DISCOVERY_QUIET_CODES = new Set(["discovery_disabled", "owner_required"]);
+const BRIEF_GEO_LEVELS = ["world", "macro_region", "country", "region", "city"];
+const BRIEF_FRESHNESS_HOURS = [24, 48, 72];
+// The fields a version of a brief is saved with (`ANSWER_KEYS`, `app/prompts/brief.py`).
+const BRIEF_ANSWER_KEYS = [
+  "status", "input_language", "label_ru", "label_en", "scope_ru", "scope_en", "include", "exclude",
+  "entities", "languages", "geography", "freshness_hours", "expected_breadth", "source_examples", "keywords",
+  "assumptions", "questions", "split", "edition_hint", "instructions_ignored",
+];
+
+let discoveryState = null;
+let discoveryQueue = null;
+let policyRegisters = null;
+let briefContext = null;
+let briefReviewContext = null;
+// The last refusal of a save of the v1 plan, shown under the catalogue until the next save.
+let topicsRefusal = null;
+
+const discoveryCabinet = document.getElementById("discoveryCabinet");
+const discoveryRegistersNote = document.getElementById("discoveryRegistersNote");
+const discoveryQueueBlock = document.getElementById("discoveryQueueBlock");
+const discoveryQueueState = document.getElementById("discoveryQueueState");
+const discoveryQueueList = document.getElementById("discoveryQueue");
+const discoveryOwnBlock = document.getElementById("discoveryOwnBlock");
+const discoveryNiche = document.getElementById("discoveryNiche");
+const discoveryTopics = document.getElementById("discoveryTopics");
+const discoveryAddTopicBtn = document.getElementById("discoveryAddTopicBtn");
+const discoveryDisputesBlock = document.getElementById("discoveryDisputesBlock");
+const discoveryDisputes = document.getElementById("discoveryDisputes");
+const discoveryHint = document.getElementById("discoveryHint");
+const policyRegistersCard = document.getElementById("policyRegistersCard");
+const policyRegistersList = document.getElementById("policyRegistersList");
+const policyRegistersHint = document.getElementById("policyRegistersHint");
+const topicsPolicyNote = document.getElementById("topicsPolicyNote");
+const briefDialog = document.getElementById("briefDialog");
+const briefForm = document.getElementById("briefForm");
+const briefDialogTitle = document.getElementById("briefDialogTitle");
+const briefNicheLine = document.getElementById("briefNicheLine");
+const briefInputStep = document.getElementById("briefInputStep");
+const briefSourceLabel = document.getElementById("briefSourceLabel");
+const briefSourceText = document.getElementById("briefSourceText");
+const briefSourceSupport = document.getElementById("briefSourceSupport");
+const briefSourceCounter = document.getElementById("briefSourceCounter");
+const briefProgress = document.getElementById("briefProgress");
+const briefProgressLabel = document.getElementById("briefProgressLabel");
+const briefStep = document.getElementById("briefStep");
+const briefStatus = document.getElementById("briefStatus");
+const briefActions = document.getElementById("briefActions");
+const briefReviewDialog = document.getElementById("briefReviewDialog");
+const briefReviewTitle = document.getElementById("briefReviewTitle");
+const briefReviewBody = document.getElementById("briefReviewBody");
+const briefReviewComment = document.getElementById("briefReviewComment");
+const briefReviewCommentSupport = document.getElementById("briefReviewCommentSupport");
+const briefReviewStatus = document.getElementById("briefReviewStatus");
+const briefReviewActions = document.getElementById("briefReviewActions");
+
+// --- pure helpers ---
+
+// A link is made of an `http`/`https` address alone: `javascript:`, `data:` and
+// anything that does not parse are no link at all.
+function safeExternalHref(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch (_) {
+    return "";
+  }
+  return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : "";
+}
+
+function localizedField(entry, ruKey, enKey) {
+  if (!entry) return "";
+  const own = currentLanguage === "en" ? entry[enKey] : entry[ruKey];
+  const other = currentLanguage === "en" ? entry[ruKey] : entry[enKey];
+  return String(own || other || "").trim();
+}
+
+function briefCategoryLabel(category) {
+  return category ? localizedField(category, "label_ru", "label_en") : "";
+}
+
+function briefCategoryReason(category) {
+  return category ? localizedField(category, "reason_ru", "reason_en") : "";
+}
+
+function briefTextKey(text) {
+  return String(text || "").trim().toLowerCase();
+}
+
+function cloneBriefFields(fields) {
+  const source = fields || {};
+  const copy = {};
+  BRIEF_ANSWER_KEYS.forEach((key) => {
+    copy[key] = source[key] === undefined ? null : JSON.parse(JSON.stringify(source[key]));
+  });
+  ["include", "exclude", "entities", "source_examples", "keywords", "assumptions", "questions", "split"].forEach((key) => {
+    if (!Array.isArray(copy[key])) copy[key] = [];
+  });
+  if (typeof copy.instructions_ignored !== "boolean") copy.instructions_ignored = false;
+  return copy;
+}
+
+// A chosen option of a question or an assumption, applied without a call
+// (`topic_brief_draft.v2`): its places come with their level, so rule P-1
+// reads a city chosen here as the server reads one the model wrote.
+function applyBriefOption(fields, option) {
+  const apply = (option && option.apply) || {};
+  const next = cloneBriefFields(fields);
+  if (apply.scope_ru) next.scope_ru = String(apply.scope_ru);
+  if (apply.scope_en) next.scope_en = String(apply.scope_en);
+  [["include", apply.add_include_ru], ["exclude", apply.add_exclude_ru]].forEach(([kind, added]) => {
+    (Array.isArray(added) ? added : []).forEach((text) => {
+      const value = String(text || "").trim();
+      if (!value || next[kind].length >= FIELD_LIMITS.briefAspects) return;
+      if (next[kind].some((entry) => briefTextKey(entry.text_ru) === briefTextKey(value))) return;
+      next[kind].push({ text_ru: value, text_en: "", origin: "user", verbatim: "" });
+    });
+  });
+  if (Array.isArray(apply.geography)) {
+    next.geography = apply.geography.slice(0, FIELD_LIMITS.briefPlaces).map((place) => ({
+      name_ru: String((place && place.name_ru) || ""),
+      name_en: String((place && place.name_en) || ""),
+      level: BRIEF_GEO_LEVELS.includes(place && place.level) ? place.level : "region",
+      origin: "user",
+      verbatim: "",
+    }));
+  }
+  if (Array.isArray(apply.languages) && apply.languages.length) {
+    const allowed = Array.from(new Set(apply.languages.filter((code) => code === "ru" || code === "en")));
+    if (allowed.length) next.languages = { allowed, ru_share_percent: null, origin: "user", verbatim: "" };
+  }
+  return next;
+}
+
+// What a status chip of a brief says and how it looks: never red (guide §2.4).
+function briefStatusChip(version) {
+  if (!version) return { key: "topics.statusNoBrief", tone: "" };
+  if (version.state === "pending_approval") return { key: "topics.statusPending", tone: "is-scheduled" };
+  if (version.state === "needs_changes") return { key: "topics.statusNeedsChanges", tone: "is-scheduled" };
+  if (version.state === "rejected") return { key: "topics.statusRejected", tone: "" };
+  if (version.state === "stopped") return { key: "topics.statusStopped", tone: "is-scheduled" };
+  if (version.state === "active" && !version.verdict_current) return { key: "topics.statusStale", tone: "is-scheduled" };
+  return { key: "topics.statusDescribed", tone: "is-published" };
+}
+
+// --- nodes ---
+
+function discoveryNode(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+// A repeated action names its item for a screen reader: «Рассмотреть — …».
+function discoveryActionFor(button, title) {
+  if (title) button.setAttribute("aria-label", t("discovery.actionFor", { action: button.textContent, title }));
+  return button;
+}
+
+function discoveryButton(label, className, onClick) {
+  const button = discoveryNode("button", className, label);
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function discoveryChip(key, tone) {
+  return discoveryNode("span", `md-chip md-chip--assist${tone ? ` ${tone}` : ""}`, t(key));
+}
+
+// An address of a source example: a link only when it is `http`/`https`.
+function briefSourceLink(domain) {
+  const text = String(domain || "").trim();
+  const href = text ? safeExternalHref(`https://${text}`) : "";
+  if (!href) return discoveryNode("span", "brief-source__domain", text);
+  const link = discoveryNode("a", "brief-source__domain", text);
+  link.setAttribute("href", href);
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  return link;
+}
+
+// --- the cabinet ---
+
+function discoveryQuiet(error) {
+  return Boolean(error && (error.status === 401 || DISCOVERY_QUIET_CODES.has(error.code)));
+}
+
+async function loadDiscovery() {
+  discoveryState = null;
+  discoveryQueue = null;
+  policyRegisters = null;
+  if (isModeratorAuthorized && !ownerScopeIsAll()) {
+    try {
+      discoveryState = await apiFetch("/api/moderation/discovery");
+    } catch (error) {
+      if (!discoveryQuiet(error)) reportLoadFailure(error);
+    }
+  }
+  if (isAdmin) {
+    try {
+      discoveryQueue = await apiFetch("/api/admin/discovery/queue");
+    } catch (error) {
+      if (!discoveryQuiet(error)) reportLoadFailure(error);
+    }
+    try {
+      policyRegisters = await apiFetch("/api/admin/discovery/registers?limit=100");
+    } catch (error) {
+      if (!discoveryQuiet(error)) reportLoadFailure(error);
+    }
+  }
+  renderDiscovery();
+}
+
+// POL-08: after five refusals within 24 hours the owner's topic input waits out
+// a pause of 24 hours. The cabinet and the window say so, and until when; the
+// service refuses a parse or a save meanwhile (`topic_input_paused`).
+function discoveryPausedUntil() {
+  const until = discoveryState && discoveryState.input_paused_until;
+  if (!until) return "";
+  const end = new Date(`${until}Z`);
+  return Number.isNaN(end.getTime()) || end.getTime() > Date.now() ? String(until) : "";
+}
+
+function noteDiscoveryPause(until) {
+  if (!discoveryState) return;
+  discoveryState.input_paused_until = until || null;
+  renderDiscoveryCabinet();
+}
+
+function discoveryPauseText(until) {
+  return until
+    ? `${t("topicIntake.paused")} ${t("topicIntake.pausedUntil", { date: formatPlanStamp(until) })}`
+    : t("topicIntake.paused");
+}
+
+function renderDiscovery() {
+  renderDiscoveryCabinet();
+  renderPolicyRegisters();
+  renderTopicsPolicyNote();
+}
+
+function renderDiscoveryCabinet() {
+  if (!discoveryCabinet) return;
+  const own = Boolean(discoveryState && discoveryState.available);
+  const queue = Boolean(isAdmin && discoveryQueue);
+  discoveryCabinet.classList.toggle("hidden", !own && !queue);
+  discoveryOwnBlock.classList.toggle("hidden", !own);
+  discoveryQueueBlock.classList.toggle("hidden", !queue);
+  // I-D11: while a mandatory register is stale no topic is «разрешено» -- every
+  // new one waits for the administrator, and that is a wait, not a refusal.
+  discoveryRegistersNote.classList.toggle("hidden", !own || Boolean(discoveryState.registers_fresh));
+  discoveryHint.textContent = "";
+  if (queue) renderDiscoveryQueue();
+  // The window of a catalogue belongs to the cabinet: with the cabinet gone, it closes (step DS-2.10).
+  if (!own && catalogContext) closeCatalogDialog();
+  if (!own) return;
+  const pausedUntil = discoveryPausedUntil();
+  if (pausedUntil) discoveryHint.textContent = discoveryPauseText(pausedUntil);
+  discoveryAddTopicBtn.disabled = ownerScopeIsAll();
+  renderDiscoveryNiche();
+  renderDiscoveryTopics();
+  renderDiscoveryDisputes();
+}
+
+function briefCardNode(version, fallbackLabel, actions, extraLines) {
+  const card = discoveryNode("div", "discovery-item");
+  const head = discoveryNode("div", "discovery-item__head");
+  const brief = version ? version.brief || {} : {};
+  const title = localizedField(brief, "label_ru", "label_en") || fallbackLabel || "";
+  head.appendChild(discoveryNode("p", "discovery-item__title", title));
+  const chip = briefStatusChip(version);
+  head.appendChild(discoveryChip(chip.key, chip.tone));
+  card.appendChild(head);
+  const scope = localizedField(brief, "scope_ru", "scope_en");
+  if (scope) card.appendChild(discoveryNode("p", "discovery-item__meta", scope));
+  if (version && version.state === "pending_approval") {
+    // A version in force the gates of its plan sent back (`07` §1.2): why, without the queries or the gates.
+    const held = Boolean(version.verdict && version.verdict.wait === "held");
+    card.appendChild(discoveryNode("p", "discovery-item__meta", t(held ? "topics.heldNote" : "topics.statusPendingNote")));
+  }
+  if (version && version.state === "stopped") {
+    card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.stoppedNote")));
+  }
+  if (version && version.admin_comment && ["needs_changes", "rejected"].includes(version.state)) {
+    card.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.adminComment", { note: version.admin_comment })));
+  }
+  (extraLines || []).forEach((line) => card.appendChild(discoveryNode("p", "discovery-item__meta", line)));
+  const row = discoveryNode("div", "discovery-item__actions");
+  actions.forEach((action) => row.appendChild(discoveryActionFor(action, title)));
+  card.appendChild(row);
+  return card;
+}
+
+function renderDiscoveryNiche() {
+  discoveryNiche.replaceChildren();
+  const card = discoveryState.niche;
+  if (!card) {
+    discoveryNiche.appendChild(discoveryNode("p", "topics-empty", t("niche.empty")));
+    const row = discoveryNode("div", "discovery-item__actions");
+    row.appendChild(discoveryButton(t("niche.describe"), "btn", () => openBriefDialog({ level: "niche" })));
+    discoveryNiche.appendChild(row);
+    return;
+  }
+  discoveryNiche.appendChild(
+    briefCardNode(card.newest, t("niche.title"), [
+      discoveryButton(t("topicIntake.change"), "btn", () => openBriefDialog({ level: "niche", existing: true })),
+      catalogButton(DISCOVERY_NICHE_SLUG, null),
+    ]),
+  );
+}
+
+function planTopicsForDiscovery() {
+  return topicPlanMeta && Array.isArray(topicPlanMeta.topics) ? topicPlanMeta.topics : [];
+}
+
+function renderDiscoveryTopics() {
+  discoveryTopics.replaceChildren();
+  const briefs = new Map((discoveryState.topics || []).map((card) => [card.topic_slug, card]));
+  const plan = planTopicsForDiscovery();
+  const slugs = [...plan.map((topic) => topic.slug), ...Array.from(briefs.keys()).filter((slug) => !plan.some((topic) => topic.slug === slug))];
+  if (!slugs.length) {
+    discoveryTopics.appendChild(discoveryNode("p", "topics-empty", t("discovery.noTopics")));
+    return;
+  }
+  slugs.forEach((slug) => {
+    const card = briefs.get(slug) || null;
+    const rubric = plan.find((topic) => topic.slug === slug) || null;
+    const label = rubric ? topicRowLabel(rubric) : "";
+    const actions = [
+      discoveryButton(t(card ? "topicIntake.change" : "topics.describe"), "btn", () => openBriefDialog({
+        level: "topic", slug, existing: Boolean(card), rubric,
+      })),
+    ];
+    // The catalogue of sources of a described topic (step DS-2.10).
+    if (card) actions.push(catalogButton(slug, catalogLabels(card, label)));
+    if (!rubric && card) {
+      actions.push(discoveryButton(t("discovery.addToPlan"), "btn", () => addBriefToPlan(card)));
+    }
+    const lines = [];
+    if (card && card.newest.state === "pending_approval" && card.in_force) lines.push(t("discovery.inForce", { n: card.in_force }));
+    if (!rubric && card) lines.push(t("discovery.notInPlan"));
+    const suspension = rubric ? topicSuspension(slug) : null;
+    if (suspension) {
+      lines.push(t("topics.suspendedNote", { category: briefCategoryLabel(suspension), reason: briefCategoryReason(suspension) }));
+    }
+    discoveryTopics.appendChild(briefCardNode(card ? card.newest : null, label || slug, actions, lines));
+  });
+}
+
+function renderDiscoveryDisputes() {
+  discoveryDisputes.replaceChildren();
+  const disputes = discoveryState.disputes || [];
+  const usage = discoveryState.dispute_usage || {};
+  discoveryDisputesBlock.classList.toggle("hidden", !disputes.length && !usage.next_from);
+  disputes.forEach((dispute) => {
+    const item = discoveryNode("div", "discovery-item");
+    item.appendChild(discoveryNode("p", "discovery-item__title", t("discovery.disputeRow", {
+      id: dispute.refusal_id, category: briefCategoryLabel(dispute.category),
+    })));
+    item.appendChild(discoveryNode("p", "discovery-item__meta", t(`discovery.disputeState.${dispute.state}`, {
+      date: formatPlanStamp(dispute.decided_at || dispute.created_at),
+    })));
+    if (dispute.answer) item.appendChild(discoveryNode("p", "discovery-item__meta", t("topics.adminComment", { note: dispute.answer })));
+    discoveryDisputes.appendChild(item);
+  });
+  if (usage.next_from) {
+    discoveryDisputes.appendChild(discoveryNode("p", "discovery-item__meta", t("topicIntake.appealMonthly", { date: usage.next_from })));
+  }
+}
+
+// A topic described here and missing from the catalogue goes into the form of
+// the plan, as the template does: the moderator saves it with «Сохранить план»,
+// and the save of v1 checks it like any rubric.
+function addBriefToPlan(card) {
+  if (!topicPlanDraft || !topicsEditable()) return;
+  const brief = card.newest.brief || {};
+  if (topicPlanDraft.topics.some((row) => row.slug === card.topic_slug)) return;
+  const row = {
+    slug: card.topic_slug,
+    label_ru: String(brief.label_ru || "").slice(0, FIELD_LIMITS.topicLabel),
+    label_en: String(brief.label_en || "").slice(0, FIELD_LIMITS.topicLabel),
+    keywords: (Array.isArray(brief.keywords) ? brief.keywords : []).slice(0, 30),
+    saved_slug: "",
+    saved_label_ru: "",
+  };
+  const wasEmpty = topicPlanDraft.topics.length === 0;
+  topicPlanDraft.topics.push(row);
+  if (wasEmpty) scheduledWeekdays().forEach((day) => { topicPlanDraft.schedule[day] = row.slug; });
+  renderTopicRows();
+  renderTopicSchedule();
+  showToast(t("discovery.addedToPlan", { label: row.label_ru }), "success");
+}
+
+// --- the administrator's queue ---
+
+function renderDiscoveryQueue() {
+  discoveryQueueList.replaceChildren();
+  const items = (discoveryQueue && discoveryQueue.items) || [];
+  discoveryQueueState.textContent = items.length ? t("adminTopics.state", { count: items.length }) : t("adminTopics.stateNone");
+  if (!items.length) {
+    discoveryQueueList.appendChild(discoveryNode("p", "topics-empty", t("adminTopics.empty")));
+    return;
+  }
+  items.forEach((item) => {
+    const row = discoveryNode("div", "discovery-item");
+    const owner = (item.owner && (item.owner.display_name || item.owner.login)) || "";
+    const head = discoveryNode("div", "discovery-item__head");
+    let title = "";
+    if (item.kind === "brief") {
+      const version = item.version;
+      title = t("adminTopics.row", {
+        owner, label: localizedField(version.brief, "label_ru", "label_en") || version.topic_slug, n: version.version,
+      });
+      head.appendChild(discoveryNode("p", "discovery-item__title", title));
+      const category = version.policy && version.policy.category;
+      const why = version.hold ? t("adminTopics.whyHeld") : category ? briefCategoryLabel(category) : t("adminTopics.whyReview");
+      row.append(head, discoveryNode("p", "discovery-item__meta", why));
+    } else {
+      const dispute = item.dispute;
+      title = t("adminTopics.disputeRow", { owner, id: dispute.refusal_id });
+      head.appendChild(discoveryNode("p", "discovery-item__title", title));
+      row.append(head, discoveryNode("p", "discovery-item__meta", briefCategoryLabel(dispute.category)));
+    }
+    const actions = discoveryNode("div", "discovery-item__actions");
+    actions.appendChild(discoveryActionFor(discoveryButton(t("adminTopics.review"), "btn", () => openBriefReview(item)), title));
+    row.appendChild(actions);
+    discoveryQueueList.appendChild(row);
+  });
+}
+
+// --- the registers of the policy ---
+
+function renderPolicyRegisters() {
+  if (!policyRegistersCard) return;
+  const data = policyRegisters;
+  policyRegistersCard.classList.toggle("hidden", !isAdmin || !data);
+  if (!data) return;
+  policyRegistersList.replaceChildren();
+  const runs = Array.isArray(data.runs) ? data.runs : [];
+  (data.registers || []).filter((register) => register.mandatory).forEach((register) => {
+    const item = discoveryNode("div", "discovery-item");
+    const head = discoveryNode("div", "discovery-item__head");
+    head.appendChild(discoveryNode("p", "discovery-item__title", localizedField(register, "title_ru", "title_en")));
+    const fresh = (data.freshness || {})[register.code] === "ok";
+    head.appendChild(discoveryChip(fresh ? "policyRegisters.fresh" : "policyRegisters.stale", fresh ? "is-published" : "is-warning"));
+    item.appendChild(head);
+    const success = (data.last_success || {})[register.code];
+    item.appendChild(discoveryNode("p", "discovery-item__meta", success
+      ? t("policyRegisters.lastSuccess", { date: formatPlanStamp(success) })
+      : t("policyRegisters.never")));
+    const last = runs.find((run) => run.register === register.code);
+    if (last && last.status === "refused") {
+      const diff = last.diff || {};
+      item.appendChild(discoveryNode("p", "discovery-item__meta", t(`policyRegisters.refused.${last.error === "empty" ? "empty" : "shrunk"}`, {
+        id: last.id, entries: last.entries_in_force, previous: diff.previous_in_force === undefined || diff.previous_in_force === null ? "—" : diff.previous_in_force,
+      })));
+      if (last.error !== "empty") {
+        const actions = discoveryNode("div", "discovery-item__actions");
+        if (diff.accepted) {
+          actions.appendChild(discoveryNode("p", "discovery-item__meta", t("policyRegisters.accepted", { date: formatPlanStamp(diff.accepted.at) })));
+        } else {
+          actions.appendChild(discoveryActionFor(
+            discoveryButton(t("policyRegisters.accept"), "btn", () => acceptRegisterShrink(register, last)),
+            localizedField(register, "title_ru", "title_en"),
+          ));
+        }
+        item.appendChild(actions);
+      }
+    }
+    policyRegistersList.appendChild(item);
+  });
+  policyRegistersHint.textContent = data.sync_enabled ? "" : t("policyRegisters.syncOff");
+}
+
+async function acceptRegisterShrink(register, run) {
+  const title = localizedField(register, "title_ru", "title_en");
+  if (!window.confirm(t("policyRegisters.confirmAccept", { title, entries: run.entries_in_force, id: run.id }))) return;
+  try {
+    await apiFetch(`/api/admin/discovery/registers/runs/${encodeURIComponent(run.id)}/accept`, { method: "POST", body: "{}" });
+    showToast(t("policyRegisters.acceptedNotice", { title }), "success");
+  } catch (error) {
+    showToast(t("policyRegisters.acceptFailed", { detail: error.message }), "error");
+  }
+  await loadDiscovery();
+}
+
+// --- the plan of v1: suspended and refused rubrics ---
+
+function topicSuspension(slug) {
+  const found = topicPlanMeta && Array.isArray(topicPlanMeta.suspended) ? topicPlanMeta.suspended : [];
+  return found.find((entry) => entry.slug === slug) || null;
+}
+
+function topicsRefusalText(refusal) {
+  const category = {
+    label_ru: refusal.category_label_ru, label_en: refusal.category_label_en,
+    reason_ru: refusal.reason_ru, reason_en: refusal.reason_en,
+  };
+  return t(refusal.topic_index ? "topics.refusedNotice" : "topics.refusedNoticeNoIndex", {
+    index: refusal.topic_index, category: briefCategoryLabel(category), reason: briefCategoryReason(category), id: refusal.decision_id,
+  });
+}
+
+function renderTopicsPolicyNote() {
+  if (!topicsPolicyNote) return;
+  topicsPolicyNote.replaceChildren();
+  const suspended = topicPlanMeta && Array.isArray(topicPlanMeta.suspended) ? topicPlanMeta.suspended : [];
+  const lines = [];
+  if (topicsRefusal) lines.push(topicsRefusalText(topicsRefusal));
+  suspended.forEach((entry) => {
+    const rubric = planTopicsForDiscovery().find((topic) => topic.slug === entry.slug);
+    lines.push(t("topics.suspendedNotice", { label: rubric ? topicRowLabel(rubric) : entry.slug, category: briefCategoryLabel(entry) }));
+  });
+  topicsPolicyNote.classList.toggle("hidden", !lines.length);
+  lines.forEach((line) => topicsPolicyNote.appendChild(discoveryNode("span", "topics-policy-line", line)));
+  if (!topicsRefusal) return;
+  if (discoveryState && discoveryState.available) {
+    if (topicsRefusal.disputed) {
+      topicsPolicyNote.appendChild(discoveryNode("span", "topics-policy-line", t("topicIntake.appealSent", { date: topicsRefusal.disputed })));
+    } else {
+      topicsPolicyNote.appendChild(discoveryButton(t("topicIntake.appeal"), "btn", () => disputeTopicsRefusal()));
+    }
+  } else {
+    topicsPolicyNote.appendChild(discoveryNode("span", "topics-policy-line", t("topics.refusedContact", { id: topicsRefusal.decision_id })));
+  }
+}
+
+async function disputeTopicsRefusal() {
+  const refusal = topicsRefusal;
+  if (!refusal || refusal.disputed) return;
+  try {
+    const data = await apiFetch("/api/moderation/discovery/disputes", {
+      method: "POST", body: JSON.stringify({ decision_id: refusal.decision_id }),
+    });
+    refusal.disputed = formatPlanStamp(data.dispute.created_at);
+    showToast(t("topicIntake.appealSent", { date: refusal.disputed }), "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+  renderTopicsPolicyNote();
+}
+
+// --- the window of a niche or a topic ---
+
+function openBriefDialog(options) {
+  if (!briefDialog || ownerScopeIsAll()) return;
+  const level = options.level === "niche" ? "niche" : "topic";
+  const card = level === "niche"
+    ? discoveryState && discoveryState.niche
+    : (discoveryState && (discoveryState.topics || []).find((entry) => entry.topic_slug === options.slug)) || null;
+  briefContext = {
+    level,
+    slug: level === "niche" ? DISCOVERY_NICHE_SLUG : options.slug || "",
+    rubric: options.rubric || null,
+    existing: Boolean(card),
+    step: "input",
+    sourceText: "",
+    fields: null,
+    verdict: null,
+    notes: [],
+    parsedBy: "model",
+    refusal: null,
+    dispute: null,
+    answers: {},
+    chosen: {},
+    edited: false,
+    busy: false,
+    stage: "",
+    error: "",
+    inputNote: "",
+    opener: document.activeElement,
+  };
+  clearFieldError(briefSourceText);
+  briefSourceText.value = "";
+  if (card) {
+    // An existing brief opens on its card: no call (K5). The description comes
+    // back into the field for «Изменить описание».
+    const version = card.newest;
+    const brief = version.brief || {};
+    briefContext.sourceText = String(brief.source_text || "");
+    briefSourceText.value = briefContext.sourceText;
+    briefContext.fields = cloneBriefFields(brief);
+    briefContext.parsedBy = brief.parsed_by === "manual" ? "manual" : "model";
+    briefContext.notes = Array.isArray(brief.notes) ? brief.notes : [];
+    briefContext.verdict = version.verdict;
+    briefContext.step = "card";
+  }
+  if (discoveryPausedUntil()) briefContext.step = "paused";
+  renderBriefDialog();
+  if (!briefDialog.open) briefDialog.showModal();
+  focusBriefHeading();
+}
+
+function closeBriefDialog(force) {
+  const context = briefContext;
+  if (!context) {
+    if (briefDialog && briefDialog.open) briefDialog.close();
+    return;
+  }
+  if (!force && context.busy) return;
+  if (!force && context.step === "card" && context.edited && !window.confirm(t("topicIntake.closeConfirm"))) return;
+  briefContext = null;
+  if (briefDialog.open) briefDialog.close();
+  if (context.opener && typeof context.opener.focus === "function") context.opener.focus();
+}
+
+function focusBriefHeading() {
+  const heading = briefStep && briefStep.querySelector ? briefStep.querySelector("[data-brief-focus]") : null;
+  const target = heading || briefDialogTitle;
+  if (target && typeof target.focus === "function") target.focus();
+}
+
+function briefTitleText(context) {
+  if (context.level === "niche") return t("niche.title");
+  const label = context.fields && context.fields.label_ru
+    ? localizedField(context.fields, "label_ru", "label_en")
+    : context.rubric ? topicRowLabel(context.rubric) : "";
+  return context.existing || context.rubric ? t("topicIntake.titleEdit", { label }) : t("topicIntake.titleNew");
+}
+
+function renderBriefDialog() {
+  const context = briefContext;
+  if (!context) return;
+  briefDialogTitle.textContent = briefTitleText(context);
+  const niche = discoveryState && discoveryState.niche ? discoveryState.niche.newest : null;
+  const nicheLine = context.level === "topic" && niche ? localizedField(niche.brief || {}, "label_ru", "label_en") : "";
+  briefNicheLine.textContent = nicheLine ? t("topicIntake.nicheLine", { niche: nicheLine }) : "";
+  briefNicheLine.classList.toggle("hidden", !nicheLine);
+  briefSourceLabel.textContent = t(context.level === "niche" ? "niche.fieldLabel" : "topicIntake.fieldLabel");
+  briefInputStep.classList.toggle("hidden", context.step !== "input");
+  briefSourceText.readOnly = context.busy;
+  renderBriefCounter();
+  briefProgress.classList.toggle("hidden", !context.busy);
+  briefProgressLabel.textContent = context.busy ? t(`topicIntake.stage.${context.stage}`) : "";
+  if (briefForm) briefForm.setAttribute("aria-busy", String(context.busy));
+  briefStep.replaceChildren();
+  briefStep.classList.toggle("hidden", context.step === "input" || context.busy);
+  if (!context.busy) {
+    if (context.step === "questions") renderBriefQuestions(context);
+    else if (context.step === "card") renderBriefCard(context);
+    else if (context.step === "refusal") renderBriefRefusal(context);
+    else if (context.step === "paused") renderBriefPause();
+  }
+  briefStatus.textContent = context.error || (context.step === "input" ? context.inputNote : "");
+  briefStatus.classList.toggle("is-error", Boolean(context.error));
+  renderBriefActions(context);
+}
+
+function renderBriefCounter() {
+  const length = briefSourceText.value.length;
+  const near = length >= Math.floor(FIELD_LIMITS.briefSourceMax * 0.8);
+  briefSourceCounter.textContent = near ? t("topicIntake.counter", { count: length, max: FIELD_LIMITS.briefSourceMax }) : "";
+  briefSourceCounter.classList.toggle("hidden", !near);
+}
+
+function renderBriefActions(context) {
+  briefActions.replaceChildren();
+  if (context.busy) return;
+  const close = (key) => discoveryButton(t(key), "btn", () => closeBriefDialog(false));
+  if (context.step === "input") {
+    briefActions.append(
+      close("topicIntake.cancel"),
+      discoveryButton(t(context.level === "niche" ? "niche.parse" : "topicIntake.parse"), "btn approve", () => parseBrief([])),
+    );
+  } else if (context.step === "questions") {
+    briefActions.append(
+      discoveryButton(t("topicIntake.skip"), "btn", () => { context.step = "card"; renderBriefDialog(); focusBriefHeading(); }),
+      discoveryButton(t("topicIntake.continue"), "btn approve", () => answerBriefQuestions()),
+    );
+  } else if (context.step === "card") {
+    const pending = context.verdict && context.verdict.status === "pending";
+    const saveKey = pending ? "topicIntake.submit" : context.level === "niche" ? "niche.save" : "topicIntake.save";
+    briefActions.append(close("topicIntake.cancel"), discoveryButton(t(saveKey), "btn approve", () => saveBrief()));
+  } else if (context.step === "paused") {
+    briefActions.append(close("topicIntake.close"));
+  } else if (context.step === "refusal") {
+    if (context.dispute && context.dispute.open) {
+      briefActions.append(
+        discoveryButton(t("topicIntake.cancel"), "btn", () => { context.dispute.open = false; renderBriefDialog(); }),
+        discoveryButton(t("topicIntake.appealSend"), "btn approve", () => sendBriefDispute()),
+      );
+    } else {
+      briefActions.append(
+        close("topicIntake.close"),
+        discoveryButton(t("topicIntake.another"), "btn approve", () => describeAnotherTopic()),
+      );
+    }
+  }
+}
+
+function briefFailure(error) {
+  if (error && error.code === "budget_exhausted") return t("topicIntake.budget", { detail: error.message });
+  if (error && error.status === 0) return t("topicIntake.failed");
+  return t("topicIntake.requestFailed", { detail: (error && error.message) || String(error) });
+}
+
+async function parseBrief(answers) {
+  const context = briefContext;
+  if (!context || context.busy) return;
+  const text = briefSourceText.value.trim();
+  clearFieldError(briefSourceText);
+  if (text.length < FIELD_LIMITS.briefSourceMin) {
+    setFieldError(briefSourceText, t("topicIntake.fieldEmpty"));
+    return;
+  }
+  if (text.length > FIELD_LIMITS.briefSourceMax) {
+    setFieldError(briefSourceText, t("topicIntake.fieldTooLong", { max: FIELD_LIMITS.briefSourceMax }));
+    return;
+  }
+  context.sourceText = text;
+  context.busy = true;
+  context.stage = answers.length ? "answers" : "brief";
+  context.error = "";
+  context.inputNote = "";
+  renderBriefDialog();
+  try {
+    const data = await apiFetch("/api/moderation/discovery/briefs/parse", {
+      method: "POST",
+      body: JSON.stringify({
+        level: context.level,
+        topic_slug: context.level === "topic" && context.slug ? context.slug : null,
+        source_text: text,
+        answers,
+      }),
+    });
+    if (briefContext !== context) return;
+    context.busy = false;
+    acceptParsedBrief(context, data, answers.length > 0);
+  } catch (error) {
+    if (briefContext !== context) return;
+    context.busy = false;
+    if (error.code === "topic_refused" && error.payload && error.payload.refusal) {
+      showBriefRefusal(context, error.payload.refusal);
+      noteDiscoveryPause(error.payload.input_paused_until);
+    } else if (error.code === "topic_input_paused") {
+      noteDiscoveryPause(error.payload && error.payload.paused_until);
+      context.step = "paused";
+    } else {
+      context.error = briefFailure(error);
+    }
+  }
+  renderBriefDialog();
+  focusBriefHeading();
+}
+
+function acceptParsedBrief(context, data, answered) {
+  const draft = data.draft || {};
+  const fields = cloneBriefFields(draft.fields);
+  // A saved topic keeps its name: a new parse does not rename it (K6).
+  const keep = context.rubric || (context.existing && context.fields);
+  if (keep && context.level === "topic") {
+    fields.label_ru = keep.label_ru || fields.label_ru;
+    fields.label_en = keep.label_en || fields.label_en;
+  }
+  context.fields = fields;
+  context.verdict = data.verdict || null;
+  context.notes = Array.isArray(draft.notes) ? draft.notes : [];
+  context.parsedBy = draft.parsed_by === "manual" ? "manual" : "model";
+  context.edited = false;
+  context.answers = {};
+  context.chosen = {};
+  if (fields.status === "not_a_topic") {
+    context.step = "input";
+    context.inputNote = t("topicIntake.notUnderstood");
+  } else if (fields.questions.length && !answered) {
+    context.step = "questions";
+  } else {
+    context.step = "card";
+  }
+}
+
+function showBriefRefusal(context, refusal) {
+  context.step = "refusal";
+  context.refusal = refusal;
+  context.dispute = null;
+  // The refusal does not leave the words for another try (POL-02).
+  briefSourceText.value = "";
+  context.sourceText = "";
+  context.fields = null;
+}
+
+function describeAnotherTopic() {
+  const context = briefContext;
+  if (!context) return;
+  context.step = "input";
+  context.refusal = null;
+  context.dispute = null;
+  context.error = "";
+  context.inputNote = "";
+  context.existing = false;
+  if (!context.rubric && context.level === "topic") context.slug = "";
+  briefSourceText.value = "";
+  if (discoveryPausedUntil()) {
+    context.step = "paused";
+    renderBriefDialog();
+    focusBriefHeading();
+    return;
+  }
+  renderBriefDialog();
+  briefSourceText.focus();
+}
+
+function renderBriefQuestions(context) {
+  const heading = discoveryNode("h3", "brief-heading", t("topicIntake.questionsTitle"));
+  heading.setAttribute("tabindex", "-1");
+  heading.setAttribute("data-brief-focus", "true");
+  briefStep.appendChild(heading);
+  briefStep.appendChild(discoveryNode("p", "brief-quote", t("topicIntake.youWroteText", { text: context.sourceText })));
+  context.fields.questions.forEach((question, index) => {
+    const set = discoveryNode("fieldset", "brief-question");
+    set.appendChild(discoveryNode("legend", "brief-question__text", localizedField(question, "text_ru", "text_en")));
+    const name = `briefQuestion${index}`;
+    const choose = (value) => { context.answers[index] = value; };
+    (question.options || []).forEach((option) => {
+      set.appendChild(briefRadio(name, `${name}-${option.id}`, localizedField(option, "label_ru", "label_en"),
+        context.answers[index] === option.id, () => choose(option.id)));
+    });
+    const otherId = `${name}-other`;
+    const other = context.answers[index] && typeof context.answers[index] === "object" ? context.answers[index] : null;
+    const otherInput = document.createElement("input");
+    otherInput.className = "auth-input";
+    otherInput.type = "text";
+    otherInput.maxLength = FIELD_LIMITS.briefAnswer;
+    otherInput.id = `${otherId}-text`;
+    otherInput.value = other ? other.text : "";
+    otherInput.setAttribute("aria-label", t("topicIntake.otherAria"));
+    otherInput.addEventListener("input", () => { context.answers[index] = { text: otherInput.value }; });
+    set.appendChild(briefRadio(name, otherId, t("topicIntake.other"), Boolean(other), () => choose({ text: otherInput.value })));
+    set.appendChild(otherInput);
+    briefStep.appendChild(set);
+  });
+}
+
+function briefRadio(name, id, label, checked, onChange) {
+  const row = discoveryNode("div", "brief-radio");
+  const input = document.createElement("input");
+  input.type = "radio";
+  input.name = name;
+  input.id = id;
+  input.checked = checked;
+  input.addEventListener("change", onChange);
+  const text = discoveryNode("label", "", label);
+  text.setAttribute("for", id);
+  row.append(input, text);
+  return row;
+}
+
+function answerBriefQuestions() {
+  const context = briefContext;
+  if (!context) return;
+  const questions = context.fields.questions || [];
+  const missing = questions.findIndex((_, index) => {
+    const answer = context.answers[index];
+    return !answer || (typeof answer === "object" && !String(answer.text || "").trim());
+  });
+  if (missing >= 0) {
+    context.error = t("topicIntake.answerMissing");
+    renderBriefDialog();
+    return;
+  }
+  const typed = [];
+  let fields = context.fields;
+  questions.forEach((question, index) => {
+    const answer = context.answers[index];
+    if (typeof answer === "object") {
+      typed.push(String(answer.text).trim().slice(0, FIELD_LIMITS.briefAnswer));
+    } else {
+      const option = (question.options || []).find((entry) => entry.id === answer);
+      if (option) fields = applyBriefOption(fields, option);
+    }
+  });
+  context.error = "";
+  if (typed.length) {
+    // «Другое: …» is read by the model again, as data (`06` L1.4): a second, paid parse.
+    void parseBrief(typed);
+    return;
+  }
+  context.fields = fields;
+  context.edited = true;
+  context.step = "card";
+  renderBriefDialog();
+  focusBriefHeading();
+}
+
+function briefNoteKeys(context) {
+  const keys = [];
+  if (context.parsedBy === "manual") keys.push("topicIntake.manualForm");
+  if (context.notes.includes("exclusions_unconfirmed")) keys.push("topicIntake.checkExclusions");
+  if (context.notes.some((note) => String(note).startsWith("example_excluded"))) keys.push("topicIntake.exampleExcluded");
+  return keys;
+}
+
+function renderBriefVerdict(context) {
+  const verdict = context.verdict;
+  if (verdict && verdict.wait === "held") {
+    // Level T allowed the version; the gates of its plan sent it to the administrator.
+    const held = discoveryNode("div", "notice brief-verdict");
+    held.appendChild(discoveryNode("p", "brief-verdict__title", t("topicIntake.reviewTitle")));
+    held.appendChild(discoveryNode("p", "", t("topicIntake.heldText")));
+    return held;
+  }
+  if (!verdict || verdict.status !== "pending") return null;
+  const box = discoveryNode("div", "notice brief-verdict");
+  if (verdict.wait === "category" && verdict.category) {
+    box.appendChild(discoveryNode("p", "brief-verdict__title", t("topicIntake.restrictedTitle")));
+    box.appendChild(discoveryNode("p", "", t("topicIntake.restrictedText", { category: briefCategoryLabel(verdict.category) })));
+  } else {
+    box.appendChild(discoveryNode("p", "brief-verdict__title", t("topicIntake.reviewTitle")));
+    box.appendChild(discoveryNode("p", "", t("topicIntake.reviewText")));
+  }
+  if (discoveryState && !discoveryState.registers_fresh) box.appendChild(discoveryNode("p", "", t("discovery.registersStale")));
+  if (Array.isArray(verdict.conditions) && verdict.conditions.length) {
+    box.appendChild(discoveryNode("p", "", t("topicIntake.conditions", {
+      list: verdict.conditions.map((entry) => localizedField(entry, "label_ru", "label_en")).join(", "),
+    })));
+  }
+  return box;
+}
+
+function renderBriefCard(context) {
+  const fields = context.fields;
+  const heading = discoveryNode("h3", "brief-heading", t(context.level === "niche" ? "niche.cardTitle" : "topicIntake.cardTitle"));
+  heading.setAttribute("tabindex", "-1");
+  heading.setAttribute("data-brief-focus", "true");
+  briefStep.appendChild(discoveryNode("p", "brief-quote", t("topicIntake.youWroteText", { text: context.sourceText })));
+  briefStep.appendChild(discoveryButton(t("topicIntake.editText"), "auth-link", () => {
+    if (context.edited && !window.confirm(t("topicIntake.reparseConfirm"))) return;
+    context.step = "input";
+    renderBriefDialog();
+    briefSourceText.focus();
+  }));
+  briefStep.appendChild(heading);
+  briefNoteKeys(context).forEach((key) => briefStep.appendChild(discoveryNode("p", "notice brief-note", t(key))));
+  const verdict = renderBriefVerdict(context);
+  if (verdict) briefStep.appendChild(verdict);
+  briefStep.appendChild(briefTextField(context, "label_ru", t("topicIntake.name"), FIELD_LIMITS.topicLabel));
+  briefStep.appendChild(briefTextField(context, "label_en", t("topicIntake.nameEn"), FIELD_LIMITS.topicLabel));
+  if (context.parsedBy === "manual") {
+    briefStep.appendChild(briefTextField(context, "scope_ru", t("topicIntake.scope"), FIELD_LIMITS.briefScope));
+  } else {
+    const scope = discoveryNode("div", "brief-section");
+    scope.append(discoveryNode("p", "label", t("topicIntake.scope")), discoveryNode("p", "brief-scope", localizedField(fields, "scope_ru", "scope_en") || "—"));
+    briefStep.appendChild(scope);
+  }
+  briefStep.appendChild(briefAspectSection(context, "include", "topicIntake.include"));
+  briefStep.appendChild(briefAspectSection(context, "exclude", "topicIntake.exclude"));
+  briefStep.appendChild(briefLanguageSection(context));
+  briefStep.appendChild(briefGeographySection(context));
+  const assumptions = briefAssumptionSection(context);
+  if (assumptions) briefStep.appendChild(assumptions);
+  briefStep.appendChild(briefSourcesSection(context));
+  briefStep.appendChild(briefAdvancedSection(context));
+}
+
+function briefTextField(context, key, label, maxLength) {
+  const field = discoveryNode("div", "auth-field");
+  const input = document.createElement("input");
+  input.className = "auth-input";
+  input.type = "text";
+  input.id = `briefField-${key}`;
+  input.maxLength = maxLength;
+  input.value = String(context.fields[key] || "");
+  input.addEventListener("input", () => {
+    context.fields[key] = input.value;
+    context.edited = true;
+  });
+  if (key === "label_ru") context.nameInput = input;
+  const caption = discoveryNode("label", "", label);
+  caption.setAttribute("for", input.id);
+  field.append(caption, input);
+  return field;
+}
+
+function briefChip(text, onRemove, suggested) {
+  const chip = discoveryNode("span", "md-chip brief-chip");
+  chip.appendChild(discoveryNode("span", "brief-chip__text", text));
+  if (suggested) chip.appendChild(discoveryNode("span", "brief-chip__note", t("topicIntake.suggested")));
+  if (onRemove) {
+    const remove = discoveryButton("×", "brief-chip__remove", onRemove);
+    remove.setAttribute("aria-label", t("topicIntake.removeAria", { term: text }));
+    chip.appendChild(remove);
+  }
+  return chip;
+}
+
+function briefAddRow(context, id, labelKey, maxLength, onAdd, extra) {
+  const row = discoveryNode("div", "brief-add");
+  const input = document.createElement("input");
+  input.className = "auth-input";
+  input.type = "text";
+  input.id = id;
+  input.maxLength = maxLength;
+  input.setAttribute("aria-label", t(labelKey));
+  row.appendChild(input);
+  if (extra) row.appendChild(extra);
+  row.appendChild(discoveryButton(t("topicIntake.add"), "btn", () => {
+    const value = input.value.trim();
+    if (!value) return;
+    onAdd(value);
+    context.edited = true;
+    renderBriefDialog();
+  }));
+  return row;
+}
+
+function briefAspectSection(context, kind, titleKey) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t(titleKey)));
+  const chips = discoveryNode("div", "brief-chips");
+  const list = context.fields[kind];
+  if (!list.length) chips.appendChild(discoveryNode("span", "brief-empty", t("topicIntake.nothing")));
+  list.forEach((entry, index) => {
+    chips.appendChild(briefChip(localizedField(entry, "text_ru", "text_en"), () => {
+      list.splice(index, 1);
+      context.edited = true;
+      renderBriefDialog();
+    }, entry.origin === "model"));
+  });
+  section.appendChild(chips);
+  if (list.length < FIELD_LIMITS.briefAspects) {
+    section.appendChild(briefAddRow(context, `briefAdd-${kind}`, `topicIntake.add.${kind}`, FIELD_LIMITS.briefAspect, (value) => {
+      if (!list.some((entry) => briefTextKey(entry.text_ru) === briefTextKey(value))) {
+        list.push({ text_ru: value, text_en: "", origin: "user", verbatim: "" });
+      }
+    }));
+  }
+  return section;
+}
+
+function briefLanguageSection(context) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t("topicIntake.languages")));
+  const chips = discoveryNode("div", "brief-chips");
+  const allowed = context.fields.languages && Array.isArray(context.fields.languages.allowed) ? context.fields.languages.allowed : [];
+  ["ru", "en"].forEach((code) => {
+    const pressed = allowed.includes(code);
+    const chip = discoveryButton(t(`topicIntake.language.${code}`), "md-chip md-chip--filter", () => {
+      const next = pressed ? allowed.filter((item) => item !== code) : [...allowed, code];
+      context.fields.languages = next.length ? { allowed: next, ru_share_percent: null, origin: "user", verbatim: "" } : null;
+      context.edited = true;
+      renderBriefDialog();
+    });
+    chip.setAttribute("aria-pressed", String(pressed));
+    chips.appendChild(chip);
+  });
+  section.appendChild(chips);
+  if (!allowed.length) {
+    section.appendChild(discoveryNode("p", "md-field__support", t(context.level === "topic" ? "topicIntake.fromNiche" : "topicIntake.anyLanguage")));
+  }
+  return section;
+}
+
+function briefGeographySection(context) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t("topicIntake.geo")));
+  const chips = discoveryNode("div", "brief-chips");
+  const places = Array.isArray(context.fields.geography) ? context.fields.geography : [];
+  if (!places.length) chips.appendChild(discoveryNode("span", "brief-empty", t(context.level === "topic" ? "topicIntake.fromNiche" : "topicIntake.geoAny")));
+  places.forEach((place, index) => {
+    const name = localizedField(place, "name_ru", "name_en");
+    chips.appendChild(briefChip(`${name} · ${t(`topicIntake.level.${place.level}`)}`, () => {
+      places.splice(index, 1);
+      context.fields.geography = places.length ? places : null;
+      context.edited = true;
+      renderBriefDialog();
+    }, place.origin === "model"));
+  });
+  section.appendChild(chips);
+  if (places.length < FIELD_LIMITS.briefPlaces) {
+    const level = document.createElement("select");
+    level.className = "auth-input brief-level";
+    level.setAttribute("aria-label", t("topicIntake.levelAria"));
+    BRIEF_GEO_LEVELS.forEach((code) => {
+      const option = discoveryNode("option", "", t(`topicIntake.level.${code}`));
+      option.value = code;
+      option.selected = code === "region";
+      level.appendChild(option);
+    });
+    section.appendChild(briefAddRow(context, "briefAdd-geography", "topicIntake.add.geography", FIELD_LIMITS.briefPlace, (value) => {
+      places.push({ name_ru: value, name_en: "", level: level.value, origin: "user", verbatim: "" });
+      context.fields.geography = places;
+    }, level));
+  }
+  return section;
+}
+
+// The line of an assumption: «Предположили: {text}», unless the model already
+// began its text with those words -- the prompt does not fix the form.
+function briefAssumptionLine(assumption) {
+  const text = String(localizedField(assumption, "text_ru", "text_en") || "").trim();
+  const lead = t("topicIntake.assumed", { text: "" }).trim().replace(/[:\s]+$/, "").toLowerCase();
+  return lead && text.toLowerCase().startsWith(lead) ? text : t("topicIntake.assumed", { text });
+}
+
+function briefAssumptionSection(context) {
+  const assumptions = Array.isArray(context.fields.assumptions) ? context.fields.assumptions : [];
+  if (!assumptions.length) return null;
+  const section = discoveryNode("div", "brief-section");
+  assumptions.forEach((assumption, index) => {
+    section.appendChild(discoveryNode("p", "md-field__support", briefAssumptionLine(assumption)));
+    const chips = discoveryNode("div", "brief-chips");
+    (assumption.alternatives || []).forEach((option) => {
+      const chosen = context.chosen[index] === option.id;
+      const chip = discoveryButton(localizedField(option, "label_ru", "label_en"), "md-chip md-chip--filter", () => {
+        if (chosen) return;
+        context.fields = applyBriefOption(context.fields, option);
+        context.chosen[index] = option.id;
+        context.edited = true;
+        renderBriefDialog();
+      });
+      chip.setAttribute("aria-pressed", String(chosen));
+      chips.appendChild(chip);
+    });
+    section.appendChild(chips);
+  });
+  return section;
+}
+
+function briefSourcesSection(context) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t("topicIntake.sources")));
+  const list = Array.isArray(context.fields.source_examples) ? context.fields.source_examples : [];
+  if (!list.length) section.appendChild(discoveryNode("p", "brief-empty", t("topicIntake.nothing")));
+  list.forEach((example, index) => {
+    const row = discoveryNode("div", "brief-source");
+    row.appendChild(discoveryNode("span", "brief-source__name", example.name || ""));
+    if (example.domain) row.appendChild(briefSourceLink(example.domain));
+    const why = localizedField(example, "why_ru", "why_en");
+    if (why) row.appendChild(discoveryNode("span", "brief-source__why", why));
+    const remove = discoveryButton(t("topicIntake.sourceNotFit"), "auth-link", () => {
+      list.splice(index, 1);
+      context.edited = true;
+      renderBriefDialog();
+    });
+    remove.setAttribute("aria-label", t("topicIntake.sourceNotFitAria", { name: example.name || example.domain || "" }));
+    row.appendChild(remove);
+    section.appendChild(row);
+  });
+  return section;
+}
+
+function briefAdvancedSection(context) {
+  const details = discoveryNode("details", "md-expansion brief-advanced");
+  const summary = discoveryNode("summary", "md-expansion__summary");
+  summary.appendChild(discoveryNode("span", "md-expansion__title", t("topicIntake.advanced")));
+  // The chevron is drawn by the stylesheet: the cabinet writes no markup.
+  const chevron = discoveryNode("span", "md-expansion__chevron brief-chevron");
+  chevron.setAttribute("aria-hidden", "true");
+  summary.appendChild(chevron);
+  details.appendChild(summary);
+  const body = discoveryNode("div", "md-expansion__body");
+  const keywords = discoveryNode("div", "auth-field");
+  const input = document.createElement("input");
+  input.className = "auth-input";
+  input.type = "text";
+  input.id = "briefField-keywords";
+  input.maxLength = FIELD_LIMITS.topicKeyword * 30;
+  input.value = (context.fields.keywords || []).join(", ");
+  input.addEventListener("input", () => {
+    context.fields.keywords = input.value.split(",").map((word) => word.trim()).filter(Boolean);
+    context.edited = true;
+  });
+  const caption = discoveryNode("label", "", t("topicIntake.keywords"));
+  caption.setAttribute("for", input.id);
+  keywords.append(caption, input, discoveryNode("p", "md-field__support", t("topicIntake.keywordsAuto")));
+  const freshness = discoveryNode("div", "auth-field");
+  const select = document.createElement("select");
+  select.className = "auth-input";
+  select.id = "briefField-freshness";
+  [null, ...BRIEF_FRESHNESS_HOURS].forEach((hours) => {
+    const option = discoveryNode("option", "", hours === null ? t("topicIntake.windowDefault") : t("topicIntake.windowHours", { hours }));
+    option.value = hours === null ? "" : String(hours);
+    option.selected = (context.fields.freshness_hours || null) === hours;
+    select.appendChild(option);
+  });
+  select.addEventListener("change", () => {
+    context.fields.freshness_hours = select.value ? Number(select.value) : null;
+    context.edited = true;
+  });
+  const freshnessCaption = discoveryNode("label", "", t("topicIntake.window"));
+  freshnessCaption.setAttribute("for", select.id);
+  freshness.append(freshnessCaption, select);
+  body.append(keywords, freshness);
+  details.appendChild(body);
+  return details;
+}
+
+function newBriefSlug(label) {
+  const taken = [
+    ...((discoveryState && discoveryState.topics) || []).map((card) => card.topic_slug),
+    ...planTopicsForDiscovery().map((topic) => topic.slug),
+  ];
+  return uniqueTopicSlug(slugifyTopic(label), null, taken);
+}
+
+async function saveBrief() {
+  const context = briefContext;
+  if (!context || context.busy || !context.fields) return;
+  const label = String(context.fields.label_ru || "").trim();
+  if (!label) {
+    const input = context.nameInput;
+    if (input) setFieldError(input, t("topicIntake.nameMissing"));
+    return;
+  }
+  if (context.level === "topic" && !context.slug) context.slug = newBriefSlug(label);
+  context.busy = true;
+  context.stage = "save";
+  context.error = "";
+  renderBriefDialog();
+  try {
+    const data = await apiFetch("/api/moderation/discovery/briefs", {
+      method: "POST",
+      body: JSON.stringify({
+        level: context.level,
+        topic_slug: context.level === "topic" ? context.slug : null,
+        source_text: context.sourceText,
+        fields: cloneBriefFields(context.fields),
+        parsed_by: context.parsedBy,
+        origin: context.existing ? "edit" : "parse",
+      }),
+    });
+    if (briefContext !== context) return;
+    context.busy = false;
+    const version = data.version || {};
+    const pending = version.state === "pending_approval";
+    closeBriefDialog(true);
+    showToast(t(pending ? "topicIntake.submitted" : "topicIntake.saved", { label }), "success");
+    await loadDiscovery();
+  } catch (error) {
+    if (briefContext !== context) return;
+    context.busy = false;
+    if (error.code === "topic_refused" && error.payload && error.payload.refusal) {
+      showBriefRefusal(context, error.payload.refusal);
+      noteDiscoveryPause(error.payload.input_paused_until);
+    } else if (error.code === "topic_input_paused") {
+      noteDiscoveryPause(error.payload && error.payload.paused_until);
+      context.step = "paused";
+    } else {
+      context.error = briefFailure(error);
+    }
+    renderBriefDialog();
+    focusBriefHeading();
+  }
+}
+
+function renderBriefPause() {
+  const box = discoveryNode("div", "brief-refusal");
+  const line = discoveryNode("p", "brief-heading", t("topicIntake.paused"));
+  line.setAttribute("tabindex", "-1");
+  line.setAttribute("data-brief-focus", "true");
+  box.appendChild(line);
+  const until = discoveryPausedUntil();
+  if (until) box.appendChild(discoveryNode("p", "", t("topicIntake.pausedUntil", { date: formatPlanStamp(until) })));
+  briefStep.appendChild(box);
+}
+
+function renderBriefRefusal(context) {
+  const refusal = context.refusal || {};
+  const category = {
+    label_ru: refusal.category_label_ru, label_en: refusal.category_label_en,
+    reason_ru: refusal.reason_ru, reason_en: refusal.reason_en,
+  };
+  const box = discoveryNode("div", "brief-refusal");
+  const heading = discoveryNode("h3", "brief-heading", t("topicIntake.refusedTitle"));
+  heading.setAttribute("tabindex", "-1");
+  heading.setAttribute("data-brief-focus", "true");
+  box.appendChild(heading);
+  box.appendChild(discoveryNode("p", "", t("topicIntake.refusedText", { category: briefCategoryLabel(category) })));
+  const reason = briefCategoryReason(category);
+  if (reason) box.appendChild(discoveryNode("p", "", reason));
+  box.appendChild(discoveryNode("p", "md-field__support", t("topicIntake.refusalNumber", { id: refusal.decision_id || "" })));
+  const dispute = context.dispute;
+  if (dispute && dispute.sent) {
+    box.appendChild(discoveryNode("p", "", t("topicIntake.appealSent", { date: dispute.sent })));
+  } else if (dispute && dispute.open) {
+    box.appendChild(discoveryNode("p", "", t("topicIntake.appealLede")));
+    const field = discoveryNode("div", "auth-field");
+    const input = document.createElement("textarea");
+    input.id = "briefDisputeComment";
+    input.rows = 3;
+    input.maxLength = FIELD_LIMITS.disputeComment;
+    input.value = dispute.comment || "";
+    input.addEventListener("input", () => { dispute.comment = input.value; });
+    const caption = discoveryNode("label", "", t("topicIntake.appealField"));
+    caption.setAttribute("for", input.id);
+    field.append(caption, input);
+    box.appendChild(field);
+  } else if (refusal.decision_id) {
+    box.appendChild(discoveryNode("p", "md-field__support", t("topicIntake.disagree")));
+    box.appendChild(discoveryButton(t("topicIntake.appeal"), "btn", () => {
+      context.dispute = { open: true, comment: "" };
+      renderBriefDialog();
+      const comment = document.getElementById("briefDisputeComment");
+      if (comment) comment.focus();
+    }));
+  }
+  briefStep.appendChild(box);
+}
+
+async function sendBriefDispute() {
+  const context = briefContext;
+  if (!context || !context.refusal || !context.dispute || context.busy) return;
+  context.busy = true;
+  context.stage = "dispute";
+  context.error = "";
+  renderBriefDialog();
+  try {
+    const comment = String(context.dispute.comment || "").trim();
+    const data = await apiFetch("/api/moderation/discovery/disputes", {
+      method: "POST",
+      body: JSON.stringify({ decision_id: context.refusal.decision_id, comment: comment || null }),
+    });
+    if (briefContext !== context) return;
+    context.dispute = { sent: formatPlanStamp(data.dispute.created_at) };
+  } catch (error) {
+    if (briefContext !== context) return;
+    context.error = briefFailure(error);
+  }
+  context.busy = false;
+  renderBriefDialog();
+  focusBriefHeading();
+  void loadDiscovery();
+}
+
+// --- the administrator's review ---
+
+function reviewSection(titleKey, lines) {
+  const section = discoveryNode("div", "brief-section");
+  section.appendChild(discoveryNode("p", "label", t(titleKey)));
+  lines.filter(Boolean).forEach((line) => section.appendChild(discoveryNode("p", "brief-review-line", line)));
+  return section;
+}
+
+function voteLines(decision) {
+  const votes = decision && Array.isArray(decision.votes) ? decision.votes : [];
+  return votes.map((vote) => t("adminTopics.vote", {
+    voice: vote.voice,
+    tier: vote.tier || vote.status,
+    codes: (vote.codes || []).join(", ") || "—",
+    rationale: vote.rationale_admin || vote.error || "—",
+  }));
+}
+
+function dictionaryLines(decision) {
+  const found = decision && Array.isArray(decision.dictionary) ? decision.dictionary : [];
+  return found.map((entry) => t("adminTopics.dictionary", {
+    code: entry.code, strength: entry.strength, terms: (entry.terms || []).join(", "),
+  }));
+}
+
+function briefSummaryLines(brief) {
+  const join = (list, key) => (Array.isArray(list) ? list : []).map((entry) => entry[key]).filter(Boolean).join(", ");
+  return [
+    t("adminTopics.scopeLine", { text: brief.scope_ru || "—" }),
+    t("adminTopics.includeLine", { text: join(brief.include, "text_ru") || "—" }),
+    t("adminTopics.excludeLine", { text: join(brief.exclude, "text_ru") || "—" }),
+    t("adminTopics.languagesLine", {
+      text: (brief.languages && (brief.languages.allowed || []).map((code) => t(`topicIntake.language.${code}`)).join(", ")) || "—",
+    }),
+    t("adminTopics.geographyLine", { text: join(brief.geography, "name_ru") || "—" }),
+  ];
+}
+
+function changeLines(changes) {
+  return (Array.isArray(changes) ? changes : []).map((change) => {
+    if (Array.isArray(change.added) || Array.isArray(change.removed)) {
+      return t("adminTopics.changeList", {
+        field: t(`adminTopics.field.${change.field}`),
+        added: (change.added || []).join(", ") || "—",
+        removed: (change.removed || []).join(", ") || "—",
+      });
+    }
+    return t("adminTopics.changeValue", {
+      field: t(`adminTopics.field.${change.field}`),
+      after: Array.isArray(change.after) ? change.after.join(", ") : String(change.after || "—"),
+    });
+  });
+}
+
+function openBriefReview(item) {
+  if (!briefReviewDialog || !isAdmin) return;
+  briefReviewContext = { item, busy: false, opener: document.activeElement, conditions: new Set() };
+  briefReviewComment.value = "";
+  clearFieldError(briefReviewComment);
+  briefReviewStatus.textContent = "";
+  renderBriefReview();
+  if (!briefReviewDialog.open) briefReviewDialog.showModal();
+  if (briefReviewTitle && typeof briefReviewTitle.focus === "function") briefReviewTitle.focus();
+}
+
+function renderBriefReview() {
+  const context = briefReviewContext;
+  if (!context) return;
+  const item = context.item;
+  const owner = (item.owner && (item.owner.display_name || item.owner.login)) || "";
+  briefReviewBody.replaceChildren();
+  briefReviewActions.replaceChildren();
+  const close = discoveryButton(t("topicIntake.close"), "btn", () => closeBriefReview());
+  if (item.kind === "brief") {
+    const version = item.version;
+    const brief = version.brief || {};
+    const decision = version.decision || {};
+    const category = version.policy && version.policy.category;
+    briefReviewTitle.textContent = t("adminTopics.dialogTitle", { login: owner });
+    briefReviewBody.appendChild(discoveryNode("p", "md-field__support", t("adminTopics.sentAt", {
+      date: formatPlanStamp(version.created_at), n: version.version,
+    })));
+    briefReviewBody.appendChild(reviewSection("adminTopics.text", [brief.source_text || ""]));
+    // Sent back by the gates of its plan (`07` §1.2): which gates and when -- the queries are the search journal's.
+    const hold = version.hold || null;
+    const held = hold
+      ? [t("adminTopics.whyHeld"), t("adminTopics.heldGates", {
+        gates: (hold.gates || []).join(", ") || "—", date: formatPlanStamp(hold.held_at),
+      })]
+      : [];
+    briefReviewBody.appendChild(reviewSection("adminTopics.why", [
+      ...held,
+      category ? `${briefCategoryLabel(category)}: ${briefCategoryReason(category)}` : hold ? "" : t("adminTopics.whyReview"),
+      decision.comment || "",
+      ...voteLines(decision),
+      ...dictionaryLines(decision),
+    ]));
+    briefReviewBody.appendChild(reviewSection("adminTopics.understood", briefSummaryLines(brief)));
+    if (item.in_force) {
+      briefReviewBody.appendChild(reviewSection("adminTopics.diffTitle", [
+        t("adminTopics.diff", { n: item.in_force.version }), ...changeLines(item.changes),
+      ]));
+    }
+    if (!version.verdict_current) briefReviewBody.appendChild(discoveryNode("p", "notice", t("adminTopics.stale")));
+    const conditions = discoveryNode("fieldset", "brief-section");
+    conditions.appendChild(discoveryNode("legend", "label", t("adminTopics.conditions")));
+    const chosen = context.conditions;
+    if (!context.conditionsReady) {
+      ((version.policy && version.policy.conditions) || []).forEach((code) => chosen.add(code));
+      context.conditionsReady = true;
+    }
+    ((discoveryQueue && discoveryQueue.conditions) || []).forEach((condition) => {
+      const row = discoveryNode("div", "brief-radio");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.id = `briefCondition-${condition.code}`;
+      box.checked = chosen.has(condition.code);
+      box.addEventListener("change", () => { if (box.checked) chosen.add(condition.code); else chosen.delete(condition.code); });
+      const caption = discoveryNode("label", "", localizedField(condition, "label_ru", "label_en"));
+      caption.setAttribute("for", box.id);
+      row.append(box, caption);
+      conditions.appendChild(row);
+    });
+    briefReviewBody.appendChild(conditions);
+    briefReviewCommentSupport.textContent = t("adminTopics.commentSupport");
+    const decide = (decision) => () => decideBrief(decision);
+    const approve = discoveryButton(t("adminTopics.approve"), "btn approve", decide("approve"));
+    approve.disabled = !version.verdict_current;
+    briefReviewActions.append(
+      close,
+      discoveryButton(t("adminTopics.reject"), "btn reject", decide("reject")),
+      discoveryButton(t("adminTopics.requestChanges"), "btn", decide("needs_changes")),
+      approve,
+    );
+  } else {
+    const dispute = item.dispute;
+    const refusal = dispute.refusal || {};
+    briefReviewTitle.textContent = t("adminTopics.disputeTitle", { login: owner });
+    briefReviewBody.appendChild(discoveryNode("p", "md-field__support", t("adminTopics.disputeSent", {
+      id: dispute.refusal_id, date: formatPlanStamp(dispute.created_at),
+    })));
+    briefReviewBody.appendChild(reviewSection("adminTopics.text", [refusal.input_text || t("adminTopics.textPurged")]));
+    briefReviewBody.appendChild(reviewSection("adminTopics.whyRefused", [
+      dispute.category ? `${briefCategoryLabel(dispute.category)}: ${briefCategoryReason(dispute.category)}` : "",
+      refusal.comment || "",
+      ...voteLines(refusal),
+      ...dictionaryLines(refusal),
+    ]));
+    if (dispute.comment) briefReviewBody.appendChild(reviewSection("adminTopics.moderatorComment", [dispute.comment]));
+    if (!dispute.overturn_allowed) briefReviewBody.appendChild(discoveryNode("p", "md-field__support", t("adminTopics.finalNote")));
+    briefReviewCommentSupport.textContent = t("adminTopics.answerSupport");
+    briefReviewActions.appendChild(close);
+    if (dispute.overturn_allowed) {
+      briefReviewActions.appendChild(discoveryButton(t("adminTopics.overturn"), "btn", () => decideDispute("overturn")));
+    }
+    briefReviewActions.appendChild(discoveryButton(t("adminTopics.refusalStands"), "btn approve", () => decideDispute("uphold")));
+  }
+}
+
+function closeBriefReview() {
+  const context = briefReviewContext;
+  briefReviewContext = null;
+  if (briefReviewDialog && briefReviewDialog.open) briefReviewDialog.close();
+  if (context && context.opener && typeof context.opener.focus === "function") context.opener.focus();
+}
+
+async function submitBriefReview(path, payload, doneKey) {
+  const context = briefReviewContext;
+  if (!context || context.busy) return;
+  context.busy = true;
+  briefReviewStatus.textContent = t("adminTopics.saving");
+  briefReviewStatus.classList.remove("is-error");
+  try {
+    await apiFetch(path, { method: "POST", body: JSON.stringify(payload) });
+    if (briefReviewContext !== context) return;
+    closeBriefReview();
+    showToast(t(doneKey), "success");
+    await loadDiscovery();
+  } catch (error) {
+    if (briefReviewContext !== context) return;
+    context.busy = false;
+    briefReviewStatus.textContent = error.message;
+    briefReviewStatus.classList.add("is-error");
+  }
+}
+
+function decideBrief(decision) {
+  const context = briefReviewContext;
+  if (!context || context.item.kind !== "brief") return;
+  const comment = briefReviewComment.value.trim();
+  if (decision !== "approve" && !comment) {
+    setFieldError(briefReviewComment, t("error.comment_required"));
+    return;
+  }
+  const version = context.item.version;
+  const owner = context.item.owner ? context.item.owner.account_id : "";
+  const path = `/api/admin/discovery/briefs/${encodeURIComponent(owner)}/${encodeURIComponent(version.topic_slug)}/${encodeURIComponent(version.version)}/decision`;
+  const payload = { decision, comment: comment || null };
+  if (decision === "approve") payload.conditions = Array.from(context.conditions);
+  const done = { approve: "adminTopics.approved", reject: "adminTopics.rejected", needs_changes: "adminTopics.changesRequested" };
+  void submitBriefReview(path, payload, done[decision]);
+}
+
+function decideDispute(decision) {
+  const context = briefReviewContext;
+  if (!context || context.item.kind !== "dispute") return;
+  const comment = briefReviewComment.value.trim();
+  const path = `/api/admin/discovery/disputes/${encodeURIComponent(context.item.dispute.dispute_id)}/decision`;
+  void submitBriefReview(path, { decision, comment: comment || null }, decision === "uphold" ? "adminTopics.upheld" : "adminTopics.overturned");
+}
+
+// --- the window of a topic's catalogue of sources (step DS-2.10) ---
+//
+// `docs/discovery/12-topic-intake-ux.md` (Б12, Б13, FB-04, FB-07); change
+// `discovery-retrieval-v1`. `GET /api/moderation/discovery/catalog/{slug}`
+// (step DS-2.8, `app/discovery/catalog.py`) answers how the build stands, the
+// sources with why each is there and its feed, the sites excluded from the
+// topic or from the whole niche, the limits of R-D21 and the rebuild with its
+// price; every action answers with the whole catalogue again, and the window
+// is drawn from that. A name, a «why», an address come from the open web or a
+// model: text, and a link only for an `http`/`https` address. While the
+// catalogue is being built the window asks again every half minute -- the
+// interval of the `discovery` job -- and stops once it is closed. The two
+// address fields stand in the markup, not drawn: a refusal goes under its
+// field (`setFieldError`), and a redraw keeps what was typed.
+
+const CATALOG_REFRESH_MS = 30000;
+// The machine of a source (`app/discovery/catalog.py`): in the catalogue, on
+// its way in, out of it.
+const CATALOG_MEMBER_STATES = ["active", "no_feed", "failing"];
+const CATALOG_PENDING_STATES = ["candidate", "probing"];
+const CATALOG_OUT_STATES = ["refused", "unreachable", "rejected", "superseded"];
+const CATALOG_STATES = [...CATALOG_MEMBER_STATES, ...CATALOG_PENDING_STATES, ...CATALOG_OUT_STATES];
+// The chip of a row says a state, never red (guide §2.4): a feed in order is
+// green, trouble is the warning tone, a check under way the primary one.
+const CATALOG_STATE_TONES = {
+  active: "is-published",
+  failing: "is-warning",
+  unreachable: "is-warning",
+  candidate: "is-scheduled",
+  probing: "is-scheduled",
+};
+// Why a source is out, by the codes of the fetcher and of the catalogue.
+const CATALOG_POLICY_ERRORS = new Set(["not_web", "not_a_domain", "excluded_address"]);
+const CATALOG_ADDRESS_ERRORS = new Set([
+  "loopback", "private", "link_local", "unspecified", "multicast", "reserved",
+  "scheme_not_allowed", "bad_url", "credentials_in_url", "port_not_allowed",
+]);
+// Why the search of a build waits (`BuildRecord.note`), in the window's words;
+// any other code is `other`. The payer's limits are told apart -- the
+// platform's day in test mode, the desk's month in live -- and a missing dollar
+// rate is no spent limit: «временно недоступно» (G-S2, decision 7). `budget`,
+// written before the notes told them apart, reads by the desk's mode.
+const CATALOG_WAIT_NOTES = {
+  budget: "budget",
+  platform_limit: "platform_limit",
+  month_limit: "month_limit",
+  fx_missing: "fx_missing",
+  search_limit: "search_limit",
+  build_limit: "build_limit",
+  not_configured: "not_configured",
+  registers_stale: "registers_stale",
+  // No rate of the search or the model, or no dollar rate: the price is not known.
+  price_unknown: "price_unknown",
+  topic_not_allowed: "topic",
+  stale_brief_version: "topic",
+  // The gates of the plan sent the topic to the administrator: no retry before their decision.
+  held_for_review: "held",
+  discovery_off: "off",
+};
+const CATALOG_REBUILD_REASONS = [
+  "brief_unchanged", "build_in_progress", "first_build_pending", "limit_reached", "price_unknown",
+  "topic_not_allowed", "discovery_off",
+];
+// A refused address is said under its field.
+const CATALOG_ADDRESS_CODES = new Set(["catalog_address_invalid", "source_excluded", "catalog_site_excluded"]);
+// Refusals that say the catalogue moved on -- a limit spent, a price changed, a
+// row gone: the line says so, and the catalogue is read again.
+const CATALOG_STALE_CODES = new Set([
+  "catalog_full", "catalog_price_changed", "catalog_rebuild_unavailable", "search_limit_reached", "not_found",
+  "discovery_off",
+]);
+
+let catalogContext = null;
+
+const catalogDialog = document.getElementById("catalogDialog");
+const catalogForm = document.getElementById("catalogForm");
+const catalogDialogTitle = document.getElementById("catalogDialogTitle");
+const catalogProgress = document.getElementById("catalogProgress");
+const catalogProgressLabel = document.getElementById("catalogProgressLabel");
+const catalogSummary = document.getElementById("catalogSummary");
+const catalogBody = document.getElementById("catalogBody");
+const catalogSourcesTitle = document.getElementById("catalogSourcesTitle");
+const catalogSourcesState = document.getElementById("catalogSourcesState");
+const catalogSources = document.getElementById("catalogSources");
+const catalogAddInput = document.getElementById("catalogAddInput");
+const catalogAddBtn = document.getElementById("catalogAddBtn");
+const catalogAddSupport = document.getElementById("catalogAddSupport");
+const catalogOutPanel = document.getElementById("catalogOutPanel");
+const catalogOutState = document.getElementById("catalogOutState");
+const catalogOut = document.getElementById("catalogOut");
+const catalogExcludedPanel = document.getElementById("catalogExcludedPanel");
+const catalogExcludedState = document.getElementById("catalogExcludedState");
+const catalogExcluded = document.getElementById("catalogExcluded");
+const catalogExcludeInput = document.getElementById("catalogExcludeInput");
+const catalogExcludeScope = document.getElementById("catalogExcludeScope");
+const catalogExcludeTopic = document.getElementById("catalogExcludeTopic");
+const catalogExcludeNiche = document.getElementById("catalogExcludeNiche");
+const catalogExcludeBtn = document.getElementById("catalogExcludeBtn");
+const catalogRebuildText = document.getElementById("catalogRebuildText");
+const catalogRebuildBtn = document.getElementById("catalogRebuildBtn");
+const catalogStatus = document.getElementById("catalogStatus");
+
+function catalogPath(slug) {
+  return `/api/moderation/discovery/catalog/${encodeURIComponent(slug)}`;
+}
+
+// «Источники» on the card of a niche or a topic the owner has described.
+function catalogButton(slug, labels) {
+  return discoveryButton(t("sourceCatalog.open"), "btn", () => openCatalogDialog({ slug, labels }));
+}
+
+// The names of a described topic, for the title of its window.
+function catalogLabels(card, fallback) {
+  const brief = (card && card.newest && card.newest.brief) || {};
+  return { label_ru: String(brief.label_ru || fallback || ""), label_en: String(brief.label_en || "") };
+}
+
+// --- pure helpers of the catalogue ---
+
+// "https://example.ru/auto/" reads "example.ru/auto/"; a site's root, its domain alone.
+function catalogAddressText(url) {
+  const bare = String(url || "").trim().replace(/^https?:\/\//i, "");
+  return bare.indexOf("/") === bare.length - 1 ? bare.slice(0, -1) : bare;
+}
+
+function catalogSourceName(source) {
+  const title = String((source && source.title) || "").trim();
+  return title || catalogAddressText(source && source.url) || String((source && source.host) || "");
+}
+
+function catalogCounts(catalog) {
+  const sources = (catalog && catalog.sources) || [];
+  const count = (states) => sources.filter((source) => states.includes(source.state)).length;
+  return {
+    members: count(CATALOG_MEMBER_STATES),
+    feeds: count(["active"]),
+    noFeed: count(["no_feed"]),
+    failing: count(["failing"]),
+    pending: count(CATALOG_PENDING_STATES),
+  };
+}
+
+// A source on its way in that was never checked: the window reads the catalogue
+// again until it is, whatever the state of the catalogue (G-S2 P-6).
+function catalogUnchecked(catalog) {
+  return ((catalog && catalog.sources) || []).some((source) => CATALOG_PENDING_STATES.includes(source.state) && !source.checked_at);
+}
+
+// A price the service writes in roubles to the kopeck ("4.56"), as the reader's language writes a sum.
+function catalogRub(value) {
+  const amount = Number(value);
+  if (value === null || value === undefined || value === "" || !Number.isFinite(amount)) return String(value || "");
+  try {
+    return new Intl.NumberFormat(dateLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+  } catch (_) {
+    return amount.toFixed(2);
+  }
+}
+
+function catalogFree(rebuild) {
+  return Boolean(rebuild) && rebuild.price_rub !== null && rebuild.price_rub !== undefined && Number(rebuild.price_rub) === 0;
+}
+
+// A price above nothing: the window says it with its parts and its payer.
+function catalogPaid(price) {
+  return price !== null && price !== undefined && price !== "" && Number(price) > 0;
+}
+
+// Why a source is in the catalogue: where it came from (`why.code`), its tier
+// and the words of the brief's example -- the factors, never a score (`12` U2 (г)).
+function catalogWhyText(source) {
+  const why = (source && source.why) || {};
+  const code = why.code || (source && source.origin);
+  const parts = [];
+  if (code === "search") {
+    const queries = Number(why.queries) || 0;
+    const documents = Number(why.documents) || 0;
+    parts.push(queries ? t("sourceCatalog.whySearch", { queries, documents }) : t("sourceCatalog.whySearchPlain"));
+  } else if (code === "brief") {
+    parts.push(t("sourceCatalog.whyBrief"));
+  } else if (code === "model") {
+    parts.push(t("sourceCatalog.whyModel"));
+  } else if (code === "owner") {
+    parts.push(t("sourceCatalog.whyOwner"));
+  }
+  if (source && source.tier === 1) parts.push(t("sourceCatalog.tier1"));
+  else if (source && source.tier === 2) parts.push(t("sourceCatalog.tier2"));
+  const words = localizedField(why, "ru", "en");
+  if (words) parts.push(words);
+  return parts.length ? t("sourceCatalog.why", { text: parts.join(" · ") }) : "";
+}
+
+// The line of a source in the catalogue or on its way in: its feed and the last entry.
+function catalogFeedText(source) {
+  const feed = source.feed || null;
+  if (source.state === "probing") {
+    // A guess of its feed that did not answer is tried again later: the row says when.
+    if (source.error && source.next_check_at) return t("sourceCatalog.feedRetry", { date: formatPlanStamp(source.next_check_at) });
+    return t("sourceCatalog.feedProbing");
+  }
+  if (source.state === "candidate") {
+    if (source.error === "feed_silent" || source.error === "feed_broken") return t("sourceCatalog.feedRediscover");
+    if (source.error && source.next_check_at) return t("sourceCatalog.feedRetry", { date: formatPlanStamp(source.next_check_at) });
+    return t("sourceCatalog.feedCandidate");
+  }
+  if (source.state === "no_feed") return t("sourceCatalog.feedNone");
+  if (!feed) return "";
+  if (source.state === "active") {
+    const key = feed.kind === "sitemap" ? "sourceCatalog.feedOkSitemap" : "sourceCatalog.feedOk";
+    return t(key, { date: formatPlanStamp(feed.last_entry_at) || "—" });
+  }
+  if (source.state === "failing") {
+    if (feed.status === "broken") return t("sourceCatalog.feedBroken");
+    return feed.last_entry_at
+      ? t("sourceCatalog.feedSilent", { date: formatPlanStamp(feed.last_entry_at) })
+      : t("sourceCatalog.feedSilentNoDate");
+  }
+  return "";
+}
+
+// Why a source is out of the catalogue, in the reader's words.
+function catalogOutText(source) {
+  if (source.state === "rejected") return t("sourceCatalog.outRejected");
+  if (source.state === "superseded") return t("sourceCatalog.outSuperseded");
+  if (source.state === "unreachable") return t("sourceCatalog.outUnreachable");
+  if (source.refusal === "publisher") return t("sourceCatalog.outPublisher");
+  const error = String(source.error || "");
+  if (error === "site_excluded") return t("sourceCatalog.outSiteExcluded");
+  if (error === "not_official") return t("sourceCatalog.outNotOfficial");
+  if (error === "robots_disallowed") return t("sourceCatalog.outRobots");
+  if (CATALOG_POLICY_ERRORS.has(error)) return t("sourceCatalog.outPolicy");
+  if (CATALOG_ADDRESS_ERRORS.has(error)) return t("sourceCatalog.outAddress");
+  return t("sourceCatalog.outOther");
+}
+
+function catalogWaitText(note, limits, mode) {
+  let key = CATALOG_WAIT_NOTES[note] || "other";
+  if (key === "budget") key = mode === "live" ? "month_limit" : "platform_limit";
+  const builds = (limits && limits.rebuilds) || {};
+  return t(`sourceCatalog.wait.${key}`, { limit: builds.limit });
+}
+
+// How the catalogue stands, line by line: `[text, notice]` -- a notice is a
+// condition or a wait, said in the support tone, never red.
+function catalogSummaryLines(context) {
+  const catalog = context.catalog;
+  const build = catalog.build || null;
+  const limits = catalog.limits || {};
+  const counts = catalogCounts(catalog);
+  const lines = [];
+  // Until `live` the issues are made as before: the catalogue and its exclusions
+  // act on the selection shown for comparison, never on an issue (G-S2 P-5).
+  if (context.mode === "shadow") lines.push([t("sourceCatalog.testMode"), true]);
+  if (catalog.state === "none") {
+    lines.push([t(catalog.allowed ? "sourceCatalog.noneOff" : "sourceCatalog.noneNotAllowed"), true]);
+  } else {
+    if (catalog.held) lines.push([t("sourceCatalog.held"), true]);
+    else if (!catalog.allowed) lines.push([t("sourceCatalog.notAllowed"), true]);
+    if (catalog.state === "awaiting") {
+      // The owner pays, and sees the price before the search goes (R-D48): the
+      // price and the button are at the bottom, in the rebuild's section.
+      lines.push([t("sourceCatalog.awaiting"), true]);
+      if (counts.pending) {
+        lines.push([t("sourceCatalog.stageChecking", { pending: counts.pending, total: counts.pending + counts.members }), false]);
+      }
+    } else if (catalog.state === "building" || catalog.state === "waiting") {
+      if (!build) lines.push([t("sourceCatalog.stageStarting"), false]);
+      else if (build.search === "due" && build.note) lines.push([catalogWaitText(build.note, limits, context.mode), true]);
+      else if (build.search === "due") lines.push([t("sourceCatalog.stageSearchDue"), false]);
+      else if (build.search === "sending") lines.push([t("sourceCatalog.stageSearchSending"), false]);
+      else if (build.search === "sent") {
+        lines.push([t("sourceCatalog.stageSearchSent", { date: formatPlanStamp(build.searched_at) }), false]);
+      }
+      // The most the build may spend: the price its owner confirmed, or the one in force when it started.
+      if (build && ["due", "sending", "sent"].includes(build.search) && catalogPaid(build.price_rub)) {
+        lines.push([t("sourceCatalog.buildPrice", { price: catalogRub(build.price_rub) }), false]);
+      }
+      // The sources a build brought, on their first check; a retry is its row's.
+      if (counts.pending && catalog.state === "building") {
+        lines.push([t("sourceCatalog.stageChecking", { pending: counts.pending, total: counts.pending + counts.members }), false]);
+      }
+    } else {
+      lines.push([
+        build && build.done_at ? t("sourceCatalog.ready", { date: formatPlanStamp(build.done_at) }) : t("sourceCatalog.readyNoDate"),
+        false,
+      ]);
+    }
+    if (counts.members) {
+      lines.push([t("sourceCatalog.counts", {
+        members: counts.members, feeds: counts.feeds, noFeed: counts.noFeed, failing: counts.failing,
+      }), false]);
+    }
+    if (build && build.search === "done" && build.found !== null && build.found !== undefined) {
+      lines.push([t("sourceCatalog.found", { found: build.found }), false]);
+    }
+    const places = limits.sources || {};
+    lines.push([t("sourceCatalog.capacity", { counted: places.counted, limit: places.limit }), false]);
+  }
+  if (catalog.official_only) lines.push([t("sourceCatalog.officialOnly"), true]);
+  if (!context.niche && discoveryState && discoveryState.niche) lines.push([t("sourceCatalog.nicheShared"), false]);
+  return lines;
+}
+
+// Whether «Добавить свой» and «Вернуть в каталог» can go: a place in the 40 and an addition of the day.
+function catalogCanAdd(catalog) {
+  const limits = (catalog && catalog.limits) || {};
+  const places = limits.sources || {};
+  const additions = limits.additions || {};
+  return !(Number(places.counted) >= Number(places.limit) || Number(additions.used) >= Number(additions.limit));
+}
+
+function catalogFailure(error) {
+  if (error && error.code === "not_found") return t("sourceCatalog.notFound");
+  if (error && error.code === "discovery_off") return t("sourceCatalog.off");
+  return (error && error.message) || String(error);
+}
+
+// --- nodes of the catalogue ---
+
+// An address of the open web: a link in a new tab only when it is `http`/`https`.
+function catalogLink(url) {
+  const text = catalogAddressText(url);
+  const href = safeExternalHref(url);
+  if (!href) return discoveryNode("span", "catalog-link", text);
+  const link = discoveryNode("a", "catalog-link", text);
+  link.setAttribute("href", href);
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  link.appendChild(discoveryNode("span", "catalog-new-tab", ` ${t("sourceCatalog.newTab")}`));
+  return link;
+}
+
+// A source the owner excluded or whose publisher refused is no failed check:
+// its own chip, its own line (G-S2, decision 6).
+const CATALOG_REFUSAL_CHIPS = { owner: "sourceCatalog.chip.ownerExcluded", publisher: "sourceCatalog.chip.publisherRefused" };
+
+function catalogChip(source) {
+  const tone = CATALOG_STATE_TONES[source.state] || "";
+  const key = CATALOG_REFUSAL_CHIPS[source.refusal] || `sourceCatalog.state.${source.state}`;
+  return discoveryNode("span", `md-chip md-chip--assist${tone ? ` ${tone}` : ""}`, t(key));
+}
+
+// A text button of a row, named with its item for a screen reader; its key
+// brings the focus back to it after a redraw.
+function catalogRowAction(context, key, label, title, onClick) {
+  const button = discoveryActionFor(discoveryButton(label, "auth-link", onClick), title);
+  button.setAttribute("data-catalog-key", key);
+  context.focusNodes.set(key, button);
+  return button;
+}
+
+function catalogSourceRow(context, source, inCatalog) {
+  const name = catalogSourceName(source);
+  const row = discoveryNode("div", "discovery-item catalog-item");
+  const head = discoveryNode("div", "discovery-item__head");
+  head.appendChild(discoveryNode("p", "discovery-item__title", name));
+  if (CATALOG_STATES.includes(source.state)) head.appendChild(catalogChip(source));
+  row.appendChild(head);
+  const address = discoveryNode("p", "discovery-item__meta");
+  address.appendChild(catalogLink(source.url));
+  if (source.language) address.appendChild(discoveryNode("span", "", ` · ${String(source.language).toUpperCase()}`));
+  row.appendChild(address);
+  const why = catalogWhyText(source);
+  if (why) row.appendChild(discoveryNode("p", "discovery-item__meta", why));
+  const detail = inCatalog ? catalogFeedText(source) : catalogOutText(source);
+  if (detail) row.appendChild(discoveryNode("p", "discovery-item__meta", detail));
+  const feed = source.feed || null;
+  if (inCatalog && feed && feed.url && (source.state === "active" || source.state === "failing")) {
+    const line = discoveryNode("p", "discovery-item__meta");
+    line.appendChild(catalogLink(feed.url));
+    row.appendChild(line);
+  }
+  const actions = discoveryNode("div", "discovery-item__actions");
+  if (inCatalog) {
+    actions.appendChild(catalogRowAction(context, `reject:${source.id}`, t("sourceCatalog.reject"), name, () => rejectCatalogSource(source)));
+    actions.appendChild(catalogRowAction(context, `exclude:${source.id}`, t("sourceCatalog.excludeSite"), name, () => prefillCatalogExclusion(source)));
+  } else if (source.state === "rejected" || source.state === "superseded") {
+    const back = catalogRowAction(context, `return:${source.id}`, t("sourceCatalog.returnSource"), name, () => returnCatalogSource(source));
+    back.disabled = !catalogCanAdd(context.catalog);
+    actions.appendChild(back);
+  }
+  if (actions.children.length) row.appendChild(actions);
+  return row;
+}
+
+function catalogExcludedRow(context, entry) {
+  const host = String(entry.host || "") || catalogAddressText(entry.url);
+  const row = discoveryNode("div", "discovery-item catalog-item");
+  const head = discoveryNode("div", "discovery-item__head");
+  head.appendChild(discoveryNode("p", "discovery-item__title", host));
+  head.appendChild(discoveryNode("span", "md-chip md-chip--assist", t(entry.scope === "niche" ? "sourceCatalog.scope.niche" : "sourceCatalog.scope.topic")));
+  row.appendChild(head);
+  if (entry.added_at) row.appendChild(discoveryNode("p", "discovery-item__meta", t("sourceCatalog.excludedAt", { date: formatPlanStamp(entry.added_at) })));
+  const actions = discoveryNode("div", "discovery-item__actions");
+  actions.appendChild(catalogRowAction(context, `restore:${entry.id}`, t("sourceCatalog.restoreSite"), host, () => restoreCatalogSite(entry)));
+  row.appendChild(actions);
+  return row;
+}
+
+// --- the window ---
+
+function openCatalogDialog(options) {
+  if (!catalogDialog || ownerScopeIsAll() || !options || !options.slug) return;
+  const previous = catalogContext;
+  if (previous && previous.timer) window.clearTimeout(previous.timer);
+  catalogContext = {
+    slug: options.slug,
+    niche: options.slug === DISCOVERY_NICHE_SLUG,
+    labels: options.labels || {},
+    catalog: null,
+    mode: "",
+    loading: true,
+    loadError: "",
+    busy: false,
+    status: "",
+    statusTone: "",
+    refreshFailed: false,
+    ticket: 0,
+    timer: 0,
+    focusNodes: new Map(),
+    opener: previous ? previous.opener : document.activeElement,
+  };
+  catalogAddInput.value = "";
+  catalogExcludeInput.value = "";
+  clearFieldError(catalogAddInput);
+  clearFieldError(catalogExcludeInput);
+  catalogExcludeTopic.checked = true;
+  catalogExcludeNiche.checked = false;
+  renderCatalogDialog();
+  if (!catalogDialog.open) catalogDialog.showModal();
+  if (catalogDialogTitle && typeof catalogDialogTitle.focus === "function") catalogDialogTitle.focus();
+  void loadCatalog(catalogContext);
+}
+
+function closeCatalogDialog() {
+  const context = catalogContext;
+  catalogContext = null;
+  if (context && context.timer) window.clearTimeout(context.timer);
+  if (catalogDialog && catalogDialog.open) catalogDialog.close();
+  if (context && context.opener && typeof context.opener.focus === "function") context.opener.focus();
+}
+
+// Read the catalogue -- on opening, after an action the service refused as out
+// of date, and every half minute while it is being built. An answer that an
+// action or a later read has overtaken is dropped (`ticket`).
+async function loadCatalog(context, { quiet = false } = {}) {
+  context.ticket += 1;
+  const ticket = context.ticket;
+  try {
+    const data = await apiFetch(catalogPath(context.slug));
+    if (catalogContext !== context || context.ticket !== ticket) return;
+    const next = (data && data.catalog) || null;
+    const mode = (data && data.mode) || "";
+    const changed = context.loading || JSON.stringify(next) !== JSON.stringify(context.catalog) || mode !== context.mode;
+    context.catalog = next;
+    context.mode = mode;
+    context.loading = false;
+    context.loadError = "";
+    const recovered = context.refreshFailed;
+    if (recovered) {
+      context.status = "";
+      context.statusTone = "";
+      context.refreshFailed = false;
+    }
+    if (!quiet || changed || recovered) renderCatalogDialog();
+  } catch (error) {
+    if (catalogContext !== context || context.ticket !== ticket) return;
+    context.loading = false;
+    if (context.catalog) {
+      context.status = t("sourceCatalog.refreshFailed", { detail: catalogFailure(error) });
+      context.statusTone = "error";
+      context.refreshFailed = true;
+    } else {
+      context.loadError = error && error.code === "not_found"
+        ? t("sourceCatalog.notFound")
+        : t("sourceCatalog.loadFailed", { detail: catalogFailure(error) });
+    }
+    renderCatalogDialog();
+  }
+  scheduleCatalogRefresh(context);
+}
+
+function scheduleCatalogRefresh(context) {
+  if (!context) return;
+  if (context.timer) {
+    window.clearTimeout(context.timer);
+    context.timer = 0;
+  }
+  if (catalogContext !== context || !context.catalog) return;
+  // A build under way, or a new source waiting for its first check: read again
+  // in half a minute. A build that waits for money, a limit or a decision is
+  // no build -- the window is not refreshed for hours (G-S2 P-6). A read that
+  // failed is tried again in half a minute whatever the catalogue, as its line
+  // promises (G-S2 P-10).
+  if (context.catalog.state !== "building" && !catalogUnchecked(context.catalog) && !context.refreshFailed) return;
+  context.timer = window.setTimeout(() => {
+    context.timer = 0;
+    if (catalogContext !== context) return;
+    if (context.busy) {
+      scheduleCatalogRefresh(context);
+      return;
+    }
+    void loadCatalog(context, { quiet: true });
+  }, CATALOG_REFRESH_MS);
+}
+
+function retryCatalog() {
+  const context = catalogContext;
+  if (!context || context.busy) return;
+  context.loading = true;
+  context.loadError = "";
+  renderCatalogDialog();
+  // The button that was pressed is gone with the line it stood in.
+  if (catalogDialogTitle && typeof catalogDialogTitle.focus === "function") catalogDialogTitle.focus();
+  void loadCatalog(context);
+}
+
+function catalogFocusKey() {
+  const active = document.activeElement;
+  return active && typeof active.getAttribute === "function" ? active.getAttribute("data-catalog-key") : null;
+}
+
+// A redraw replaces the rows: the focus that was on an action of a row goes
+// back to the same action, or -- when the row has left its list -- to the
+// heading of the sources, never to the page under the window.
+function renderCatalogDialog(focusKey) {
+  const context = catalogContext;
+  if (!context || !catalogDialog) return;
+  const key = focusKey === undefined ? catalogFocusKey() : focusKey;
+  context.focusNodes = new Map();
+  catalogDialogTitle.textContent = context.niche
+    ? t("sourceCatalog.titleNiche")
+    : t("sourceCatalog.titleTopic", { label: localizedField(context.labels, "label_ru", "label_en") || context.slug });
+  const catalog = context.catalog;
+  const building = Boolean(catalog && catalog.state === "building");
+  if (catalogForm) catalogForm.setAttribute("aria-busy", String(Boolean(context.loading || context.busy)));
+  catalogProgress.classList.toggle("hidden", !(context.loading || building));
+  catalogProgressLabel.textContent = context.loading ? t("sourceCatalog.loading") : building ? t("sourceCatalog.building") : "";
+  renderCatalogSummary(context);
+  catalogBody.classList.toggle("hidden", !catalog);
+  if (catalog) {
+    renderCatalogSources(context);
+    renderCatalogAdd(context);
+    renderCatalogOut(context);
+    renderCatalogExcluded(context);
+    renderCatalogRebuild(context);
+  }
+  renderCatalogStatus(context);
+  if (key) {
+    const target = context.focusNodes.get(key) || catalogSourcesTitle;
+    if (target && typeof target.focus === "function") target.focus();
+  }
+}
+
+function renderCatalogStatus(context) {
+  catalogStatus.textContent = context.status || "";
+  catalogStatus.classList.toggle("is-error", context.statusTone === "error");
+  if (catalogForm) catalogForm.setAttribute("aria-busy", String(Boolean(context.loading || context.busy)));
+}
+
+function renderCatalogSummary(context) {
+  catalogSummary.replaceChildren();
+  if (context.loadError) {
+    catalogSummary.appendChild(discoveryNode("p", "catalog-error", context.loadError));
+    catalogSummary.appendChild(discoveryButton(t("sourceCatalog.retry"), "btn", () => retryCatalog()));
+    return;
+  }
+  if (!context.catalog) return;
+  catalogSummaryLines(context).forEach(([text, notice]) => {
+    catalogSummary.appendChild(discoveryNode("p", notice ? "notice catalog-note" : "catalog-line", text));
+  });
+}
+
+function renderCatalogSources(context) {
+  catalogSources.replaceChildren();
+  const sources = context.catalog.sources || [];
+  const members = sources.filter((source) => CATALOG_MEMBER_STATES.includes(source.state));
+  const pending = sources.filter((source) => CATALOG_PENDING_STATES.includes(source.state));
+  catalogSourcesState.textContent = t("sourceCatalog.sourcesState", { members: members.length, pending: pending.length });
+  if (!members.length && !pending.length) {
+    const key = ["building", "waiting"].includes(context.catalog.state) ? "sourceCatalog.emptyBuilding" : "sourceCatalog.emptySources";
+    catalogSources.appendChild(discoveryNode("p", "topics-empty", t(key)));
+    return;
+  }
+  [[members, "sourceCatalog.groupMembers"], [pending, "sourceCatalog.groupPending"]].forEach(([list, key]) => {
+    if (!list.length) return;
+    catalogSources.appendChild(discoveryNode("p", "catalog-group-title", t(key, { count: list.length })));
+    list.forEach((source) => catalogSources.appendChild(catalogSourceRow(context, source, true)));
+  });
+}
+
+function renderCatalogAdd(context) {
+  const limits = context.catalog.limits || {};
+  const places = limits.sources || {};
+  const additions = limits.additions || {};
+  if (Number(places.counted) >= Number(places.limit)) {
+    catalogAddSupport.textContent = t("sourceCatalog.addFull", { limit: places.limit });
+  } else if (Number(additions.used) >= Number(additions.limit)) {
+    catalogAddSupport.textContent = t("sourceCatalog.addSpent", { limit: additions.limit });
+  } else {
+    catalogAddSupport.textContent = t("sourceCatalog.addSupport", {
+      left: Math.max(0, (Number(additions.limit) || 0) - (Number(additions.used) || 0)), limit: additions.limit,
+    });
+  }
+  catalogAddBtn.disabled = context.busy || !catalogCanAdd(context.catalog);
+}
+
+function renderCatalogOut(context) {
+  const out = (context.catalog.sources || []).filter((source) => CATALOG_OUT_STATES.includes(source.state));
+  catalogOutPanel.classList.toggle("hidden", !out.length);
+  catalogOutState.textContent = out.length ? String(out.length) : "";
+  catalogOut.replaceChildren();
+  out.forEach((source) => catalogOut.appendChild(catalogSourceRow(context, source, false)));
+}
+
+function renderCatalogExcluded(context) {
+  const excluded = context.catalog.excluded || [];
+  catalogExcludedState.textContent = excluded.length ? String(excluded.length) : "";
+  catalogExcluded.replaceChildren();
+  if (!excluded.length) catalogExcluded.appendChild(discoveryNode("p", "topics-empty", t("sourceCatalog.excludedEmpty")));
+  excluded.forEach((entry) => catalogExcluded.appendChild(catalogExcludedRow(context, entry)));
+  // The niche's own window excludes for the whole niche: nothing to choose.
+  catalogExcludeScope.classList.toggle("hidden", context.niche);
+  catalogExcludeBtn.disabled = context.busy;
+}
+
+// The price a confirmation starts (R-D48): the first build's in `live` -- the
+// owner pays and confirms it before the search -- or a rebuild's; the price of
+// the first build in the test mode too, which the platform starts by itself.
+// A price is an upper bound, said with its parts and its payer.
+function renderCatalogRebuild(context) {
+  const catalog = context.catalog;
+  const rebuild = catalog.rebuild || {};
+  const builds = (catalog.limits && catalog.limits.rebuilds) || {};
+  const build = catalog.build || null;
+  const free = catalogFree(rebuild);
+  const price = catalogRub(rebuild.price_rub);
+  const initial = rebuild.kind === "initial";
+  // Who pays is the owner's effective mode's (plan §2.6): the platform in the test mode, the owner in `live`.
+  const payer = t(context.mode === "live" ? "sourceCatalog.rebuildPayerOwner" : "sourceCatalog.rebuildPayerPlatform");
+  const lines = [];
+  if (rebuild.available) {
+    if (build && build.awaiting_confirmation && build.note === "price_changed") {
+      lines.push(t("sourceCatalog.priceChanged", { price }));
+    } else if (initial) {
+      lines.push(t("sourceCatalog.firstBuildAvailable", { price }));
+    } else {
+      lines.push(t(free ? "sourceCatalog.rebuildAvailableFree" : "sourceCatalog.rebuildAvailable", {
+        price, used: builds.used, limit: builds.limit,
+      }));
+    }
+    if (!free) lines.push(payer, t("sourceCatalog.priceParts"));
+  } else if (rebuild.reason === "first_build_pending" && catalogPaid(rebuild.price_rub)) {
+    lines.push(t("sourceCatalog.firstBuildPendingPrice", { price }), payer, t("sourceCatalog.priceParts"));
+  } else {
+    const reason = CATALOG_REBUILD_REASONS.includes(rebuild.reason) ? rebuild.reason : "other";
+    lines.push(t(`sourceCatalog.rebuildReason.${reason}`, { limit: builds.limit }));
+  }
+  catalogRebuildText.textContent = lines.join(" ");
+  catalogRebuildBtn.classList.toggle("hidden", !rebuild.available);
+  let label = t("sourceCatalog.rebuildButton", { price });
+  if (free) label = t("sourceCatalog.rebuildButtonFree");
+  else if (initial) label = t("sourceCatalog.firstBuildButton", { price });
+  catalogRebuildBtn.textContent = label;
+  catalogRebuildBtn.disabled = context.busy;
+}
+
+// --- the owner's actions ---
+
+// One action at a time. The window says it is saving, the answer -- the whole
+// catalogue -- redraws it, and the line under the lists says what happened;
+// red only when something broke. `refused` takes a refusal its own field says.
+async function runCatalogAction(send, done, refused) {
+  const context = catalogContext;
+  if (!context || context.busy || !context.catalog) return;
+  const focusKey = catalogFocusKey();
+  context.busy = true;
+  // A read under way would answer with the catalogue before this action.
+  context.ticket += 1;
+  context.status = t("sourceCatalog.saving");
+  context.statusTone = "";
+  context.refreshFailed = false;
+  renderCatalogStatus(context);
+  let reload = false;
+  try {
+    const data = (await send(context)) || {};
+    if (catalogContext !== context) return;
+    if (data.catalog) context.catalog = data.catalog;
+    context.status = done(data);
+  } catch (error) {
+    if (catalogContext !== context) return;
+    if (refused && refused(error)) {
+      context.status = "";
+    } else if (CATALOG_STALE_CODES.has(error.code)) {
+      // A source or an exclusion gone meanwhile is the catalogue moving on, not a missing catalogue.
+      context.status = error.code === "not_found" ? t("sourceCatalog.changedMeanwhile") : catalogFailure(error);
+      reload = true;
+    } else {
+      context.status = catalogFailure(error);
+      context.statusTone = "error";
+    }
+  }
+  context.busy = false;
+  renderCatalogDialog(focusKey);
+  if (reload) void loadCatalog(context, { quiet: true });
+  else scheduleCatalogRefresh(context);
+}
+
+async function addCatalogSource() {
+  const context = catalogContext;
+  if (!context || context.busy || !context.catalog) return;
+  const address = catalogAddInput.value.trim();
+  clearFieldError(catalogAddInput);
+  if (!address) {
+    setFieldError(catalogAddInput, t("sourceCatalog.addressEmpty"));
+    return;
+  }
+  await runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/sources`, { method: "POST", body: JSON.stringify({ address }) }),
+    (data) => {
+      catalogAddInput.value = "";
+      const host = (data.source && data.source.host) || address;
+      return t(data.added ? "sourceCatalog.added" : "sourceCatalog.alreadyThere", { host });
+    },
+    (error) => {
+      if (!CATALOG_ADDRESS_CODES.has(error.code)) return false;
+      setFieldError(catalogAddInput, error.message);
+      return true;
+    },
+  );
+}
+
+function rejectCatalogSource(source) {
+  const context = catalogContext;
+  if (!context) return;
+  const name = catalogSourceName(source);
+  void runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/sources/${encodeURIComponent(source.id)}/reject`, { method: "POST", body: "{}" }),
+    () => t("sourceCatalog.rejectedNotice", { name }),
+  );
+}
+
+// «Вернуть в каталог»: a source marked «Не подходит», or one a rebuild did not
+// find again, comes back as the owner's own -- an addition of the day.
+function returnCatalogSource(source) {
+  const context = catalogContext;
+  if (!context) return;
+  const name = catalogSourceName(source);
+  void runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/sources`, { method: "POST", body: JSON.stringify({ address: source.url }) }),
+    (data) => t(data.added ? "sourceCatalog.returned" : "sourceCatalog.alreadyThere", { name, host: source.host || name }),
+  );
+}
+
+// «Исключить сайт…» of a row: the site goes into the field of the exclusion,
+// where the owner chooses the topic or the whole niche.
+function prefillCatalogExclusion(source) {
+  if (!catalogContext) return;
+  catalogExcludeInput.value = String(source.host || "");
+  clearFieldError(catalogExcludeInput);
+  catalogExcludedPanel.open = true;
+  catalogExcludeInput.focus();
+}
+
+async function excludeCatalogSite() {
+  const context = catalogContext;
+  if (!context || context.busy || !context.catalog) return;
+  const address = catalogExcludeInput.value.trim();
+  clearFieldError(catalogExcludeInput);
+  if (!address) {
+    setFieldError(catalogExcludeInput, t("sourceCatalog.addressEmpty"));
+    return;
+  }
+  const scope = context.niche || catalogExcludeNiche.checked ? "niche" : "topic";
+  await runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/excluded`, { method: "POST", body: JSON.stringify({ address, scope }) }),
+    (data) => {
+      catalogExcludeInput.value = "";
+      // The next exclusion starts from this topic again: a niche-wide one is chosen each time (G-S2 P-10).
+      catalogExcludeTopic.checked = true;
+      catalogExcludeNiche.checked = false;
+      const host = (data.excluded && data.excluded.host) || address;
+      const key = scope === "niche" ? "sourceCatalog.excludedNiche" : "sourceCatalog.excludedTopic";
+      return t(key, { host, count: Number(data.sources_left) || 0 });
+    },
+    (error) => {
+      if (!CATALOG_ADDRESS_CODES.has(error.code)) return false;
+      setFieldError(catalogExcludeInput, error.message);
+      return true;
+    },
+  );
+}
+
+function restoreCatalogSite(entry) {
+  const context = catalogContext;
+  if (!context) return;
+  const host = String(entry.host || "");
+  void runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/excluded/${encodeURIComponent(entry.id)}`, { method: "DELETE" }),
+    (data) => t(entry.scope === "niche" ? "sourceCatalog.restoredSiteNiche" : "sourceCatalog.restoredSite", {
+      host, count: Number(data.sources_back) || 0,
+    }),
+  );
+}
+
+// The rebuild goes at the price the window showed (R-D21): the service refuses
+// one confirmed below the price in force, and the window then shows the new one.
+async function rebuildCatalog() {
+  const context = catalogContext;
+  const rebuild = context && context.catalog && context.catalog.rebuild;
+  if (!context || context.busy || !rebuild || !rebuild.available || rebuild.price_rub === null || rebuild.price_rub === undefined) return;
+  const free = catalogFree(rebuild);
+  // The first build in `live` goes the same way at its own price (`rebuild.kind`).
+  const initial = rebuild.kind === "initial";
+  const price = catalogRub(rebuild.price_rub);
+  let confirmText = t("sourceCatalog.rebuildConfirm", { price });
+  if (free) confirmText = t("sourceCatalog.rebuildConfirmFree");
+  else if (initial) confirmText = t("sourceCatalog.firstBuildConfirm", { price });
+  if (!window.confirm(confirmText)) return;
+  let started = t("sourceCatalog.rebuildStarted");
+  if (free) started = t("sourceCatalog.rebuildStartedFree");
+  else if (initial) started = t("sourceCatalog.firstBuildStarted");
+  await runCatalogAction(
+    () => apiFetch(`${catalogPath(context.slug)}/rebuild`, { method: "POST", body: JSON.stringify({ price_rub: String(rebuild.price_rub) }) }),
+    () => started,
+  );
+}
+
+function bindCatalogControls() {
+  if (!catalogDialog) return;
+  document.getElementById("catalogCloseBtn").addEventListener("click", () => closeCatalogDialog());
+  document.getElementById("catalogDoneBtn").addEventListener("click", () => closeCatalogDialog());
+  // Escape closes the window like the cross; the reads of a closed window stop.
+  catalogDialog.addEventListener("close", () => {
+    const context = catalogContext;
+    catalogContext = null;
+    if (context && context.timer) window.clearTimeout(context.timer);
+  });
+  catalogForm.addEventListener("submit", (event) => event.preventDefault());
+  catalogAddBtn.addEventListener("click", () => {
+    void addCatalogSource();
+  });
+  catalogAddInput.addEventListener("input", () => clearFieldError(catalogAddInput));
+  catalogAddInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void addCatalogSource();
+  });
+  catalogExcludeBtn.addEventListener("click", () => {
+    void excludeCatalogSite();
+  });
+  catalogExcludeInput.addEventListener("input", () => clearFieldError(catalogExcludeInput));
+  catalogExcludeInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void excludeCatalogSite();
+  });
+  catalogRebuildBtn.addEventListener("click", () => {
+    void rebuildCatalog();
+  });
+}
+
+function bindDiscoveryControls() {
+  if (discoveryAddTopicBtn) discoveryAddTopicBtn.addEventListener("click", () => openBriefDialog({ level: "topic" }));
+  if (briefDialog) {
+    document.getElementById("briefCloseBtn").addEventListener("click", () => closeBriefDialog(false));
+    // Escape closes the window; a busy parse keeps it open (the request runs on).
+    briefDialog.addEventListener("cancel", (event) => {
+      if (briefContext && briefContext.busy) event.preventDefault();
+    });
+    briefDialog.addEventListener("close", () => { briefContext = null; });
+    briefForm.addEventListener("submit", (event) => event.preventDefault());
+    briefSourceText.addEventListener("input", () => {
+      clearFieldError(briefSourceText);
+      renderBriefCounter();
+    });
+    // Ctrl+Enter is «Разобрать» (`12` А2).
+    briefSourceText.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void parseBrief([]);
+      }
+    });
+  }
+  if (briefReviewDialog) {
+    document.getElementById("briefReviewCloseBtn").addEventListener("click", () => closeBriefReview());
+    briefReviewDialog.addEventListener("close", () => { briefReviewContext = null; });
+    document.getElementById("briefReviewForm").addEventListener("submit", (event) => event.preventDefault());
+    briefReviewComment.addEventListener("input", () => clearFieldError(briefReviewComment));
+  }
+  bindCatalogControls();
 }
 
 function setReviewStatus(text, isError = false) {
@@ -8260,6 +11471,45 @@ function setEditStatus(message, isError = false) {
   }
 }
 
+// One edition's footnotes as a save sends them (`policy-notes-editable-v1`):
+// handed back to the service (`auto`), sent as typed when they changed -- an
+// emptied field removes them -- or left out when untouched, like a
+// recommendation (`noteFieldForSave`).
+function policyNotesForSave(value, stored, reset) {
+  if (reset) return { notes: null, auto: true };
+  const next = String(value || "").trim();
+  return { notes: next === String(stored || "").trim() ? null : next, auto: false };
+}
+
+// The footnotes of one edition as the server describes them: the lines in
+// force, the service's own, whether the moderator's version is in force, and
+// the service's footnotes on organisations that version leaves out.
+function policyNotesOf(item, language) {
+  const notes = item && item.policy_notes ? item.policy_notes[language] : null;
+  return {
+    text: String((notes && notes.text) || ""),
+    automatic: String((notes && notes.automatic) || ""),
+    manual: Boolean(notes && notes.manual),
+    missing: notes && Array.isArray(notes.missing) ? notes.missing : [],
+  };
+}
+
+// The edition as the site shows it: the footnotes on organisations from the
+// registers close the text, a paragraph each, and a line the text already
+// carries is not repeated (`app/policy_marks.py`, `edition_marks`). They are
+// the shown edition's: a Russian-only record read in English shows the
+// Russian text with the Russian footnotes.
+function editionWithPolicyNotes(item, edition) {
+  const text = String((edition && edition.text) || "");
+  if (!text) return text;
+  const english = edition.fallback ? currentLanguage !== "en" : currentLanguage === "en";
+  const lines = policyNotesOf(item, english ? "en" : "ru").text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !text.includes(line));
+  return lines.length ? `${text}\n\n${lines.join("\n\n")}` : text;
+}
+
 function createCorrectionEditor(config) {
   const fields = config.fields;
   const hintKey = config.hintKey || "edit.hint";
@@ -8271,6 +11521,14 @@ function createCorrectionEditor(config) {
   let coverHistoryItems = null;
   let savedCoverImageId = null;
   let pendingCoverImageId = null;
+  // «Вернуть автоматическую» pressed and not yet saved, per edition.
+  const notesReset = { ru: false, en: false };
+
+  function notesParts(language) {
+    return language === "en"
+      ? { field: fields.notesEn, reset: fields.notesEnReset, state: fields.notesEnState }
+      : { field: fields.notesRu, reset: fields.notesRuReset, state: fields.notesRuState };
+  }
 
   function setStatus(message, isError = false) {
     fields.status.textContent = message;
@@ -8288,6 +11546,10 @@ function createCorrectionEditor(config) {
       // turn a machine-written prompt into a moderator override the moment the
       // form was saved -- silently pinning every later cover to it.
       imagePrompt: String((draft && draft.image_prompt_override) || ""),
+      // The footnotes each edition closes with, the service's or the
+      // moderator's, one per line: what the copies carry now.
+      notesRu: policyNotesOf(draft, "ru").text,
+      notesEn: policyNotesOf(draft, "en").text,
     };
   }
 
@@ -8298,6 +11560,8 @@ function createCorrectionEditor(config) {
       textGuidance: fields.textGuidance.value,
       imageGuidance: fields.imageGuidance.value,
       imagePrompt: fields.imagePrompt.value,
+      notesRu: fields.notesRu.value,
+      notesEn: fields.notesEn.value,
     };
   }
 
@@ -8307,6 +11571,50 @@ function createCorrectionEditor(config) {
     fields.textGuidance.value = snapshot.textGuidance;
     fields.imageGuidance.value = snapshot.imageGuidance;
     fields.imagePrompt.value = snapshot.imagePrompt;
+    fields.notesRu.value = snapshot.notesRu;
+    fields.notesEn.value = snapshot.notesEn;
+    notesReset.ru = false;
+    notesReset.en = false;
+  }
+
+  // The line under each footnote field says whose the footnotes are and, when
+  // the moderator's version leaves out an organisation the text names, which
+  // footnote the service would set. A warning, not an error: removing a
+  // footnote is the moderator's decision (decision 21; guide §2.4).
+  function renderNotesState(draft) {
+    const target = draft === undefined ? config.getMaterial() : draft;
+    ["ru", "en"].forEach((language) => {
+      const parts = notesParts(language);
+      const notes = policyNotesOf(target, language);
+      let message = "";
+      let warning = false;
+      if (!target) {
+        message = "";
+      } else if (notesReset[language]) {
+        message = t("edit.policyNotesResetPending");
+      } else if (notes.manual && notes.missing.length) {
+        message = t("edit.policyNotesMissing", { notes: notes.missing.join(" ") });
+        warning = true;
+      } else if (notes.manual) {
+        message = t("edit.policyNotesManual");
+      } else {
+        message = t(notes.automatic ? "edit.policyNotesAuto" : "edit.policyNotesNone");
+      }
+      parts.state.textContent = message;
+      parts.state.classList.toggle("is-warning", warning);
+      parts.reset.classList.toggle("hidden", !(target && notes.manual && !notesReset[language]));
+    });
+  }
+
+  // «Вернуть автоматическую»: the field shows the service's footnotes again,
+  // and the save hands the edition back to the service.
+  function resetNotes(language) {
+    const draft = config.getMaterial();
+    notesParts(language).field.value = policyNotesOf(draft, language).automatic;
+    notesReset[language] = true;
+    renderNotesState(draft);
+    setStatus(t("edit.policyNotesResetPending"));
+    syncEditSaveState(draft);
   }
 
   function coverSelectionIsDirty() {
@@ -8326,7 +11634,7 @@ function createCorrectionEditor(config) {
       (key) => current[key] !== editFormSnapshot[key],
     );
     const togglesDirty = fields.runReview.checked || fields.regenerateImage.checked;
-    return fieldsDirty || togglesDirty;
+    return fieldsDirty || togglesDirty || notesReset.ru || notesReset.en;
   }
 
   function syncEditSaveState(draft) {
@@ -8364,6 +11672,7 @@ function createCorrectionEditor(config) {
     }
     editFormDraftId = draftId;
     editFormSnapshot = snapshot;
+    renderNotesState(draft);
     // Redraw what is already known before the request goes out, so a refresh
     // after a cover switch does not blank the gallery for a round trip.
     renderCoverHistory(sameDraft ? coverHistoryItems : null, draft);
@@ -8627,6 +11936,8 @@ function createCorrectionEditor(config) {
       setStatus(t("reviewAgain.range", { max: MAX_REVIEW_ROUNDS }), true);
       return;
     }
+    const notesRu = policyNotesForSave(form.notesRu, snapshot.notesRu, notesReset.ru);
+    const notesEn = policyNotesForSave(form.notesEn, snapshot.notesEn, notesReset.en);
     const payload = {
       request_id: `${config.editRequestPrefix}-${Date.now()}`,
       comment_text: config.commentValue(),
@@ -8635,6 +11946,10 @@ function createCorrectionEditor(config) {
       text_guidance: noteFieldForSave(form.textGuidance, snapshot.textGuidance),
       image_guidance: noteFieldForSave(form.imageGuidance, snapshot.imageGuidance),
       image_prompt: noteFieldForSave(form.imagePrompt, snapshot.imagePrompt),
+      policy_notes_ru: notesRu.notes,
+      policy_notes_ru_auto: notesRu.auto,
+      policy_notes_en: notesEn.notes,
+      policy_notes_en_auto: notesEn.auto,
       run_review: runReview,
       rounds: parsedRounds.ok ? parsedRounds.value : 1,
       regenerate_image: fields.regenerateImage.checked,
@@ -8645,7 +11960,9 @@ function createCorrectionEditor(config) {
       payload.text_guidance,
       payload.image_guidance,
       payload.image_prompt,
-    ].some((value) => value !== null);
+      payload.policy_notes_ru,
+      payload.policy_notes_en,
+    ].some((value) => value !== null) || payload.policy_notes_ru_auto || payload.policy_notes_en_auto;
     const coverDirty = coverSelectionIsDirty();
     if (!touched && !runReview && !payload.regenerate_image && !coverDirty) {
       setStatus(t("edit.nothingToSave"), true);
@@ -8682,7 +11999,7 @@ function createCorrectionEditor(config) {
       const failed = data.ok === false;
       const summary = data.message
         || (needsEdit
-          ? t(data.body_changed ? "edit.saved" : "edit.savedNoChange")
+          ? t(data.body_changed ? "edit.saved" : (data.policy_notes_changed ? "edit.savedNotes" : "edit.savedNoChange"))
           : t("edit.coverSwitched"));
       setStatus(summary, failed);
       showToast(summary, failed ? "error" : "success");
@@ -8731,7 +12048,8 @@ function createCorrectionEditor(config) {
   function disableForm(disabled) {
     [
       fields.bodyRu, fields.bodyEn, fields.textGuidance, fields.imageGuidance,
-      fields.imagePrompt, fields.runReview, fields.regenerateImage,
+      fields.imagePrompt, fields.notesRu, fields.notesEn, fields.notesRuReset, fields.notesEnReset,
+      fields.runReview, fields.regenerateImage,
     ].forEach((node) => {
       node.disabled = disabled;
       node.setAttribute("aria-disabled", String(disabled));
@@ -8745,6 +12063,18 @@ function createCorrectionEditor(config) {
       fields.bodyRu, fields.bodyEn, fields.textGuidance, fields.imageGuidance, fields.imagePrompt,
     ].forEach((node) => {
       node.addEventListener("input", () => syncEditSaveState());
+    });
+    ["ru", "en"].forEach((language) => {
+      const parts = notesParts(language);
+      // Typing after «Вернуть автоматическую» makes the field the moderator's again.
+      parts.field.addEventListener("input", () => {
+        if (notesReset[language]) {
+          notesReset[language] = false;
+          renderNotesState();
+        }
+        syncEditSaveState();
+      });
+      parts.reset.addEventListener("click", () => resetNotes(language));
     });
     fields.runReview.addEventListener("change", () => syncEditSaveState());
     fields.regenerateImage.addEventListener("change", () => {
@@ -8890,22 +12220,41 @@ async function generateDraftNow(allowSkippedDay = false) {
     showToast(t("owner.singleOnly"), "info");
     return;
   }
+  const lengthChoice = generateLengthChoice();
+  if (!lengthChoice.ok) {
+    generateLengthPanel.open = true;
+    showToast(generateLengthHint.textContent, "error");
+    return;
+  }
   generationInFlight = true;
   setActionBusy(true);
   showToast(t("desk.generateStarted"), "info");
   try {
+    const payload = { allow_skipped_day: allowSkippedDay };
+    if (lengthChoice.bodyLength) {
+      payload.body_length = lengthChoice.bodyLength;
+      payload.remember_body_length = lengthChoice.remember;
+    }
     // The job has no key the console knows before it opens: the tracker
     // finds it in the active list by kind and follows it from there.
     const data = await trackJob(
       generateJobs, "generate", "",
       () => apiFetch("/api/moderation/generate", {
         method: "POST",
-        body: JSON.stringify({ allow_skipped_day: allowSkippedDay }),
+        body: JSON.stringify(payload),
       }),
       async (job) => { selectedDraftId = (job.result && job.result.draft_id) || selectedDraftId; },
       (data) => data.post_date,
     ) || {};
     selectedDraftId = data.draft_id || selectedDraftId;
+    if (lengthChoice.remember) {
+      generateRememberLength.checked = false;
+      await loadBodyLength();
+    } else if (lengthChoice.bodyLength) {
+      // A one-off range was for that run: the fields go back to the owner's
+      // range, or the next press would quietly repeat it.
+      renderGenerateLength();
+    }
     // The new draft is filed under today, so the desk follows it there rather
     // than leaving the moderator staring at the day they were browsing.
     await loadDeskDates();
@@ -9144,7 +12493,7 @@ function renderDigestDetails(digest) {
   const digestEdition = localizedBody(digest);
   renderEditorialText(
     document.getElementById("digestBody"),
-    digestEdition.text
+    editionWithPolicyNotes(digest, digestEdition)
       || (digest.post_count ? t("digest.notBuilt") : t("digest.noPosts")),
     digestEdition.text ? DIGEST_LEAD_LINES : 0,
   );
@@ -9318,10 +12667,17 @@ async function submitDigestAction(action, extras = null) {
 // Four tiles for the current day, week, month and year; the blocks below
 // follow the chosen granularity and can be paged into the past. Sums arrive
 // as fixed-point strings per currency and are never added across currencies:
-// DeepSeek bills in dollars, GigaChat and Alice AI ART in roubles.
+// DeepSeek bills in dollars, GigaChat, Alice AI ART, Search API and AI Studio
+// in roubles.
 
 const USAGE_GRANULARITIES = ["day", "week", "month", "year"];
-const USAGE_PROVIDER_LABELS = { deepseek: "DeepSeek", gigachat: "GigaChat", yandexart: "Alice AI ART" };
+const USAGE_PROVIDER_LABELS = {
+  deepseek: "DeepSeek",
+  gigachat: "GigaChat",
+  yandexart: "Alice AI ART",
+  yandexsearch: "Yandex Search API",
+  yandexai: "Yandex AI Studio",
+};
 const USAGE_TIMELINE_PAGE_SIZES = [5, 10, 15, 20, 25];
 const USAGE_TIMELINE_PAGE_SIZE_KEY = "ai-news-usage-rows";
 const USAGE_CUSTOM_MODEL = "__custom__";
@@ -9649,6 +13005,7 @@ function usageTokenLine(entry) {
     parts.push(tokens);
   }
   if (Number(entry.images) > 0) parts.push(usagePlural(Number(entry.images), "usage.images"));
+  if (Number(entry.requests) > 0) parts.push(usagePlural(Number(entry.requests), "usage.requests"));
   return parts.join(" · ");
 }
 
@@ -9694,7 +13051,7 @@ function usageUnpricedBadge(reasons) {
   const prefill = first && first.reason !== "no_tokens" ? {
     provider: first.provider,
     model: first.model,
-    unit: (first.units && first.units[0]) || (first.category === "image" ? "image" : "input"),
+    unit: (first.units && first.units[0]) || usageDefaultUnit(first.provider),
     window: first.window || "any",
     effective_from: String(first.first_at || "").slice(0, 10),
   } : null;
@@ -9901,8 +13258,9 @@ function renderUsageSummary() {
   const timeline = renderUsageTimeline();
   if (timeline) usageBody.append(timeline);
 
-  // Text before covers: the order a reader expects, not the alphabet's.
-  const categoryOrder = { text: 0, image: 1 };
+  // Text, covers, then what finding the news costs: the order a reader
+  // expects, not the alphabet's.
+  const categoryOrder = { text: 0, image: 1, search: 2, embedding: 3 };
   const categories = (usageSummary.by_category || [])
     .slice()
     .sort((a, b) => (categoryOrder[a.category] ?? 9) - (categoryOrder[b.category] ?? 9))
@@ -9933,6 +13291,56 @@ function renderUsageSummary() {
 
 function usageRateUnitLabel(unit) {
   return t(`usage.rates.unit.${unit}`);
+}
+
+// The unit a provider is priced in: what the rate form opens with and what a
+// "no rate" badge falls back to. A cover per image, a Search API call per
+// request, the rest per token; the service reads it from the pair (provider,
+// model), `price_form` in `app/usage_pricing.py`.
+function usageDefaultUnit(provider) {
+  if (provider === "yandexart") return "image";
+  if (provider === "yandexsearch") return "request";
+  return "input";
+}
+
+// The windows a rate of the pair may name, as the service reads them
+// (`windows_for` in `app/usage_pricing.py`): DeepSeek's peak and off-peak
+// beside "always"; Search API's day and night, and for web search nothing
+// else -- it has no price for the whole day, and an "always" row beside the
+// day and the night would never be read; one price round the clock for the rest.
+function usageRateWindows(provider, model) {
+  if (provider === "deepseek") return ["any", "peak", "offpeak"];
+  if (provider === "yandexsearch") return String(model || "").startsWith("web-") ? ["day", "night"] : ["any", "day", "night"];
+  return ["any"];
+}
+
+// One model's price line, in the units its rates name: tokens per million, an
+// image apiece, requests per thousand -- the way each provider prints its price.
+// A pair of windows is DeepSeek's peak / off-peak or Search API's day / night.
+const USAGE_RATE_UNITS = ["input", "input_cached", "output", "image", "request"];
+const USAGE_RATE_WINDOW_PAIRS = [["peak", "offpeak"], ["day", "night"]];
+
+function usageRateLine(rates) {
+  const pieces = [];
+  USAGE_RATE_UNITS.forEach((unit) => {
+    const forUnit = rates.filter((rate) => rate.unit === unit);
+    if (!forUnit.length) return;
+    const inWindow = (name) => forUnit.find((rate) => rate.window === name);
+    const pair = USAGE_RATE_WINDOW_PAIRS
+      .map(([first, second]) => [inWindow(first), inWindow(second)])
+      .find(([first, second]) => first && second);
+    const one = inWindow("any") || forUnit[0];
+    const price = pair
+      ? `${usageMoney(pair[0].price, pair[0].currency)} / ${usageMoney(pair[1].price, pair[1].currency)}`
+      : usageMoney(one.price, one.currency);
+    pieces.push(unit === "image" || unit === "request" ? price : `${usageRateUnitLabel(unit)} ${price}`);
+  });
+  let suffix = t("usage.rates.perMillion");
+  if (rates.some((rate) => rate.unit === "image")) suffix = t("usage.rates.perImage");
+  else if (rates.some((rate) => rate.unit === "request")) suffix = t("usage.rates.perRequests");
+  if (rates.some((rate) => rate.window === "peak" || rate.window === "offpeak")) suffix += t("usage.rates.windows");
+  else if (rates.some((rate) => rate.window === "day" || rate.window === "night")) suffix += t("usage.rates.windowsNight");
+  return `${pieces.join(" · ")} ${suffix}`;
 }
 
 function renderUsageRates() {
@@ -9971,24 +13379,7 @@ function renderUsageRates() {
     box.append(title);
     const lines = document.createElement("div");
     lines.className = "usage-rate-lines";
-    const units = ["input", "input_cached", "output", "image"];
-    const pieces = [];
-    units.forEach((unit) => {
-      const forUnit = rates.filter((rate) => rate.unit === unit);
-      if (!forUnit.length) return;
-      const peak = forUnit.find((rate) => rate.window === "peak");
-      const off = forUnit.find((rate) => rate.window === "offpeak");
-      const any = forUnit.find((rate) => rate.window === "any");
-      let price;
-      if (peak && off) price = `${usageMoney(peak.price, peak.currency)} / ${usageMoney(off.price, off.currency)}`;
-      else price = usageMoney((any || peak || off).price, (any || peak || off).currency);
-      pieces.push(unit === "image" ? price : `${usageRateUnitLabel(unit)} ${price}`);
-    });
-    const hasImage = rates.some((rate) => rate.unit === "image");
-    const hasWindows = rates.some((rate) => rate.window !== "any");
-    let suffix = hasImage ? t("usage.rates.perImage") : t("usage.rates.perMillion");
-    if (hasWindows) suffix += t("usage.rates.windows");
-    lines.textContent = `${pieces.join(" · ")} ${suffix}`;
+    lines.textContent = usageRateLine(rates);
     box.append(lines);
     const since = rates.map((rate) => rate.effective_from).sort().pop();
     const meta = document.createElement("div");
@@ -10011,6 +13402,7 @@ function renderUsageHow() {
     t("usage.how.images"),
     t("usage.how.noUsage"),
     t("usage.how.windows"),
+    t("usage.how.searchWindows"),
     t("usage.how.periods", { timezone: deskTimezone || "Europe/Moscow" }),
     t("usage.how.autoCheck"),
   ];
@@ -10733,20 +14125,37 @@ function renderUsageRateModels(preferred) {
     usageRateModelCustom.value = wanted;
   } else usageRateModel.value = values[0];
   usageRateModelCustomField.classList.toggle("hidden", usageRateModel.value !== USAGE_CUSTOM_MODEL);
+  applyUsageRateWindows(false);
+}
+
+// The window select offers the windows the chosen pair is sold in and no
+// other. `reset` starts from the first of them, as a new provider does; a
+// window the pair does not take moves there too.
+function applyUsageRateWindows(reset) {
+  const model = usageRateModel.value === USAGE_CUSTOM_MODEL ? usageRateModelCustom.value.trim() : usageRateModel.value;
+  const offered = usageRateWindows(usageRateProvider.value, model);
+  Array.from(usageRateWindow.options).forEach((option) => {
+    const off = !offered.includes(option.value);
+    option.hidden = off;
+    option.disabled = off;
+  });
+  if (reset || !offered.includes(usageRateWindow.value)) usageRateWindow.value = offered[0];
 }
 
 usageRateProvider.addEventListener("change", () => {
   renderUsageRateModels("");
   // The provider says what it sells and in which currency; the reader can still override.
-  usageRateUnit.value = usageRateProvider.value === "yandexart" ? "image" : "input";
+  usageRateUnit.value = usageDefaultUnit(usageRateProvider.value);
   usageRateCurrency.value = usageRateProvider.value === "deepseek" ? "USD" : "RUB";
-  usageRateWindow.value = "any";
+  applyUsageRateWindows(true);
 });
 usageRateModel.addEventListener("change", () => {
   const custom = usageRateModel.value === USAGE_CUSTOM_MODEL;
   usageRateModelCustomField.classList.toggle("hidden", !custom);
   if (custom) usageRateModelCustom.focus();
+  applyUsageRateWindows(false);
 });
+usageRateModelCustom.addEventListener("input", () => applyUsageRateWindows(false));
 
 // Fill the form with what a "no rate" badge says is missing; the price is for the reader.
 function prefillUsageRate(spec) {
@@ -10754,8 +14163,9 @@ function prefillUsageRate(spec) {
   hideUsageTip();
   usageRateProvider.value = spec.provider;
   renderUsageRateModels(spec.model);
-  usageRateUnit.value = spec.unit || "input";
+  usageRateUnit.value = spec.unit || usageDefaultUnit(spec.provider);
   usageRateWindow.value = spec.window || "any";
+  applyUsageRateWindows(false);
   usageRateCurrency.value = spec.provider === "deepseek" ? "USD" : "RUB";
   if (spec.effective_from) usageRateFromField.value = spec.effective_from;
   usageRateForm.open = true;
@@ -11476,6 +14886,13 @@ function checkAuthForm() {
       return false;
     }
   }
+  // Where an account is created, the consent is the last thing asked for: the
+  // service refuses the request without it, so the console does not send it.
+  const createsAccount = (registerMode && !pendingRegistration) || (!registerMode && pendingInvite);
+  if (createsAccount && !authConsent.checked) {
+    setFieldError(authConsent, t("auth.consentRequired"));
+    return false;
+  }
   return true;
 }
 
@@ -11518,6 +14935,9 @@ function setInviteStep(active) {
   passwordInput.required = !active;
   authInvitePassword.required = active;
   authCodeInput.required = active;
+  // Accepting the invitation creates the account, so the invitee consents here.
+  authConsentField.classList.toggle("hidden", !active);
+  authConsent.checked = false;
   if (active) {
     setI18nText(authDialogTitle, "auth.inviteTitle");
     authCodeHint.textContent = t("auth.inviteHint");
@@ -11536,7 +14956,13 @@ async function submitInvite() {
   }
   await apiFetch("/api/auth/invite/accept", {
     method: "POST",
-    body: JSON.stringify({ challenge_id: pendingInvite, code, password }),
+    body: JSON.stringify({
+      challenge_id: pendingInvite,
+      code,
+      password,
+      consent: true,
+      consent_version: authConsent.dataset.consentVersion,
+    }),
   });
   return true;
 }
@@ -11583,6 +15009,9 @@ function setRegisterMode(active) {
   pendingRegistration = null;
   authRegisterEmailField.classList.toggle("hidden", !active);
   authRegisterEmail.required = active;
+  // The first step creates the account: the consent is asked here, unticked.
+  authConsentField.classList.toggle("hidden", !active);
+  authConsent.checked = false;
   authCodeField.classList.add("hidden");
   authCodeHint.classList.toggle("hidden", !active);
   authCodeInput.required = false;
@@ -11649,12 +15078,16 @@ async function submitRegistration() {
       login: loginInput.value.trim(),
       email: authRegisterEmail.value.trim(),
       password: passwordInput.value,
+      consent: true,
+      consent_version: authConsent.dataset.consentVersion,
     }),
   });
   pendingRegistration = payload;
   // Второй шаг: адрес и пароль уже приняты, остаётся код.
   authRegisterEmailField.classList.add("hidden");
   authRegisterEmail.required = false;
+  // The consent went with the first step; the code step asks nothing more.
+  authConsentField.classList.add("hidden");
   passwordInput.closest(".auth-field").classList.add("hidden");
   passwordInput.required = false;
   passwordInput.value = "";
@@ -11779,6 +15212,7 @@ function setForgotMode(active) {
   passwordInput.required = !active;
   authRegisterEmailField.classList.add("hidden");
   authInviteField.classList.add("hidden");
+  authConsentField.classList.add("hidden");
   authCodeField.classList.add("hidden");
   authResetField.classList.add("hidden");
   loginInput.readOnly = false;
@@ -11804,6 +15238,7 @@ function setResetStep(active) {
   if (passwordField) passwordField.classList.toggle("hidden", active);
   authRegisterEmailField.classList.add("hidden");
   authInviteField.classList.add("hidden");
+  authConsentField.classList.add("hidden");
   authCodeField.classList.add("hidden");
   authResetField.classList.toggle("hidden", !active);
   loginInput.required = !active;
@@ -12068,6 +15503,10 @@ authBackBtn.addEventListener("click", () => {
   loginInput.focus();
 });
 toggleRegisterBtn.addEventListener("click", () => switchRegisterMode(!registerMode));
+// A ticked box takes its refusal away at once, not at the next submit.
+authConsent.addEventListener("change", () => {
+  if (authConsent.checked) clearFieldError(authConsent);
+});
 
 yandexSignInBtn.addEventListener("click", () => startYandexHandshake("login"));
 securityYandexLinkBtn.addEventListener("click", () => startYandexHandshake("link"));
@@ -12161,9 +15600,11 @@ async function signOut() {
   await loadTopicPlan();
   await loadPublishTime();
   await loadLanguageQuota();
+  await loadBodyLength();
   await loadPipeline();
   await loadSecurity();
   await loadUsage();
+  await loadDiscovery();
   showToast(t("auth.signedOut"), "success");
 }
 
@@ -12310,6 +15751,11 @@ resetPublishTimeBtn.addEventListener("click", () => resetPublishTime());
 saveQuotaBtn.addEventListener("click", () => saveLanguageQuota());
 quotaInput.addEventListener("input", () => markFieldInvalid(quotaInput, false));
 resetQuotaBtn.addEventListener("click", () => resetLanguageQuota());
+saveBodyLengthBtn.addEventListener("click", () => saveBodyLength());
+resetBodyLengthBtn.addEventListener("click", () => resetBodyLength());
+[bodyLengthMinInput, bodyLengthMaxInput, generateMinCharsInput, generateMaxCharsInput].forEach((input) => {
+  input.addEventListener("input", () => markFieldInvalid(input, false));
+});
 addTopicBtn.addEventListener("click", () => addTopicRow());
 templateTopicsBtn.addEventListener("click", () => fillTopicsFromTemplate());
 saveTopicsBtn.addEventListener("click", () => saveTopicPlan());
@@ -12342,6 +15788,12 @@ draftEditor = createCorrectionEditor({
     textGuidance: editTextGuidance,
     imageGuidance: editImageGuidance,
     imagePrompt: editImagePrompt,
+    notesRu: editPolicyNotesRu,
+    notesEn: editPolicyNotesEn,
+    notesRuReset: editPolicyNotesRuReset,
+    notesEnReset: editPolicyNotesEnReset,
+    notesRuState: editPolicyNotesRuState,
+    notesEnState: editPolicyNotesEnState,
     runReview: editRunReview,
     regenerateImage: editRegenerateImage,
     saveBtn: editSaveBtn,
@@ -12384,6 +15836,12 @@ digestEditor = createCorrectionEditor({
     textGuidance: digestEditTextGuidance,
     imageGuidance: digestEditImageGuidance,
     imagePrompt: digestEditImagePrompt,
+    notesRu: digestEditPolicyNotesRu,
+    notesEn: digestEditPolicyNotesEn,
+    notesRuReset: digestEditPolicyNotesRuReset,
+    notesEnReset: digestEditPolicyNotesEnReset,
+    notesRuState: digestEditPolicyNotesRuState,
+    notesEnState: digestEditPolicyNotesEnState,
     runReview: digestEditRunReview,
     regenerateImage: digestEditRegenerateImage,
     saveBtn: digestEditSaveBtn,
@@ -12451,6 +15909,8 @@ async function bootstrap() {
   // `checkAuth` reveals the desk to a moderator who is already signed in.
   bindSurfaceControls();
   bindBudgetControls();
+  bindSourceFeedsControls();
+  bindDiscoveryControls();
   const automationToggle = document.getElementById("publishTimeAutomation");
   if (automationToggle) {
     automationToggle.addEventListener("change", () => {
@@ -12496,6 +15956,12 @@ async function reloadOwnedViews() {
   // A channel's showcase is one owner's: left open, its Save or «Новая ссылка»
   // would go out with the next owner's `?owner=` (channel-showcase-v1).
   closeChannelShowcaseDialog();
+  // So are the window of a brief and the administrator's review (step DS-1.8),
+  // and the window of a topic's catalogue: its actions would go out with the
+  // next owner's `?owner=` (step DS-2.10).
+  closeBriefDialog(true);
+  closeBriefReview();
+  closeCatalogDialog();
   // An owner list that failed to load is asked for again, before the views:
   // the selector would otherwise hold a placeholder for the rest of the
   // session. Once it is in, the remembered owner is judged against it (and
@@ -12519,9 +15985,13 @@ async function reloadOwnedViews() {
   await loadTopicPlan();
   await loadPublishTime();
   await loadLanguageQuota();
+  await loadSourceFeeds();
+  await loadBodyLength();
   await loadPipeline();
   await loadUsage();
   await loadBudget();
+  // After the plan: the cabinet of v2 lists the rubrics of that plan.
+  await loadDiscovery();
 }
 
 bootstrap();

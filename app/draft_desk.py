@@ -17,14 +17,15 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.body_length import BodyLength, from_metadata
 from app.config import Settings
-from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator
+from app.content_generation import LLM_TEXT_PROVIDERS, ContentGenerator, restore_orphaned_title
 from app.covers import IMAGE_GUIDANCE_METADATA_KEY, IMAGE_OWNER_DRAFT, IMAGE_PROMPT_METADATA_KEY, CoverStore
 from app.db import Database, generating_for, synchronized
 from app.draft_store import DraftStore
@@ -41,6 +42,7 @@ from app.job_progress import (
     job_progress,
     job_tracked,
 )
+from app.knowledge import knowledge_from_metadata
 from app.material import (
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_POST,
@@ -54,8 +56,10 @@ from app.material import (
     merge_prompt_logs,
     record_moderation_event,
     resolve_source_links_json,
+    stored_source_digest,
 )
 from app.models import Draft, RawNewsItem
+from app.policy_marks import apply_policy_notes, clean_policy_notes_edits, policy_notes_view
 from app.state_machine import actions_for_state, normalize_state, transition_state
 from app.surface_service import SurfaceService
 from app.time_utils import utc_now_naive
@@ -223,15 +227,18 @@ class DraftDesk:
 
         self.generator.drain_prompt_logs()
         topic = str(metadata.get("topic") or "")
-        body_en = self.generator.translate_to_en(
-            row["body_ru"],
-            topic_label=str(
-                metadata.get("topic_label") or self.generator.topic_label(topic)
-            ),
-            topic_label_en=str(
-                metadata.get("topic_label_en") or self.generator.topic_label(topic, "en")
-            ),
-        )
+        # The English edition follows the range the Russian text was written
+        # to, not whatever the owner's range is today (`app/body_length.py`).
+        with self.generator.body_length_scope(from_metadata(metadata)):
+            body_en = self.generator.translate_to_en(
+                row["body_ru"],
+                topic_label=str(
+                    metadata.get("topic_label") or self.generator.topic_label(topic)
+                ),
+                topic_label_en=str(
+                    metadata.get("topic_label_en") or self.generator.topic_label(topic, "en")
+                ),
+            )
         # The English headlines of the sources belong to the same edition, so a
         # rebuild refreshes them together with the body.
         source_links = self.generator.translate_source_titles(
@@ -317,24 +324,46 @@ class DraftDesk:
                 f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
             )
 
-        body = str(row["body_ru"] or "")
-        if not body.strip():
+        stored_body = str(row["body_ru"] or "")
+        if not stored_body.strip():
             raise ValueError("draft has no Russian text to review")
 
         topic = str(metadata.get("topic") or self.topic_for_date())
+        # A draft stored with the fallback name over its real title -- what the
+        # old split of a lowercase headline left -- takes the title back before
+        # the editor reads it; any other first line, a moderator's own
+        # included, stays as it is (`headline-title-case-v1`).
+        body = restore_orphaned_title(
+            stored_body,
+            str(metadata.get("topic_label") or self.generator.topic_label(topic)),
+            fallback_title=self.generator.fallback_post_title(topic),
+        )
         source_links = resolve_source_links_json(self.db, row["source_links_json"])
 
         self.generator.drain_prompt_logs()
+        frozen_length = from_metadata(metadata)
+        stored_evidence = stored_source_digest(metadata)
         # The editor reads the text under the rubric it was written under, not
         # under whatever the plan calls that slug now: a renamed topic is a new
-        # topic (`ContentGenerator.pinned_topic`).
-        with self.generator.pinned_topic(topic_snapshot(metadata)):
+        # topic (`ContentGenerator.pinned_topic`). The length range is the one
+        # the text was written to, for the same reason.
+        with self.generator.pinned_topic(topic_snapshot(metadata)), self.generator.body_length_scope(
+            frozen_length
+        ):
             reviewed = self.generator.run_editorial_review(
                 body,
                 topic=topic,
-                sources=self.generator.source_digest_from_links(source_links),
+                # The lines the draft was written and checked against; a draft
+                # generated before they were kept has its headlines only, and its
+                # fact-check then reads absence as unverifiable, not as false.
+                sources=stored_evidence or self.generator.source_digest_from_links(source_links),
+                headlines_only=stored_evidence is None,
                 max_rounds=rounds,
                 moderator_notes=metadata.get(TEXT_GUIDANCE_METADATA_KEY),
+                entry_author="stored_text",
+                # The sheet the draft was written with: its context reaches the
+                # reviser and the fact-checker again (`post-knowledge-sheet-v1`).
+                knowledge=knowledge_from_metadata(metadata),
             )
         review = self.generator.last_editorial_review
         new_logs = self.generator.drain_prompt_logs()
@@ -351,8 +380,9 @@ class DraftDesk:
             self.db.conn.commit()
             raise ValueError(f"editorial review failed: {detail}")
 
-        new_body = self.generator.enforce_body_length(reviewed)
-        body_changed = new_body.strip() != body.strip()
+        with self.generator.body_length_scope(frozen_length):
+            new_body = self.generator.finalize_reviewed_body(reviewed)
+        body_changed = new_body.strip() != stored_body.strip()
         metadata.update(editorial_review_metadata(review))
         # How much work this material has had in total, across every manual request.
         # `editorial_review_rounds` is the last run alone and would keep resetting.
@@ -410,6 +440,7 @@ class DraftDesk:
         text_guidance: str | None = None,
         image_guidance: str | None = None,
         image_prompt: str | None = None,
+        policy_notes: Mapping[str, str | None] | None = None,
         run_review: bool = False,
         rounds: int = 1,
         regenerate_image: bool = False,
@@ -433,6 +464,12 @@ class DraftDesk:
           finished prompt that replaces the art director entirely. All three are
           stored on the draft and keep applying to later runs until cleared, so
           `""` withdraws one and `None` leaves it as it is.
+        - `policy_notes` holds the editions whose footnotes on organisations
+          from the registers the moderator corrected: the lines every copy of
+          that edition carries from now on, or `None` to hand them back to
+          the service (`app.policy_marks.apply_policy_notes`). They are never
+          written into the text: the review loop and the channels' adaptation
+          read the article, not its footnotes.
         - `run_review` sends the result through the loop; `regenerate_image`
           rebuilds the cover. Both read the instructions just saved.
 
@@ -476,6 +513,7 @@ class DraftDesk:
         text_guidance = clean_moderator_note(text_guidance, field="text_guidance")
         image_guidance = clean_moderator_note(image_guidance, field="image_guidance")
         image_prompt = clean_moderator_note(image_prompt, field="image_prompt")
+        notes_edits = clean_policy_notes_edits(policy_notes)
 
         stored_ru = str(row["body_ru"] or "")
         stored_en = str(row["body_en"] or "")
@@ -516,6 +554,7 @@ class DraftDesk:
 
         final_ru = new_ru if body_changed else stored_ru
         final_en = new_en if translation_edited else (stored_en or None)
+        notes_changed = apply_policy_notes(metadata, notes_edits, {"ru": final_ru, "en": final_en})
         self.db.conn.execute(
             """
             UPDATE post_drafts
@@ -572,6 +611,7 @@ class DraftDesk:
         result.update(
             {
                 "body_changed": body_changed or bool(review and review.get("body_changed")),
+                "policy_notes_changed": notes_changed,
                 "review": review,
                 "review_error": review_error,
                 "translation_error": translation_error,
@@ -608,7 +648,9 @@ class DraftDesk:
             "text_guidance": str(metadata.get(TEXT_GUIDANCE_METADATA_KEY) or ""),
             "image_guidance": str(metadata.get(IMAGE_GUIDANCE_METADATA_KEY) or ""),
             "image_prompt": str(metadata.get(IMAGE_PROMPT_METADATA_KEY) or ""),
+            "policy_notes": policy_notes_view(row["body_ru"], row["body_en"], metadata),
             "body_changed": False,
+            "policy_notes_changed": False,
             "review": None,
             "review_error": "",
             "translation_error": "",
@@ -1043,6 +1085,47 @@ class DraftDesk:
         # material does not take it over, the spend of the run stays on that
         # moderator, and the review window ends at *their* publication moment.
         owner_account_id = self.draft_store.owner_of(parent_draft_id)
+        # And it is written to the length range of the version it replaces: a
+        # regeneration is another attempt at the same material.
+        with self.generator.body_length_scope(self._frozen_body_length(parent_draft_id)):
+            return self._ingest_regenerated(
+                corpus,
+                scheduled_post_date=scheduled_post_date,
+                topic=topic,
+                owner_account_id=owner_account_id,
+                parent_draft_id=parent_draft_id,
+                regenerate_attempts=regenerate_attempts,
+                fallback_image_url=fallback_image_url,
+                fallback_body_en=fallback_body_en,
+                topic_snapshot=topic_snapshot,
+            )
+
+    def _frozen_body_length(self, draft_id: str) -> BodyLength | None:
+        """The length range a stored draft was written to; `None` for older drafts."""
+        row = self.db.conn.execute(
+            "SELECT metadata_json FROM post_drafts WHERE draft_id = ?", (draft_id,)
+        ).fetchone()
+        if row is None or not row["metadata_json"]:
+            return None
+        try:
+            metadata = json.loads(row["metadata_json"])
+        except json.JSONDecodeError:
+            return None
+        return from_metadata(metadata) if isinstance(metadata, dict) else None
+
+    def _ingest_regenerated(
+        self,
+        corpus: list[RawNewsItem],
+        *,
+        scheduled_post_date: str,
+        topic: str,
+        owner_account_id: str | None,
+        parent_draft_id: str,
+        regenerate_attempts: int,
+        fallback_image_url: str | None,
+        fallback_body_en: str | None,
+        topic_snapshot: TopicSnapshot | None,
+    ) -> Draft:
         return self.ingest(
             corpus,
             scheduled_post_date=scheduled_post_date,

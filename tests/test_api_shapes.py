@@ -83,12 +83,18 @@ DRAFT = {
     "image_fallback": "str|null", "image_generation_error": "str|null", "image_guidance": "str|null",
     "image_inherited_from": "str|null", "image_prompt": "str|null", "image_prompt_override": "str|null",
     "image_prompt_source": "str|null", "image_provider": "str|null", "image_url": "str|null",
+    # The knowledge sheet the author wrote with, or why there was none (`structured-answers-v1`).
+    "knowledge": "dict|null",
+    # The author's dossier, or why there was none (`post-author-dossier-v1`).
+    "dossier": "dict|null",
     "manual_day_post": "bool", "manual_edit_at": "str|null", "manual_edit_by": "str|null",
     "manual_edit_count": "int|null", "moderation_deadline_at": "str|null",
     # Whose material it is, and whether the site is open to it: the console
     # labels the card with the first and draws its buttons from the second
     # (`owner-scoped-desk-v1`).
     "owner": "dict|null", "site_allowed": "bool", "parent_draft_id": "str|null",
+    # The footnotes each edition closes with, for the edit form (`policy-notes-editable-v1`).
+    "policy_notes": "dict",
     "prompt_logs": "list", "publication_id": "int|null", "publication_post_date": "str|null",
     "publication_visibility": "str|null", "regenerate_attempts": "int", "scheduled_post_date": "str|null",
     "scheduled_publish_at": "str|null", "scheduled_publish_at_local": "str|null", "skip_reason": "str|null",
@@ -99,6 +105,8 @@ DRAFT = {
 }
 
 POST = {
+    # The kind of the card's AI disclosure; the page words it (`ai-content-disclosure-v1`).
+    "ai_disclosure": "str|null",
     "body_en": "str|null", "body_ru": "str", "content_provider": "str|null", "draft_id": "str",
     "generated_by": "str|null", "id": "int", "image_provider": "str|null", "image_url": "str|null",
     "post_date": "str", "public_url": "str", "published_at": "str", "source_links": "list",
@@ -112,8 +120,8 @@ DIGEST = {
     "image_guidance": "str|null", "image_inherited_from": "str|null", "image_prompt": "str|null",
     "image_prompt_override": "str|null", "image_prompt_source": "str|null", "image_provider": "str|null",
     "image_url": "str|null", "manual_edit_at": "str|null", "manual_edit_by": "str|null",
-    "manual_edit_count": "int|null", "owner": "dict|null", "post_count": "int", "post_dates": "list",
-    "prompt_logs": "list",
+    "manual_edit_count": "int|null", "owner": "dict|null", "policy_notes": "dict", "post_count": "int",
+    "post_dates": "list", "prompt_logs": "list",
     "site_allowed": "bool", "source_links": "list", "state": "str", "text_guidance": "str|null",
     "title": "str", "title_en": "str|null", "title_ru": "str", "translation_error": "str|null",
     "translation_provider": "str|null", "visibility": "str", "week_key": "str", "window_end": "str",
@@ -180,17 +188,17 @@ def test_usage_report_shapes(desk) -> None:
 
 
 DRAFT_METADATA_KEYS = {
-    "content_model", "content_provider", "feed_en", "feed_ru", "generation_preset",
+    "body_length_json", "content_model", "content_provider", "feed_en", "feed_ru", "generation_preset",
     "generation_preset_id", "gnews_count", "image_model", "image_prompt", "image_prompt_source",
     "image_provider", "pool_en", "pool_ru", "prompt_logs_json", "quota_fallback_reason",
     "quota_ru_percent", "rss_count", "selected_count", "selected_en", "selected_ru",
-    "source_warnings", "topic", "topic_keywords_json", "topic_label", "topic_label_en",
+    "source_digest_json", "source_warnings", "topic", "topic_keywords_json", "topic_label", "topic_label_en",
     "topic_selection_reason", "translation_provider",
 }
 
 
 def test_a_fresh_draft_carries_the_recorded_metadata_keys(service: AINewsService, sample_raw_items) -> None:
-    """`ingest_and_prepare` writes 27 keys into `metadata_json`, all strings; the
+    """`ingest_and_prepare` writes 29 keys into `metadata_json`, all strings; the
     console, the digest builder and the surfaces read them by name. Nothing
     checked the set before, which is what made decomposing that 189-line method
     unsafe (registry N-23, R-41)."""

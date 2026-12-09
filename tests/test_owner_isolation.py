@@ -19,6 +19,8 @@ accident and is unmarked by the commit that earns it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 
 import pytest
@@ -87,6 +89,11 @@ PUBLIC_PATHS = frozenset(
         # The showcase page of a channel and its script (`channel-showcase-v1`).
         "/c",
         "/channel-showcase.js",
+        # The page the crawler's User-Agent names (Discovery v2, step DS-2.3b).
+        "/bot",
+        "/bot/",
+        "/en/bot",
+        "/en/bot/",
     }
 )
 # Global by decision, not by omission: each is either the operations token's
@@ -128,7 +135,7 @@ def classify(method: str, path: str) -> str:
 
 def test_every_route_is_classified() -> None:
     """A route with no kind is a route nobody decided about. The service has
-    171; a new one names its kind in the commit that adds it."""
+    203; a new one names its kind in the commit that adds it."""
 
     settings_free_app = _app()
     unclassified = sorted(
@@ -162,22 +169,37 @@ def test_the_kinds_add_up_to_the_recorded_shape() -> None:
         # `GET /api/public/showcases/{token}` (`channel-showcase-v1`).
         # 55 with the showcase page for local development: `/c`, `/c/`,
         # `/c/{slug}/{token}` and `/channel-showcase.js`.
-        PUBLIC: 55,
+        # 59 with the crawler's page, `/bot` and `/en/bot`, each with and
+        # without the slash (Discovery v2, step DS-2.3b).
+        PUBLIC: 59,
         # `/api/security/*`: the asker's own sessions, password, 2FA, journal.
         ACCOUNT: 12,
         # `/api/admin/*`: accounts, roles, the service-wide session history,
         # and the two money settings (an account's ceiling, the exchange rate).
         # 14 with the three lead routes of `presale-landing-leads-v1`.
         # 16 with reading and flipping the switch of the «Для бизнеса» page.
-        PLATFORM: 16,
+        # 26 with the ten administrator routes of Discovery v2 (step DS-1.7):
+        # the queue, the decisions on a brief and a dispute, modes, the switch,
+        # three journals and the acceptance of a refused synchronisation.
+        # 27 with a publisher's refusal (step DS-2.8): the manual register of the policy.
+        PLATFORM: 27,
         # The price list, the provider catalogue, the ops token's paths, legacy.
         GLOBAL: 12,
         # The desk, digests, settings, surfaces, spend, jobs, pipeline status.
         # 72 with the automation flag of a desk's day, 73 with its budget.
         # 76 with a channel's showcase: read, change, new link (`channel-showcase-v1`).
-        OWNED: 76,
+        # 78 with the feeds of an owner's day, read and replaced by the
+        # administrator through `?owner=` (step DS-0b.1); 79 with the switch of
+        # its AI top-up (step DS-0b.2).
+        # 84 with the owner's routes of Discovery v2 (step DS-1.7): the cabinet,
+        # the versions of a brief, the parse, the save and the dispute.
+        # 90 with the catalogue of a topic's sources (step DS-2.8): read, add,
+        # reject, exclude a site, cancel the exclusion, rebuild -- an owner's
+        # catalogue, the administrator's through `?owner=`.
+        # 93 with the article length range: read, save, reset (`post-body-length-range-v1`).
+        OWNED: 93,
     }
-    assert sum(counted.values()) == 171
+    assert sum(counted.values()) == 203
 
 
 def test_every_owned_route_carries_a_role_gate() -> None:
@@ -303,6 +325,71 @@ def test_the_administrator_reads_a_moderators_desk_by_owner(owners, sample_raw_i
     assert listed[0]["owner"]["login"] == "editor.two"
 
 
+@contextmanager
+def _running_job(service: AINewsService, owner_account_id: str, day: str, draft_id: str) -> Iterator[None]:
+    """A day's generation in progress for `owner_account_id`, opened the way the
+    service opens one: inside the owner's bill, which is where the job learns
+    whose it is (`app/job_progress.py`)."""
+
+    from app.job_progress import STAGES_GENERATE, job_progress, set_result
+    from app.usage_tracking import usage_account
+
+    with usage_account(owner_account_id), job_progress(service.jobs, "generate", day, STAGES_GENERATE):
+        set_result(draft_id=draft_id)
+        yield
+
+
+def test_a_moderator_sees_only_their_own_running_jobs(owners) -> None:
+    """Two owners generate the same day, so both jobs carry the same key."""
+
+    day = "2026-10-12"
+    with _running_job(owners.service, owners.one.account_id, day, "draft-of-one"), _running_job(
+        owners.service, owners.two.account_id, day, "draft-of-two"
+    ):
+        listed = owners.one.client.get("/api/moderation/jobs/active").json()["jobs"]
+        single = owners.one.client.get(f"/api/moderation/jobs/generate/{day}")
+
+    assert [job["result"]["draft_id"] for job in listed] == ["draft-of-one"]
+    assert single.status_code == 200
+    assert single.json()["result"]["draft_id"] == "draft-of-one"
+
+
+def test_a_foreign_job_does_not_exist_for_a_moderator(owners) -> None:
+    day = "2026-10-12"
+    with _running_job(owners.service, owners.two.account_id, day, "draft-of-two"):
+        listed = owners.one.client.get("/api/moderation/jobs/active").json()["jobs"]
+        response = owners.one.client.get(f"/api/moderation/jobs/generate/{day}")
+        posing = owners.one.client.get(
+            "/api/moderation/jobs/active", params={"owner": owners.two.account_id}
+        )
+
+    assert listed == []
+    assert (response.status_code, response.json()["code"]) == (404, "not_found")
+    assert posing.status_code == 404
+
+
+def test_the_administrator_reads_a_moderators_jobs_by_owner(owners) -> None:
+    day = "2026-10-12"
+    with _running_job(owners.service, owners.two.account_id, day, "draft-of-two"):
+        own = owners.admin.client.get("/api/moderation/jobs/active").json()["jobs"]
+        theirs = owners.admin.client.get(
+            "/api/moderation/jobs/active", params={"owner": owners.two.account_id}
+        ).json()["jobs"]
+        everyone = owners.admin.client.get(
+            "/api/moderation/jobs/active", params={"owner": "all"}
+        ).json()["jobs"]
+        single = owners.admin.client.get(
+            f"/api/moderation/jobs/generate/{day}", params={"owner": owners.two.account_id}
+        )
+        not_own = owners.admin.client.get(f"/api/moderation/jobs/generate/{day}")
+
+    assert own == []
+    assert [job["result"]["draft_id"] for job in theirs] == ["draft-of-two"]
+    assert [job["result"]["draft_id"] for job in everyone] == ["draft-of-two"]
+    assert single.status_code == 200
+    assert not_own.status_code == 404
+
+
 def test_publishing_to_the_site_is_the_administrators_alone(owners, sample_raw_items) -> None:
     mine = _draft_of(owners.service, sample_raw_items, owners.one.account_id)
     owners.service.moderate(mine, request_id="approve-own", action="approve", actor="moderator:editor.one")
@@ -399,6 +486,95 @@ def test_the_automation_toggle_belongs_to_the_desk_it_is_sent_from(owners) -> No
     assert switched.json()["daily_schedule_enabled"] is True
     assert owners.one.client.get("/api/moderation/schedule").json()["daily_schedule_enabled"] is True
     assert owners.two.client.get("/api/moderation/schedule").json()["daily_schedule_enabled"] is False
+
+
+FEEDS = ["https://mortgage-news.example/rss"]
+
+
+def test_only_the_administrator_lists_an_owners_feeds(owners) -> None:
+    """The feeds of a day are the administrator's choice for an owner (step
+    DS-0b.1): a moderator is refused on their own desk and on anybody's, and
+    no list changes; the administrator reaches one owner through `?owner=`."""
+
+    for params in ({}, {"owner": owners.one.account_id}, {"owner": owners.two.account_id}):
+        read = owners.one.client.get("/api/moderation/source-feeds", params=params)
+        saved = owners.one.client.post("/api/moderation/source-feeds", json={"feeds": FEEDS}, params=params)
+        assert read.status_code == 403, params
+        assert saved.status_code == 403, params
+        assert saved.json()["detail"] == "administrator role is required"
+    for account_id in (owners.one.account_id, owners.two.account_id, owners.admin.account_id):
+        assert owners.service.editorial_for(account_id).source_feeds == ()
+
+    saved = owners.admin.client.post(
+        "/api/moderation/source-feeds", json={"feeds": FEEDS}, params={"owner": owners.two.account_id}
+    )
+
+    assert saved.status_code == 200
+    assert owners.service.editorial_for(owners.two.account_id).day_feeds == FEEDS
+    # The other moderator's day and the administrator's own are untouched.
+    assert owners.service.editorial_for(owners.one.account_id).source_feeds == ()
+    assert owners.service.editorial_for(owners.admin.account_id).source_feeds == ()
+
+
+def test_only_the_administrator_switches_an_owners_ai_top_up(owners) -> None:
+    """Step DS-0b.2: a moderator cannot give their own day, or anybody's, the
+    top-up with AI material; the administrator switches it for one owner."""
+
+    for params in ({}, {"owner": owners.one.account_id}, {"owner": owners.two.account_id}):
+        refused = owners.one.client.post(
+            "/api/moderation/source-feeds/ai-top-up", json={"enabled": True}, params=params
+        )
+        assert refused.status_code == 403, params
+    assert owners.service.editorial_for(owners.one.account_id).ai_top_up is False
+
+    switched = owners.admin.client.post(
+        "/api/moderation/source-feeds/ai-top-up", json={"enabled": True}, params={"owner": owners.two.account_id}
+    )
+
+    assert switched.status_code == 200
+    assert owners.service.editorial_for(owners.two.account_id).ai_top_up is True
+    assert owners.service.editorial_for(owners.one.account_id).ai_top_up is False
+
+
+def test_the_feeds_of_an_owner_who_does_not_exist_are_not_found(owners) -> None:
+    read = owners.admin.client.get("/api/moderation/source-feeds", params={"owner": "acc-nobody"})
+    saved = owners.admin.client.post(
+        "/api/moderation/source-feeds", json={"feeds": FEEDS}, params={"owner": "acc-nobody"}
+    )
+
+    for response in (read, saved):
+        assert (response.status_code, response.json()["code"]) == (404, "not_found")
+# --- The brief row of the matrix (Discovery v2, step DS-1.7) -------------------
+
+
+def _brief_of(service: AINewsService, owner_account_id: str, slug: str = "housing") -> None:
+    """A version of a brief of that owner, written as `BriefDesk.save` keeps one."""
+
+    with service.db.lock:
+        service.db.conn.execute(
+            "INSERT INTO topic_briefs(account_id, topic_slug, version, level, state, brief_json, origin, created_at,"
+            " created_by, updated_at) VALUES(?, ?, 1, 'topic', 'active', '{}', 'parse', '2026-10-12T00:00:00',"
+            " 'moderator:x', '2026-10-12T00:00:00')",
+            (owner_account_id, slug),
+        )
+        service.db.conn.commit()
+
+
+def test_a_foreign_brief_does_not_exist_and_the_administrator_reads_it_by_owner(owners, settings) -> None:
+    settings.discovery_enabled = True
+    _brief_of(owners.service, owners.one.account_id)
+    path = "/api/moderation/discovery/briefs/housing"
+
+    own = owners.one.client.get(path)
+    foreign = owners.two.client.get(path)
+    posing = owners.two.client.get(path, params={"owner": owners.one.account_id})
+    by_owner = owners.admin.client.get(path, params={"owner": owners.one.account_id})
+    not_own = owners.admin.client.get(path)
+
+    assert own.status_code == 200 and own.json()["topic_slug"] == "housing"
+    for response in (foreign, posing, not_own):
+        assert (response.status_code, response.json()["code"]) == (404, "not_found")
+    assert by_owner.status_code == 200 and by_owner.json()["history"][0]["version"] == 1
 
 
 # --- The digest row of the matrix ----------------------------------------------

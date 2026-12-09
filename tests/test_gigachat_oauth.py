@@ -79,6 +79,15 @@ def test_gigachat_chat_opts_into_the_tls_retry(monkeypatch) -> None:
     assert captured["authorization"] == "Bearer tok"
 
 
+def test_the_default_addresses_are_the_unified_api_and_sber_oauth() -> None:
+    # The code defaults, not an environment: since 2026-07-17 chat and models
+    # live on api.giga.chat, and the token still comes from ngw (step DS-0.10).
+    fields = Settings.model_fields
+    assert fields["gigachat_base_url"].default == "https://api.giga.chat/v1/chat/completions"
+    assert fields["gigachat_models_url"].default == "https://api.giga.chat/v1/models"
+    assert fields["gigachat_oauth_url"].default == "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+
+
 def test_deepseek_chat_stays_fail_closed_on_tls(monkeypatch) -> None:
     generator = ContentGenerator(
         settings=Settings(

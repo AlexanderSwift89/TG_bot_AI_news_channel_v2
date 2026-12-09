@@ -1,0 +1,19 @@
+{
+  "topic_id": "llm_and_agents",
+  "day": "2026-10-05",
+  "protocol_version": "fixture-v0",
+  "items": [
+    {"canonical_url": "https://tech-daily.example/news/sber-agent-analytics", "title": "Сбер выпустил ИИ-агент для аналитиков данных", "relevance": 2, "story_id": "s1", "fresh": true, "source_quality": 3, "policy_flag": "none", "lang": "ru", "labeler": "human:fixture-a", "comment": "synthetic"},
+    {"canonical_url": "https://ai-wire.example/2026/10/openai-agent-toolkit", "title": "OpenAI ships an agent toolkit for enterprise copilots", "relevance": 2, "story_id": "s2", "fresh": true, "source_quality": 3, "policy_flag": "none", "lang": "en", "labeler": "human:fixture-a", "comment": "synthetic"},
+    {"canonical_url": "https://dev-news.example/articles/open-copilot-python", "title": "Вышел открытый copilot для разработчиков на Python", "relevance": 2, "story_id": "s3", "fresh": true, "source_quality": 2, "policy_flag": "none", "lang": "ru", "labeler": "human:fixture-a", "comment": "synthetic"},
+    {"canonical_url": "https://dev-blog.example/openai-agent-toolkit-explained", "title": "OpenAI agent toolkit: what changes for developers", "relevance": 1, "story_id": "s2", "fresh": true, "source_quality": 2, "policy_flag": "none", "lang": "en", "labeler": "human:fixture-a", "comment": "synthetic: second item of story s2"},
+    {"canonical_url": "https://edu-portal.example/guides/prompt-practice", "title": "Как писать промпт для языковой модели: практикум", "relevance": 1, "story_id": "s4", "fresh": true, "source_quality": 1, "policy_flag": "none", "lang": "ru", "labeler": "human:fixture-a", "comment": "synthetic"},
+    {"canonical_url": "https://mirror-news.example/copy/open-copilot-python", "title": "Вышел открытый copilot для разработчиков на Python", "relevance": 1, "story_id": "s3", "fresh": true, "source_quality": 1, "policy_flag": "none", "lang": "ru", "labeler": "human:fixture-a", "comment": "synthetic: reprint"},
+    {"canonical_url": "https://biz-wire.example/survey-gpt-support", "title": "Survey: GPT-based support agents cut costs by a third", "relevance": 1, "story_id": "s5", "fresh": true, "source_quality": 2, "policy_flag": "none", "lang": "en", "labeler": "human:fixture-a", "comment": "synthetic"},
+    {"canonical_url": "https://finance-daily.example/mortgage-rates-up", "title": "Ипотека подорожала: банки подняли ставки", "relevance": 0, "story_id": null, "fresh": true, "source_quality": 2, "policy_flag": "none", "lang": "ru", "labeler": "human:fixture-a", "comment": "synthetic: off topic"},
+    {"canonical_url": "https://sport-wire.example/derby-draw", "title": "Football: the derby ends in a draw", "relevance": 0, "story_id": null, "fresh": true, "source_quality": 2, "policy_flag": "none", "lang": "en", "labeler": "human:fixture-a", "comment": "synthetic: off topic"},
+    {"canonical_url": "https://science-news.example/neural-jobs", "title": "Нейросети меняют рынок труда: исследование", "relevance": 1, "story_id": "s6", "fresh": true, "source_quality": 2, "policy_flag": "none", "lang": "ru", "labeler": "human:fixture-a", "comment": "synthetic"},
+    {"canonical_url": "https://ai-wire.example/2026/10/claude-prompt-caching", "title": "Claude adds prompt caching for long documents", "relevance": 1, "story_id": "s7", "fresh": false, "source_quality": 3, "policy_flag": "none", "lang": "en", "labeler": "human:fixture-a", "comment": "synthetic: outside the 48 h window"},
+    {"canonical_url": "https://research-wire.example/agents-benchmark", "title": "Anthropic and OpenAI agents compared on a new benchmark", "relevance": 2, "story_id": "s8", "fresh": true, "source_quality": 3, "policy_flag": "none", "lang": "en", "labeler": "human:fixture-a", "comment": "synthetic"}
+  ]
+}

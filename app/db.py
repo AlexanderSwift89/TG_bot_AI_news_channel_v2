@@ -21,7 +21,72 @@ LockedMethod = TypeVar("LockedMethod", bound=Callable[..., Any])
 # Per-thread depth of `db.lock` (here) and of the service's generator lock
 # (`app.service.generating`), so a generation *starting* under `db.lock` can be
 # told from a nested call and refused: the lock order is generator -> database.
+# The locks of the two database files count their holds here too (`_FileLock`).
 lock_state = threading.local()
+
+# The type of a re-entrant lock: what `threading.RLock()` returns.
+_RLock = type(threading.RLock())
+
+
+class _FileLock(_RLock):
+    """The re-entrant lock of one SQLite file, never taken under the other file's lock.
+
+    Two files, two connections, two locks (ADR-D03): `data/service.sqlite3`
+    behind `db.lock`, the search file of Discovery v2 behind its own
+    (`app/discovery/store.py`). Nested, they are the deadlock of two threads
+    that take them in opposite orders -- and a long write to the search file
+    would stop every reader of the main one. So neither is taken while the
+    thread holds the other: each counts its holds per thread in `lock_state`
+    and refuses while the other's count is not zero, after the pattern of
+    `generating`. Counted in the lock rather than in a decorator, so a plain
+    `with db.lock` is held to it as well. A subclass of the `RLock` type:
+    `with`, `acquire(timeout=...)` and `_is_owned` -- what the guard of
+    `app/discovery/paid.py` asks -- work as they did.
+    """
+
+    _holds = ""
+    _other_holds = ""
+    _name = ""
+    _other_name = ""
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if getattr(lock_state, self._other_holds, 0) > 0:
+            raise RuntimeError(
+                f"{self._name} must not be taken under {self._other_name}: "
+                "the locks of the two database files never nest (ADR-D03)"
+            )
+        acquired = super().acquire(blocking, timeout)
+        if acquired:
+            setattr(lock_state, self._holds, getattr(lock_state, self._holds, 0) + 1)
+        return acquired
+
+    def release(self) -> None:
+        super().release()
+        setattr(lock_state, self._holds, getattr(lock_state, self._holds, 0) - 1)
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.release()
+
+
+class DatabaseLock(_FileLock):
+    """`db.lock`: the main database's lock, refused under the search file's."""
+
+    _holds = "db_holds"
+    _other_holds = "store_holds"
+    _name = "db.lock"
+    _other_name = "the search file's lock"
+
+
+class StoreLock(_FileLock):
+    """The search file's lock (`app/discovery/store.py`), refused under `db.lock`."""
+
+    _holds = "store_holds"
+    _other_holds = "db_holds"
+    _name = "the search file's lock"
+    _other_name = "db.lock"
 
 
 def synchronized(method: LockedMethod) -> LockedMethod:
@@ -151,7 +216,7 @@ def generating(method: LockedMethod) -> LockedMethod:
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
-        self.lock = threading.RLock()
+        self.lock = DatabaseLock()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         # One connection serves every worker thread, and not every reader holds
         # `lock` (most of the accounts module does not). The module's cache of
@@ -637,6 +702,432 @@ class Database:
               rates_found INTEGER NOT NULL DEFAULT 0,
               rates_added INTEGER NOT NULL DEFAULT 0
             );
+
+            -- Discovery v2, schema S1: the topic policy and the brief (step
+            -- DS-1.1 of docs/discovery/stage2/plan.md, change topic-policy-v1).
+            -- Six additive tables, like `leads`: no MIGRATIONS step,
+            -- user_version stays 4, and an older image simply never looks at
+            -- them. No FOREIGN KEY, as nowhere in this file: the connection
+            -- never turns `PRAGMA foreign_keys` on, so a REFERENCES clause would
+            -- be a promise nothing keeps -- and the journals must outlive what
+            -- they point at (a decision is kept twelve months, a run ninety
+            -- days, a topic's versions for good). The journals with a retention
+            -- have an AUTOINCREMENT id: the counters act of the next release
+            -- reads their growth from `sqlite_sequence`, which a purge does not
+            -- lower (plan §4).
+
+            -- The brief of a topic, one row per saved version (change
+            -- topic-brief-v1; the fields B1-B24 of
+            -- docs/discovery/12-topic-intake-ux.md travel in `brief_json`).
+            -- Here and not in the topic plan: `validate_plan_payload` drops the
+            -- keys it does not know (app/topic_plan.py), and saving a plan must
+            -- neither lose nor change a brief. A verdict belongs to a version
+            -- (POL-05), so an edit is a new row, never a rewrite of
+            -- `brief_json`; rows are never deleted -- a renamed or removed topic
+            -- keeps its versions as history.
+            --
+            -- `level` is 'niche' (one per owner, filed under a slug the rubric
+            -- pattern `^[a-z0-9_]{2,40}$` cannot produce) or 'topic'. `state`
+            -- is B19: 'pending_approval', 'needs_changes', 'rejected', 'active',
+            -- 'superseded' (an older version once a newer one is in force) or
+            -- 'stopped' (forbidden after a new policy version, POL-07). One
+            -- version per topic at most is 'active' -- the one in force, which
+            -- an edit awaiting a decision does not displace (K10 proposes that
+            -- the approved version keeps going out meanwhile) -- and the
+            -- partial unique index below holds that.
+            -- `tier`, `verdict`, `primary_code` and `codes_json` are the
+            -- policy's answer for this version under `policy_version`, the
+            -- catalogue's POLICY_VERSION (app/discovery/policy); NULL means
+            -- never classified, and an answer under another version than the
+            -- running one is stale: no external request goes out on it (I-D4).
+            -- `conditions_json` -- the approval conditions in force, catalogue
+            -- codes the code executes; `approved_*` -- who approved, when, and
+            -- under which policy version. `origin` -- how the version came to
+            -- be: 'parse', 'edit', 'restore', or 'backfill' (the one brief the
+            -- platform pays for an existing topic, R-D23).
+            CREATE TABLE IF NOT EXISTS topic_briefs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT NOT NULL,
+              topic_slug TEXT NOT NULL,
+              version INTEGER NOT NULL,
+              level TEXT NOT NULL DEFAULT 'topic',
+              state TEXT NOT NULL,
+              tier TEXT,
+              verdict TEXT,
+              primary_code TEXT,
+              codes_json TEXT NOT NULL DEFAULT '[]',
+              policy_version INTEGER,
+              conditions_json TEXT NOT NULL DEFAULT '[]',
+              approved_by TEXT,
+              approved_at TEXT,
+              approved_policy_version INTEGER,
+              brief_json TEXT NOT NULL,
+              origin TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              created_by TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              updated_by TEXT,
+              UNIQUE(account_id, topic_slug, version)
+            );
+
+            -- The sources level S excludes (docs/discovery/07-topic-policy.md
+            -- §7.2): a domain or a URL prefix in `address`, from a register or
+            -- the administrator's manual list. A platform is excluded by
+            -- prefix, never whole (`t.me/...`, `habr.com/...`). Synchronisation
+            -- rewrites a register's rows: an entry gone from the register turns
+            -- 'removed' with its moment, so a domain's history outlives the
+            -- register's page. The same domain in two registers is two rows --
+            -- leaving one does not readmit it. Only the name, the reference and
+            -- the dates of an entry are imported: never a TIN, a SNILS, a date
+            -- of birth or bank details, which the registers carry (152-FZ,
+            -- minimisation).
+            CREATE TABLE IF NOT EXISTS policy_denylist (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              address TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              register TEXT NOT NULL,
+              entry_ref TEXT,
+              entry_name TEXT,
+              source_url TEXT,
+              status TEXT NOT NULL DEFAULT 'active',
+              added_at TEXT NOT NULL,
+              added_by TEXT NOT NULL,
+              removed_at TEXT,
+              removed_by TEXT,
+              note TEXT,
+              UNIQUE(address, kind, register)
+            );
+
+            -- The names of the registers (07 §6, §7.1): organisations and
+            -- people for the footnotes of level P and the stop list of gate Q3,
+            -- and the titles of the federal list of extremist materials, which
+            -- serve as a ban only (Q3(b), Q6) and never become a query. One row
+            -- per form of a name -- as the register writes it, an alias, a
+            -- transliteration -- so a lookup is by `normalized`, the matching
+            -- key the code writes. `mark_kind` is the footnote an entry needs
+            -- ('extremist', 'liquidated', 'terrorist', 'foreign_agent',
+            -- 'undesirable'; NULL for a title). Synchronisation rewrites a
+            -- register's rows as it does the denylist's. No TIN, no SNILS, no
+            -- date of birth: the register of foreign agents carries them, and a
+            -- footnote needs a name, not an identity.
+            CREATE TABLE IF NOT EXISTS policy_names (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              register TEXT NOT NULL,
+              entry_ref TEXT NOT NULL,
+              entity_kind TEXT NOT NULL,
+              name TEXT NOT NULL,
+              normalized TEXT NOT NULL,
+              form TEXT NOT NULL DEFAULT 'register',
+              mark_kind TEXT,
+              included_on TEXT,
+              excluded_on TEXT,
+              status TEXT NOT NULL DEFAULT 'active',
+              added_at TEXT NOT NULL,
+              added_by TEXT NOT NULL,
+              removed_at TEXT,
+              UNIQUE(register, entry_ref, normalized)
+            );
+
+            -- One row per synchronisation of a register (07 §7.2, I-D11): what
+            -- was read, whether it was applied, and the diff the administrator
+            -- gets by mail. 'refused' is the guard -- an empty or sharply shrunk
+            -- list is not applied and the previous one stays in force. The
+            -- newest successful row of a mandatory register is its freshness:
+            -- none for 72 hours closes search, the loading of pages and the
+            -- polling of feeds. Kept 90 days.
+            CREATE TABLE IF NOT EXISTS policy_sync_runs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              register TEXT NOT NULL,
+              started_at TEXT NOT NULL,
+              finished_at TEXT,
+              status TEXT NOT NULL,
+              source_url TEXT,
+              source_updated_at TEXT,
+              content_sha256 TEXT,
+              entries_read INTEGER,
+              entries_in_force INTEGER,
+              added INTEGER,
+              removed INTEGER,
+              diff_json TEXT NOT NULL DEFAULT '{}',
+              error TEXT,
+              notified_at TEXT
+            );
+
+            -- The journal of decisions on topics (07 §1.7, POL-01..POL-10):
+            -- every verdict of level T with its votes and dictionary hits, every
+            -- decision of the administrator, every dispute; kept twelve months.
+            -- Appended, never rewritten, with the one exception the policy
+            -- makes: `input_text`, the raw input of a topic that was refused and
+            -- so never saved, is cleared after 90 days, and the category, the
+            -- codes and `input_sha256` stay (POL-03). `decision_id` is the
+            -- number a refusal shows for a dispute; `refers_to` -- the decision
+            -- this one answers (a review of a dispute, a dispute of a refusal).
+            -- The votes, the dictionary hits and the `rationale_admin` inside
+            -- `votes_json` are the administrator's: a moderator is shown a
+            -- category and a reason text (topic-brief-v1).
+            CREATE TABLE IF NOT EXISTS policy_decisions (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              decision_id TEXT NOT NULL UNIQUE,
+              created_at TEXT NOT NULL,
+              account_id TEXT NOT NULL,
+              topic_slug TEXT,
+              brief_version INTEGER,
+              kind TEXT NOT NULL,
+              trigger TEXT,
+              policy_version INTEGER NOT NULL,
+              tier TEXT,
+              primary_code TEXT,
+              codes_json TEXT NOT NULL DEFAULT '[]',
+              outcome TEXT NOT NULL,
+              votes_json TEXT NOT NULL DEFAULT '[]',
+              dictionary_json TEXT NOT NULL DEFAULT '[]',
+              conditions_json TEXT NOT NULL DEFAULT '[]',
+              actor TEXT NOT NULL,
+              comment TEXT,
+              refers_to TEXT,
+              input_sha256 TEXT,
+              input_text TEXT
+            );
+
+            -- The journal of the open web (07 §5.4, R-D42, ADR-D03 item 8): one
+            -- row per search query -- the Search API, Wordstat, and the GNews
+            -- query of v1 behind the Q gates (R-D19) -- and one per page load,
+            -- with the decisions of the gates. It is the evidence under article
+            -- 13.53 of the Code of Administrative Offences that nothing was
+            -- searched for on purpose, which is why it lives in this file,
+            -- inside the backup, and is never aggregated: twelve months, for the
+            -- administrator only. Feed polls, robots.txt and catalogue probes go
+            -- to `fetch_log` of the search file instead (ADR-D03).
+            --
+            -- What a row holds and what it never holds: the owner's id and the
+            -- versions of the brief and the policy, never the brief; the query
+            -- as it was sent or refused, because the query is the evidence;
+            -- for a page, `url_sha256` and never the URL -- a page dropped at
+            -- Q8 leaves its hash and category (07 §5.3). `gates_json` -- each
+            -- gate that ran and its answer; `gate_mode` -- 'enforce', or 'log'
+            -- for the GNews queries before their dry run. Nothing here reaches
+            -- /readyz or a job's error (I-D12).
+            CREATE TABLE IF NOT EXISTS discovery_queries (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              created_at TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              channel TEXT NOT NULL,
+              purpose TEXT NOT NULL,
+              account_id TEXT NOT NULL,
+              topic_slug TEXT,
+              brief_version INTEGER,
+              policy_version INTEGER NOT NULL,
+              run_id TEXT,
+              operation_id TEXT,
+              query_text TEXT,
+              params_json TEXT NOT NULL DEFAULT '{}',
+              url_sha256 TEXT,
+              gate_mode TEXT NOT NULL DEFAULT 'enforce',
+              gates_json TEXT NOT NULL DEFAULT '{}',
+              outcome TEXT NOT NULL,
+              results INTEGER,
+              dropped INTEGER,
+              http_status INTEGER,
+              robots TEXT,
+              material TEXT,
+              error TEXT
+            );
+
+            -- Discovery v2, schema S2: the catalogue and the runs (step
+            -- DS-2.1a of docs/discovery/stage2/plan.md, change
+            -- discovery-retrieval-v1). Four additive tables, like S1: no
+            -- MIGRATIONS step, user_version stays 4, no FOREIGN KEY. What a run
+            -- finds -- candidates, texts, vectors, stories, the caches of
+            -- feeds and robots.txt -- is not here but in the search file,
+            -- data/discovery.sqlite3, outside the backup (ADR-D03). This file
+            -- keeps what has to outlive that one: whose sources a topic has,
+            -- which runs there were and who paid for them, which operations
+            -- were paid for, how much of an owner's day is spent.
+
+            -- The catalogue of a topic's sources (step 2.8, decision R-D39):
+            -- one row per address, per owner and topic -- a site or a
+            -- section, with the feed found for it or without one, and then
+            -- searched with `site:`. `kind` -- what the row is: 'catalog' (a
+            -- source of the topic), 'excluded' (a site the owner excluded,
+            -- B13: nothing of it is fetched or kept for the topic; filed under
+            -- the niche's slug, it is excluded from every topic of the niche)
+            -- or 'off_catalog' (a site a run found outside the catalogue, which
+            -- the desk offers to add, step 4.2). `state` -- the catalogue's
+            -- machine, its names step 2.8's; `checked_at`, `next_check_at`,
+            -- `failures` and `error` (a code) are its schedule. `origin` --
+            -- where the source came from: the brief's examples (B12), the
+            -- domains of the topic's search, a model's suggestion, the owner.
+            -- `title` and `why` are what the window shows (step 2.10): the
+            -- site's name is a string of the open web, printed as text.
+            -- `tier` -- B12's tier, 1-3; `brief_version` -- the version the
+            -- source was found or checked for: a catalogue is rebuilt when the
+            -- brief's sources, geography, languages or breadth change (R-D21).
+            -- `feed_status` and `feed_last_entry_at` -- what the polls of the
+            -- feed say (a feed silent for 14 days is failing); the polls
+            -- themselves go to the search file's `fetch_log`. Kept for good:
+            -- the owner removes their own sources, so the counters act of the
+            -- next release counts the table among the counters the service
+            -- lowers itself, and each addition and removal leaves an event in
+            -- the security journal to explain a lower count (plan §4).
+            CREATE TABLE IF NOT EXISTS owner_sources (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT NOT NULL,
+              topic_slug TEXT NOT NULL,
+              url TEXT NOT NULL,
+              host TEXT NOT NULL,
+              kind TEXT NOT NULL DEFAULT 'catalog',
+              state TEXT NOT NULL,
+              origin TEXT NOT NULL,
+              title TEXT,
+              why TEXT,
+              tier INTEGER,
+              language TEXT,
+              feed_url TEXT,
+              feed_kind TEXT,
+              feed_status TEXT,
+              feed_last_entry_at TEXT,
+              brief_version INTEGER,
+              checked_at TEXT,
+              next_check_at TEXT,
+              failures INTEGER NOT NULL DEFAULT 0,
+              error TEXT,
+              added_at TEXT NOT NULL,
+              added_by TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              updated_by TEXT,
+              UNIQUE(account_id, topic_slug, url)
+            );
+
+            -- A run of a day (step 2.9, ADR-D01 item 2): one owner's topic
+            -- for one post date, under one version of its brief and of the
+            -- policy; `attempt` grows with «Искать заново». `run_id`, a UUID4,
+            -- is the only key the pool in the search file carries, and a pool
+            -- is handed out only once the run here names the same owner
+            -- (ADR-D03 items 4-5): a database restored from a copy cannot hand
+            -- anybody a pool that is not theirs, and a pool without its run is
+            -- an orphan the retention drops. `payer_account_id` and `mode` are
+            -- fixed when the run is claimed, by the owner's effective mode
+            -- then -- the platform pays in the shadow, the owner in `live` --
+            -- and every step of the run bills them, whatever the mode becomes
+            -- meanwhile (ADR-D02 item 4); the day's limits are the owner's,
+            -- never the payer's (I-D6). `submit_at`, `cutoff_at` and
+            -- `generate_at` -- S = G - 60, G - 10 and G, in UTC, so the job
+            -- finds what is due by an index rather than by a calendar per
+            -- owner. `claimed_at` and `lease_until` -- the lease: a run whose
+            -- lease ran out, a restart, goes on from its operations and never
+            -- sends a request again (I-D9). `state` -- the run's machine, its
+            -- names step 2.9's; the cutoff leaves 'ready' or 'partial', and
+            -- only after its pool is committed in the search file (ADR-D03
+            -- item 4). `params_json` -- what the run was asked (the channel
+            -- mix, k, the window); `counters_json` -- what it did, in numbers;
+            -- `cost_rub_micros` -- the snapshot of its accumulated cost, the
+            -- ledger's rows of owner kind 'discovery_run' (ADR-D02 item 5);
+            -- `reason` and `trace_json` -- codes, never a brief, a query or an
+            -- address (I-D12). Kept 90 days.
+            CREATE TABLE IF NOT EXISTS discovery_runs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              run_id TEXT NOT NULL UNIQUE,
+              account_id TEXT NOT NULL,
+              payer_account_id TEXT NOT NULL,
+              mode TEXT NOT NULL,
+              post_date TEXT NOT NULL,
+              topic_slug TEXT NOT NULL,
+              brief_version INTEGER NOT NULL,
+              policy_version INTEGER NOT NULL,
+              attempt INTEGER NOT NULL DEFAULT 1,
+              trigger TEXT NOT NULL DEFAULT 'schedule',
+              state TEXT NOT NULL,
+              submit_at TEXT,
+              cutoff_at TEXT,
+              generate_at TEXT,
+              claimed_at TEXT,
+              lease_until TEXT,
+              params_json TEXT NOT NULL DEFAULT '{}',
+              counters_json TEXT NOT NULL DEFAULT '{}',
+              cost_rub_micros INTEGER,
+              reason TEXT,
+              trace_json TEXT NOT NULL DEFAULT '[]',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              finished_at TEXT,
+              UNIQUE(account_id, post_date, topic_slug, brief_version, attempt)
+            );
+
+            -- One row per deferred operation of the Search API, the thing that
+            -- is paid for (I-D9, ADR-D04 item 5). Written in 'submitting'
+            -- *before* the request leaves -- the default, so a writer cannot
+            -- forget it -- and given the provider's `operation_id` the moment
+            -- the answer comes. A row a restart finds without one becomes
+            -- 'unknown' and is never sent again: the request may have been
+            -- paid for, and the reconciliation with the bill shows a lost one,
+            -- where a second request would only pay twice; for the same reason
+            -- its reservation of the owner's day stays spent (I-D6). SQLite
+            -- lets NULLs share a UNIQUE column, so the requests of a run wait
+            -- side by side without an id, and an id, once set, is one
+            -- operation's. `purpose` -- a day's run ('run', with its `run_id`),
+            -- a catalogue being built ('catalog'), a preview ('preview');
+            -- `account_id` -- whose material and whose limits;
+            -- `payer_account_id` -- whose bill: the poll runs in a paid context
+            -- on that account (clarification U-9). `brief_version` and
+            -- `policy_version` -- what every poll checks the topic against
+            -- first: the operation of a topic that is no longer allowed is
+            -- closed with its results unread (I-D4). `query_id` -- the row of
+            -- `discovery_queries` with the query as sent and its gates; the
+            -- text of a query lives there and nowhere else. `submitted_at` is
+            -- the answer with the id, the moment the ledger bills; `ready_at`,
+            -- the operation done, which the latency gate G-S3 measures;
+            -- `next_poll_at` and `polls`, the schedule of the polls, which cost
+            -- nothing; `reason`, a code. Kept 90 days.
+            CREATE TABLE IF NOT EXISTS discovery_operations (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              operation_id TEXT UNIQUE,
+              purpose TEXT NOT NULL,
+              run_id TEXT,
+              account_id TEXT NOT NULL,
+              payer_account_id TEXT NOT NULL,
+              topic_slug TEXT,
+              brief_version INTEGER,
+              policy_version INTEGER NOT NULL,
+              query_id INTEGER,
+              state TEXT NOT NULL DEFAULT 'submitting',
+              created_at TEXT NOT NULL,
+              submitted_at TEXT,
+              next_poll_at TEXT,
+              polls INTEGER NOT NULL DEFAULT 0,
+              ready_at TEXT,
+              closed_at TEXT,
+              results INTEGER,
+              reason TEXT,
+              updated_at TEXT NOT NULL
+            );
+
+            -- An owner's day counters of v2 (I-D6, decision R-D21): one row per
+            -- owner, local day of the service, mode, kind and topic. `kind` is
+            -- what is counted: a Search API request, a Wordstat request, a
+            -- preview, a parse of a brief, a rebuild of a catalogue...; `mode`
+            -- is 'all' for every one of the kind and 'sync' for the synchronous
+            -- among them, each with a limit of its own (150 requests a day, 30
+            -- of them synchronous); `topic_slug` names the topic of a limit
+            -- per topic (two rebuilds of a catalogue a day), '' the owner's.
+            -- The owner is the material's, never the payer: a shadow run the
+            -- platform pays for spends its owner's day. `used` is reserved
+            -- under `db.lock` before a request leaves, by one conditional
+            -- UPDATE (`used + n <= cap`), so of two threads racing for the last
+            -- unit one passes; it goes back down only for a request that
+            -- certainly never reached the provider, and `returned` counts
+            -- those. Kept 30 days; a new day is a new row, so the counters act
+            -- never preserves the table (plan §4).
+            CREATE TABLE IF NOT EXISTS discovery_quota_days (
+              account_id TEXT NOT NULL,
+              local_day TEXT NOT NULL,
+              mode TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              topic_slug TEXT NOT NULL DEFAULT '',
+              used INTEGER NOT NULL DEFAULT 0,
+              returned INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT NOT NULL,
+              PRIMARY KEY(account_id, local_day, mode, kind, topic_slug)
+            );
             """
         )
         # `body_en` is nullable on purpose: legacy rows created before the
@@ -689,6 +1180,16 @@ class Database:
         # `generation_usage.cost_micros`, so the budget and the ledger are
         # compared without a float in between.
         self._ensure_column("moderator_accounts", "monthly_budget_rub_micros", "INTEGER")
+        # The consent to the privacy policy an account was created with: the
+        # edition of `/privacy/` it was given to and the moment
+        # (`registration-consent-v1`). The operator has to be able to prove
+        # the consent the processing rests on for as long as the account lives;
+        # the security journal names the edition too, but the journal is
+        # purged after its retention. Columns rather than a table, like the
+        # access request: one consent in force per person. NULL on an account
+        # made before the console asked for it.
+        self._ensure_column("moderator_accounts", "privacy_consent_version", "TEXT")
+        self._ensure_column("moderator_accounts", "privacy_consent_at", "TEXT")
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_published_posts_date_visibility "
             "ON published_posts(post_date, visibility)"
@@ -853,6 +1354,120 @@ class Database:
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_weekly_summaries_owner_week "
             "ON weekly_summaries(owner_account_id, week_key)"
         )
+        # Schema S1 of Discovery v2 (the tables above). A topic has one version
+        # in force at most: a second 'active' row would let an edit awaiting
+        # approval go out beside the approved version, so the database refuses
+        # it rather than leave the choice to whichever reader comes first.
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_topic_briefs_in_force "
+            "ON topic_briefs(account_id, topic_slug) WHERE state = 'active'"
+        )
+        # The administrator's queue -- the topics awaiting approval, across
+        # owners, oldest first.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_topic_briefs_state "
+            "ON topic_briefs(state, created_at)"
+        )
+        # Level S asks "is this address excluded" per candidate, which the
+        # UNIQUE constraint serves (address first); synchronisation diffs a
+        # register's entries in force against the list it has just read.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_denylist_register "
+            "ON policy_denylist(register, status)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_names_normalized "
+            "ON policy_names(normalized)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_names_register "
+            "ON policy_names(register, status)"
+        )
+        # Freshness is the newest successful run of each register (I-D11);
+        # the purge drops runs older than 90 days by their start.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_sync_runs_register "
+            "ON policy_sync_runs(register, finished_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_sync_runs_started "
+            "ON policy_sync_runs(started_at)"
+        )
+        # The two journals are read by owner and topic -- a topic's history, a
+        # day's refusals of one owner (POL-08), a month's disputes (POL-06), a
+        # brief's queries -- and purged by age; the query journal is also read
+        # by run, the trace of a day's search.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_decisions_owner "
+            "ON policy_decisions(account_id, topic_slug, created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_policy_decisions_created "
+            "ON policy_decisions(created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_queries_owner "
+            "ON discovery_queries(account_id, topic_slug, created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_queries_created "
+            "ON discovery_queries(created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_queries_run "
+            "ON discovery_queries(run_id)"
+        )
+        # Schema S2 (the tables above). The catalogue is read by owner and
+        # topic -- the window, a run's sources -- and asked by host whether a
+        # site is excluded; its machine looks for the checks that are due
+        # across owners; a feed in two catalogues is polled once for both.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_owner_sources_topic "
+            "ON owner_sources(account_id, topic_slug, kind, state)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_owner_sources_host "
+            "ON owner_sources(account_id, host)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_owner_sources_due "
+            "ON owner_sources(state, next_check_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_owner_sources_feed "
+            "ON owner_sources(feed_url)"
+        )
+        # The job finds the runs due for their submission and for their cutoff
+        # by state and moment; the desk and the tick find an owner's day by the
+        # UNIQUE key; the purge drops runs, operations and day counters by age.
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_runs_submit "
+            "ON discovery_runs(state, submit_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_runs_cutoff "
+            "ON discovery_runs(state, cutoff_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_runs_created "
+            "ON discovery_runs(created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_operations_due "
+            "ON discovery_operations(state, next_poll_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_operations_run "
+            "ON discovery_operations(run_id)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_operations_created "
+            "ON discovery_operations(created_at)"
+        )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_discovery_quota_days_day "
+            "ON discovery_quota_days(local_day)"
+        )
         self.conn.commit()
         self._ensure_column("usage_rates", "created_by", "TEXT")
 
@@ -939,6 +1554,8 @@ class Database:
             "access_requested_at",
             "access_request_note",
             "monthly_budget_rub_micros",
+            "privacy_consent_version",
+            "privacy_consent_at",
         }
     )
 
@@ -969,16 +1586,22 @@ class Database:
         display_name: str | None = None,
         status: str = "active",
         created_by: str | None = None,
+        privacy_consent_version: str | None = None,
+        privacy_consent_at: str | None = None,
     ) -> None:
+        # The consent travels in the same INSERT as the account: an account
+        # that exists without the consent it was created with is the gap
+        # `registration-consent-v1` closes.
         with self.lock:
             now = utc_now_naive().isoformat()
             self.conn.execute(
                 """
                 INSERT INTO moderator_accounts(
                   account_id, login, role, password_hash, email, email_verified_at,
-                  display_name, status, login_2fa_enabled, created_at, created_by, updated_at
+                  display_name, status, login_2fa_enabled, created_at, created_by, updated_at,
+                  privacy_consent_version, privacy_consent_at
                 )
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     account_id,
@@ -992,6 +1615,8 @@ class Database:
                     now,
                     created_by,
                     now,
+                    privacy_consent_version,
+                    privacy_consent_at,
                 ),
             )
             self.conn.commit()
@@ -2382,7 +3007,12 @@ class Database:
         return int(cursor.lastrowid or 0)
 
     def reprice_usage(self, from_day: str, to_day: str) -> int:
-        """Recompute cost from stored tokens for every row in the day range."""
+        """Recompute cost from stored counts for every row in the day range.
+
+        `cost_for` reads what the counts are -- tokens, images, requests -- from
+        the row's (provider, model), so a search is repriced per request and an
+        embeddings batch by its input tokens, with no column to consult.
+        """
 
         rows = self.conn.execute(
             """
@@ -2433,6 +3063,9 @@ class Database:
         generated -- the two differ whenever the scheduler or an administrator
         works on somebody's else's day, and the bill follows the material
         (`docs/platform/adr/ADR-001-owner-is-account.md`).
+
+        `units` is summed as it is: images for one pair, requests for another.
+        The report reads which from the pair (`app/usage_pricing.price_form`).
         """
 
         query = """
@@ -2443,7 +3076,7 @@ class Database:
                    SUM(COALESCE(input_tokens, 0)) AS input_tokens,
                    SUM(COALESCE(input_cached_tokens, 0)) AS input_cached_tokens,
                    SUM(COALESCE(output_tokens, 0)) AS output_tokens,
-                   SUM(units) AS images
+                   SUM(units) AS units
             FROM generation_usage
             WHERE created_at >= ? AND created_at < ?
         """
@@ -2482,7 +3115,7 @@ class Database:
     def usage_unpriced(
         self, from_at: str, to_at: str, actor: str | None = None, account_id: str | None = None
     ) -> list[sqlite3.Row]:
-        """Successful calls in a UTC range that have tokens or images but no cost.
+        """Successful calls in a UTC range that have no cost, whatever they counted.
 
         The rows the tab marks "no rate"; the report works out from the price
         list why each one could not be priced, so the badge can say what to add.

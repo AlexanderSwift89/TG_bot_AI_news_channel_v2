@@ -63,6 +63,9 @@ PAGES: dict[str, str] = {
     "en/business": "business/index.html",
     "privacy": "privacy/index.html",
     "en/privacy": "privacy/index.html",
+    # The page of the crawler of Discovery v2, which its User-Agent names.
+    "bot": "bot/index.html",
+    "en/bot": "bot/index.html",
     "c": "c/index.html",
 }
 
@@ -176,5 +179,13 @@ def readiness(
     # status stays "ok" for the same reason; the marks of the background jobs
     # are for an external probe to read -- a job whose `last_finished_at` is
     # far behind its `last_started_at` is hung, one whose marks are old is dead.
+    # Anyone can read this route, so a mark is a time, a number or the class
+    # of a failure, never the text of an exception (`PeriodicJob`).
+    #
+    # `registers` -- whether the synchronisation of the topic policy's
+    # registers is on, and `ok` or `stale` for each mandatory register (I-D11
+    # of docs/discovery/stage2/plan.md): codes, from memory, so the probe
+    # never waits for a writer that holds `db.lock` (I-D12).
     service.db.conn.execute("SELECT 1").fetchone()
-    return {"status": "ok", "jobs": jobs}
+    registers = service.register_freshness.report(sync_enabled=service.settings.policy_sync_enabled)
+    return {"status": "ok", "jobs": jobs, "registers": registers}

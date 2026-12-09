@@ -21,6 +21,7 @@ from app.api.owner_scope import (
     OwnerScope,
     owner_filter,
     require_own_material,
+    scope_owners,
 )
 from app.api.requests import (
     DraftEditRequest,
@@ -320,27 +321,32 @@ def moderation_prompts_api(
 @router.get("/api/moderation/jobs/active", dependencies=[Depends(moderator_auth)])
 def moderation_jobs_active(
     kind: str | None = Query(default=None),
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     """The long jobs running now -- a generation, a regeneration, a review --
-    for the console to attach its progress bar to. Read from the in-memory
+    for the console to attach its progress bar to. The scope's owner's only,
+    like their material: a moderator sees their own, the administrator their
+    own, `?owner=`'s, or everybody's with `?owner=all`. Read from the in-memory
     registry with its own lock: it answers while the job holds the
     generation lock (`tests/test_lock_contention.py`)."""
 
-    return {"jobs": service.jobs.active(kind)}
+    return {"jobs": service.jobs.active(kind, owners=scope_owners(service, scope))}
 
 
 @router.get("/api/moderation/jobs/{kind}/{entity_key:path}", dependencies=[Depends(moderator_auth)])
 def moderation_job_status(
     kind: str,
     entity_key: str,
+    scope: OwnerScope = Depends(MODERATOR_SCOPE),
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     """One job: its stage, an estimated percent, the result once it is over.
     Nothing of the material itself -- no prompt, no text -- only the names of
-    stages and the ids the console already holds."""
+    stages and the ids the console already holds. Another owner's job does
+    not exist for the asker: `404`, as their material."""
 
-    snapshot = service.jobs.get(kind, entity_key)
+    snapshot = service.jobs.get(kind, entity_key, owners=scope_owners(service, scope))
     if snapshot is None:
         raise moderation_error("job not found")
     return snapshot
@@ -355,11 +361,18 @@ def moderation_generate_now(
     service: AINewsService = Depends(get_service),
 ) -> dict[str, object]:
     request = payload or GenerateDraftRequest()
+    body_length = (
+        (request.body_length.min_chars, request.body_length.max_chars)
+        if request.body_length is not None
+        else None
+    )
     try:
         result = service.generate_daily_draft_now(
             allow_skipped_day=request.allow_skipped_day,
             actor=auth.audit_actor,
             owner_account_id=auth.account_id,
+            body_length=body_length,
+            remember_body_length=request.remember_body_length,
         )
     except ValueError as exc:
         detail = str(exc)
@@ -570,6 +583,7 @@ def moderation_edit_draft(
             text_guidance=payload.text_guidance,
             image_guidance=payload.image_guidance,
             image_prompt=payload.image_prompt,
+            policy_notes=payload.policy_notes_edits(),
             run_review=payload.run_review,
             rounds=payload.rounds,
             regenerate_image=payload.regenerate_image,
@@ -584,6 +598,8 @@ def moderation_edit_draft(
         parts.append("the text was updated")
     else:
         parts.append("the text is unchanged")
+    if result["policy_notes_changed"]:
+        parts.append("the footnotes were updated")
     review = result.get("review")
     if isinstance(review, dict):
         parts.append(

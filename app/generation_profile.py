@@ -336,8 +336,15 @@ BUILTIN_MODELS: dict[str, tuple[dict[str, str], ...]] = {
     # compatibility aliases for the V4 family and stopped resolving on
     # 2026-07-24. They are still *accepted* as custom ids, because an install
     # pointing DEEPSEEK_BASE_URL at a proxy may resolve them locally.
+    #
+    # `deepseek-flash` is the id DeepSeek gave V4.1-Flash on 2026-09-10; the
+    # same announcement routes `deepseek-v4-flash` and the vision id to it
+    # "temporarily" (docs/discovery/06-llm.md L9.4) -- the way `deepseek-chat`
+    # went. `deepseek-v4-flash` stays offered while `.env` pins it; the move is
+    # decision R-D36 of docs/discovery/stage2/plan.md.
     "deepseek": (
         {"id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash"},
+        {"id": "deepseek-flash", "label": "DeepSeek V4.1 Flash"},
         {"id": "deepseek-v4-pro", "label": "DeepSeek V4 Pro"},
         {
             "id": "deepseek-v4-flash-vision-exp",

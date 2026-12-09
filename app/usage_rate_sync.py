@@ -1,10 +1,11 @@
 """Keeping the price list current: a daily check per provider, and the truth about it.
 
-None of the three providers publishes prices through an API. DeepSeek renders
-its price table server-side, so it can be read and parsed; Yandex AI Studio
-draws its price page in the browser and Sber's tariff pages are unreachable
-from here, so for those two the only machine source is a JSON feed the owner
-points the service at -- and, failing that, a person typing the price in.
+None of the providers publishes prices through an API. DeepSeek renders its
+price table server-side, so it can be read and parsed; Yandex draws the price
+pages of AI Studio and Search API in the browser and Sber's tariff pages are
+unreachable from here, so for the others the only machine source is a JSON
+feed the owner points the service at (`USAGE_PRICE_FEED_<PROVIDER>`, where
+the settings have one) -- and, failing that, a person typing the price in.
 
 Every check leaves a row in `usage_rate_checks`: what was tried, whether it
 worked, what it found. The tab reads the latest row per provider and says
@@ -18,7 +19,10 @@ The feed format is deliberately small:
     {"rates": [{"model": "GigaChat-2-Max", "unit": "input", "window": "any",
                 "currency": "RUB", "price": "1380", "effective_from": "2026-09-14"}]}
 
-`price` is per 1 000 000 tokens or per one image, in the provider's currency.
+`price` is in the provider's currency, per 1 000 000 tokens, per one image or
+per 1 000 requests -- the quantity the provider's own price list is printed in,
+so 30.50 for Search API is 30.50 roubles for a thousand searches. The unit and
+the window must be ones the pair is sold in (`app/usage_pricing.py`).
 """
 
 from __future__ import annotations
@@ -43,10 +47,15 @@ from app.usage_pricing import (
     UNIT_INPUT,
     UNIT_INPUT_CACHED,
     UNIT_OUTPUT,
+    UNIT_REQUEST,
     WINDOW_ANY,
+    WINDOW_DAY,
+    WINDOW_NIGHT,
     WINDOW_OFFPEAK,
     WINDOW_PEAK,
     Rate,
+    units_for,
+    windows_for,
 )
 
 if TYPE_CHECKING:
@@ -55,9 +64,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-PROVIDERS: tuple[str, ...] = ("deepseek", "gigachat", "yandexart")
-UNITS: tuple[str, ...] = (UNIT_INPUT, UNIT_INPUT_CACHED, UNIT_OUTPUT, UNIT_IMAGE)
-WINDOWS: tuple[str, ...] = (WINDOW_ANY, WINDOW_PEAK, WINDOW_OFFPEAK)
+# `yandexsearch` is Search API (searches and Wordstat), `yandexai` the AI Studio
+# models Discovery v2 calls (embeddings, Alice AI LLM Flash); covers stay `yandexart`.
+PROVIDERS: tuple[str, ...] = ("deepseek", "gigachat", "yandexart", "yandexsearch", "yandexai")
+UNITS: tuple[str, ...] = (UNIT_INPUT, UNIT_INPUT_CACHED, UNIT_OUTPUT, UNIT_IMAGE, UNIT_REQUEST)
+WINDOWS: tuple[str, ...] = (WINDOW_ANY, WINDOW_PEAK, WINDOW_OFFPEAK, WINDOW_DAY, WINDOW_NIGHT)
 CURRENCIES: tuple[str, ...] = (CURRENCY_USD, CURRENCY_RUB)
 
 SOURCE_BUILTIN = "builtin"
@@ -261,6 +272,22 @@ def validate_rate_fields(
     window_text = str(window or WINDOW_ANY).strip() or WINDOW_ANY
     if window_text not in WINDOWS:
         raise ValueError(f"window must be one of {', '.join(WINDOWS)}")
+    # A unit or a window the pair is not sold in makes a row no call ever
+    # reads: the search a person meant to price would stay unpriced, silently.
+    sold_in = units_for(provider_text, model_text)
+    if unit_text not in sold_in:
+        raise ValueError(f"unit for {provider_text} {model_text} must be one of {', '.join(sold_in)}")
+    billed_in = windows_for(provider_text, model_text)
+    if window_text not in billed_in:
+        if WINDOW_ANY not in billed_in:
+            # Search API's web search: a day price and a night price, none for
+            # the whole day. The reason names the pair and its windows, and the
+            # console reads it by its own code (`app/api/errors.py`).
+            raise ValueError(
+                f"window for {provider_text} {model_text} must be one of {', '.join(billed_in)}: "
+                "the pair is sold by window and has no price round the clock"
+            )
+        raise ValueError(f"window for {provider_text} must be one of {', '.join(billed_in)}")
     currency_text = str(currency or "").strip().upper()
     if currency_text not in CURRENCIES:
         raise ValueError(f"currency must be one of {', '.join(CURRENCIES)}")
@@ -269,7 +296,9 @@ def validate_rate_fields(
     # ArithmeticError covers InvalidOperation and the Overflow of an absurd
     # exponent such as 1e999999.
     except (ArithmeticError, ValueError, TypeError) as exc:
-        raise ValueError("price must be a non-negative number per 1M tokens or per image") from exc
+        raise ValueError(
+            "price must be a non-negative number per 1M tokens, per image or per 1000 requests"
+        ) from exc
     stamp = str(effective_from or "").strip()
     try:
         moment = datetime.fromisoformat(stamp)

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f4f1ea" />
+  <meta name="color-scheme" content="light" />
+  <meta name="description" content="Кто такой AINewsDeskBot, какие страницы он загружает и как запретить ему ваш сайт через robots.txt." />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <title>AINewsDeskBot — робот AI News Desk</title>
+  <link rel="canonical" href="https://ainewsdesk.ru/bot/" />
+  <link rel="alternate" hreflang="ru" href="https://ainewsdesk.ru/bot/" />
+  <link rel="alternate" hreflang="en" href="https://ainewsdesk.ru/en/bot/" />
+  <link rel="alternate" hreflang="x-default" href="https://ainewsdesk.ru/bot/" />
+  <meta property="og:locale" content="ru_RU" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="AI News Desk" />
+  <meta property="og:title" content="AINewsDeskBot — робот AI News Desk" />
+  <meta property="og:description" content="Кто такой AINewsDeskBot, какие страницы он загружает и как запретить ему ваш сайт через robots.txt." />
+  <meta property="og:url" content="https://ainewsdesk.ru/bot/" />
+  <meta property="og:image" content="https://ainewsdesk.ru/icon-512.png" />
+  <meta property="og:image:width" content="512" />
+  <meta property="og:image:height" content="512" />
+  <meta property="og:image:alt" content="Логотип AI News Desk" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="AINewsDeskBot — робот AI News Desk" />
+  <meta name="twitter:description" content="Кто такой AINewsDeskBot, какие страницы он загружает и как запретить ему ваш сайт через robots.txt." />
+  <meta name="twitter:image" content="https://ainewsdesk.ru/icon-512.png" />
+  <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
+  <link rel="icon" href="/favicon.ico" type="image/x-icon" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+  <link rel="manifest" href="/site.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;family=Source+Serif+4:opsz,wght@8..60,500;8..60,600;8..60,700&amp;display=swap" rel="stylesheet" />
+  <script src="/runtime-config.js"></script>
+  <!-- Yandex.Metrika counter -->
+  <script type="text/javascript">
+    (function(m,e,t,r,i,k,a){
+        m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};
+        m[i].l=1*new Date();
+        for (var j = 0; j < document.scripts.length; j++) {if (document.scripts[j].src === r) { return; }}
+        k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)
+    })(window, document,'script','https://mc.yandex.ru/metrika/tag.js?id=112013823', 'ym');
+
+    ym(112013823, 'init', {ssr:true, webvisor:false, clickmap:false, ecommerce:"dataLayer", referrer: document.referrer, url: location.href, accurateTrackBounce:true, trackLinks:true});
+  </script>
+  <!-- /Yandex.Metrika counter -->
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/landing.css" />
+</head>
+<body>
+  <noscript>
+    <div>
+      <img
+        src="https://mc.yandex.ru/watch/112013823"
+        style="position:absolute; left:-9999px;"
+        alt=""
+      />
+    </div>
+  </noscript>
+  <a class="skip-link" href="#main" data-i18n="landing.nav.skip">К содержанию</a>
+  <div class="container policy">
+    <!-- The page of the crawler, the address its User-Agent names
+         (`app/discovery/fetcher.py`, `USER_AGENT`): who reads the site, what
+         it takes and how to refuse it (decision R-D7). The English edition
+         (`/en/bot/`) is derived by the build from the keys of
+         `landing.i18n.js`, as the policy is: every text is a leaf, and the
+         samples of robots.txt are the same in both editions. -->
+    <header class="topbar">
+      <a class="brand" href="/" data-localized-href>AI News Desk</a>
+      <p class="chip"><span class="dot" aria-hidden="true"></span><span data-i18n="bot.nav.chip">Робот</span></p>
+      <div class="lang-switch" role="group" data-i18n-aria="landing.nav.langAria" aria-label="Язык страницы">
+        <a class="lang-btn" href="/bot/" hreflang="ru" lang="ru" data-lang="ru">RU</a>
+        <a class="lang-btn" href="/en/bot/" hreflang="en" lang="en" data-lang="en">EN</a>
+      </div>
+    </header>
+
+    <main id="main" class="policy-main">
+      <section class="policy-card" aria-labelledby="botTitle">
+        <h1 id="botTitle" data-i18n="bot.h1">AINewsDeskBot — робот AI News Desk</h1>
+        <p class="policy-version" data-i18n="bot.lead">Если вы видите AINewsDeskBot в журнале своего сервера, это наш робот. Ниже — кто мы, что он загружает и как его остановить.</p>
+      </section>
+
+      <section class="policy-card" id="who" aria-labelledby="whoTitle">
+        <h2 id="whoTitle" data-i18n="bot.who.h2">Кто мы</h2>
+        <p data-i18n="bot.who.text">AI News Desk (ainewsdesk.ru) — сервис для отраслевых новостных каналов. Робот читает открытые страницы новостных сайтов, чтобы отобрать новости по теме редакции. Пост по ним готовит сервис, а публикует только после одобрения редактора-человека; в посте есть ссылка на источник.</p>
+      </section>
+
+      <section class="policy-card" id="agent" aria-labelledby="agentTitle">
+        <h2 id="agentTitle" data-i18n="bot.agent.h2">Как узнать робота</h2>
+        <p data-i18n="bot.agent.text">Робот называет себя в заголовке User-Agent каждого запроса:</p>
+        <pre class="policy-code"><code>AINewsDeskBot/1.0 (+https://ainewsdesk.ru/bot)</code></pre>
+        <p data-i18n="bot.agent.from">Запросы приходят с серверов сервиса в Yandex Cloud, в России, — напрямую, без прокси и VPN.</p>
+      </section>
+
+      <section class="policy-card" id="take" aria-labelledby="takeTitle">
+        <h2 id="takeTitle" data-i18n="bot.take.h2">Что робот загружает</h2>
+        <ul>
+          <li data-i18n="bot.take.item1">Открытые страницы новостей, ленты RSS и Atom, карты сайта для новостей и файл robots.txt.</li>
+          <li data-i18n="bot.take.item2">К одному хосту — например, news.example.ru — не чаще одного запроса в секунду; страница — не больше 2 МиБ и не дольше 10 секунд.</li>
+          <li data-i18n="bot.take.item3">Не входит под логином, не обходит платный доступ и блокировки, не загружает изображения и видео.</li>
+          <li data-i18n="bot.take.item4">Текст страницы нужен, чтобы отобрать новость и проверить факты. Целиком он не публикуется. Полный текст хранится не дольше 7 суток, фрагмент до 600 знаков — до 14 дней; заголовок, ссылка и выдержка до 300 знаков из источников поста хранятся вместе с постом.</li>
+        </ul>
+      </section>
+
+      <section class="policy-card" id="refuse" aria-labelledby="refuseTitle">
+        <h2 id="refuseTitle" data-i18n="bot.refuse.h2">Как запретить</h2>
+        <p data-i18n="bot.refuse.robots">Добавьте в файл robots.txt своего сайта группу с именем робота:</p>
+        <pre class="policy-code"><code>User-agent: AINewsDeskBot
+Disallow: /</code></pre>
+        <p data-i18n="bot.refuse.part">Чтобы закрыть только раздел, укажите его путь — например, «Disallow: /private/». Если отдельной группы для робота нет, он соблюдает правила для всех роботов (User-agent: *).</p>
+        <p data-i18n="bot.refuse.delay">Робот перечитывает robots.txt не реже раза в сутки, поэтому запрет начинает действовать в течение 24 часов.</p>
+        <p data-i18n="bot.refuse.snippets">Запрет в robots.txt останавливает загрузку страниц, но заголовок и короткий фрагмент из выдачи поиска Яндекса со ссылкой на страницу могут попасть в подбор новостей. Чтобы сервис не использовал сайт совсем, напишите нам — адрес ниже.</p>
+        <p data-i18n="bot.refuse.noai">Текст страницы с директивой noai — в метатеге robots или в заголовке X-Robots-Tag — и страницы за платным доступом (isAccessibleForFree: false в разметке schema.org) робот не использует: в отбор попадают только заголовок и фрагмент из выдачи поиска или из записи ленты.</p>
+      </section>
+
+      <section class="policy-card" id="contact" aria-labelledby="contactTitle">
+        <h2 id="contactTitle" data-i18n="bot.contact.h2">Связаться с нами</h2>
+        <p><span data-i18n="bot.contact.text">Напишите нам — исключим ваш сайт и удалим сохранённые тексты его страниц:</span> <a href="mailto:ainewsdesk4u@gmail.com">ainewsdesk4u@gmail.com</a></p>
+      </section>
+    </main>
+  </div>
+
+  <aside class="cookie-notice" id="cookieNotice" aria-labelledby="cookieNoticeText">
+    <p>
+      <span id="cookieNoticeText" data-i18n="landing.cookie.text">Сайт использует cookie и Яндекс.Метрику, чтобы считать посещения. Продолжая пользоваться сайтом, вы соглашаетесь с этим.</span>
+      <a class="cookie-notice-link" href="/privacy/" data-localized-href data-i18n="landing.cookie.link">Подробнее в политике</a>
+    </p>
+    <button class="btn tonal cookie-notice-btn" id="cookieAccept" type="button" data-i18n="landing.cookie.accept">Понятно</button>
+  </aside>
+
+  <footer class="site-footer landing-footer">
+    <p data-i18n="landing.footer.operator">Оператор персональных данных — физическое лицо. Обращения: ainewsdesk4u@gmail.com</p>
+    <nav class="footer-links" data-i18n-aria="landing.footer.linksAria" aria-label="Ссылки сайта">
+      <a href="/" data-localized-href data-i18n="landing.footer.home">Лента новостей</a>
+      <a href="/privacy/" data-localized-href data-i18n="landing.footer.privacy">Политика обработки персональных данных</a>
+      <a href="/#login" data-localized-href data-i18n="landing.footer.signIn">Вход для редакции</a>
+    </nav>
+  </footer>
+  <script src="/landing.js"></script>
+</body>
+</html>

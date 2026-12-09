@@ -6,11 +6,15 @@ without importing the application module that mounts it.
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from app.auth_accounts import AccountError, normalize_email
+from app.body_length import MAX_BODY_CHARS_CEILING, MIN_BODY_CHARS_FLOOR, MIN_BODY_LENGTH_GAP
+from app.discovery.brief import ANSWER_MAX_CHARS, MAX_ANSWERS, SOURCE_MAX_CHARS
+from app.discovery.disputes import COMMENT_MAX_CHARS as DISPUTE_COMMENT_MAX_CHARS
 from app.leads import (
     CLOSED_REASONS,
     INTERESTS,
@@ -21,6 +25,7 @@ from app.leads import (
     UTM_MAX_VALUE_LENGTH,
     UTM_SOURCES,
 )
+from app.policy_marks import MAX_POLICY_NOTES_CHARS
 from app.service import MAX_MANUAL_BODY_CHARS, MAX_MANUAL_REVIEW_ROUNDS, MAX_MODERATOR_NOTE_CHARS
 
 # Every free-text field the console sends has a bound here, not only a
@@ -38,8 +43,24 @@ class ModerationActionRequest(BaseModel):
     comment_text: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
 
 
+class BodyLengthRequest(BaseModel):
+    """The article's length range «от и до», in characters (`post-body-length-range-v1`).
+
+    Each bound is checked here against the owner's limits; that the two leave
+    the author room between them is the service's rule, so its refusal comes
+    back with a code (`body_length_invalid`).
+    """
+
+    min_chars: int = Field(ge=MIN_BODY_CHARS_FLOOR, le=MAX_BODY_CHARS_CEILING - MIN_BODY_LENGTH_GAP)
+    max_chars: int = Field(ge=MIN_BODY_CHARS_FLOOR + MIN_BODY_LENGTH_GAP, le=MAX_BODY_CHARS_CEILING)
+
+
 class GenerateDraftRequest(BaseModel):
     allow_skipped_day: bool = False
+    # A one-off range for this run; with `remember_body_length` it becomes the
+    # owner's range before the run starts.
+    body_length: BodyLengthRequest | None = None
+    remember_body_length: StrictBool = False
 
 
 class ModerationRequest(BaseModel):
@@ -110,6 +131,12 @@ class DraftEditRequest(ModerationActionRequest):
     `run_review` sends the saved text through the author/editor/fact-check loop,
     and `regenerate_image` rebuilds the cover. Both run after the text is stored,
     so both see the corrections and the instructions from this same request.
+
+    The footnotes on organisations from the registers follow the same rule as
+    a recommendation (`policy-notes-editable-v1`): `policy_notes_ru` or `_en`
+    -- one footnote per line -- is what that edition's copies carry from now
+    on, `""` removes them, `null` leaves them as they are; `_auto` hands them
+    back to the service, which words them from the text again.
     """
 
     body_ru: str | None = Field(default=None, max_length=MAX_MANUAL_BODY_CHARS)
@@ -117,9 +144,27 @@ class DraftEditRequest(ModerationActionRequest):
     text_guidance: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
     image_guidance: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
     image_prompt: str | None = Field(default=None, max_length=MAX_MODERATOR_NOTE_CHARS)
+    policy_notes_ru: str | None = Field(default=None, max_length=MAX_POLICY_NOTES_CHARS)
+    policy_notes_en: str | None = Field(default=None, max_length=MAX_POLICY_NOTES_CHARS)
+    policy_notes_ru_auto: bool = False
+    policy_notes_en_auto: bool = False
     run_review: bool = False
     rounds: int = Field(default=1, ge=1, le=MAX_MANUAL_REVIEW_ROUNDS)
     regenerate_image: bool = False
+
+    def policy_notes_edits(self) -> dict[str, str | None]:
+        """The editions whose footnotes this save touches: their lines, or `None` for the service's."""
+
+        edits: dict[str, str | None] = {}
+        for language, notes, automatic in (
+            ("ru", self.policy_notes_ru, self.policy_notes_ru_auto),
+            ("en", self.policy_notes_en, self.policy_notes_en_auto),
+        ):
+            if automatic:
+                edits[language] = None
+            elif notes is not None:
+                edits[language] = notes
+        return edits
 
 
 class LeadRequest(BaseModel):
@@ -217,3 +262,118 @@ class LandingSwitchRequest(BaseModel):
     """
 
     enabled: StrictBool
+
+
+# --- Discovery v2: the brief of a topic, its disputes, the administrator's decisions -------------
+#
+# Step DS-1.7 (`app/api/discovery.py`). The service checks every field of a
+# brief to its own limits and refuses with a code the console reads
+# (`brief_invalid`); the bounds here only keep a body from growing without
+# end under the shared lock -- each is twice what the service accepts.
+
+BRIEF_LEVEL_PATTERN = r"^(niche|topic)$"
+BRIEF_FIELDS_MAX_BYTES = 64 * 1024
+
+
+class BriefParseRequest(BaseModel):
+    """The owner's words for the brief of the niche or of one rubric, and the answers to the card's questions."""
+
+    level: str = Field(pattern=BRIEF_LEVEL_PATTERN)
+    topic_slug: str | None = Field(default=None, max_length=64)
+    source_text: str = Field(max_length=2 * SOURCE_MAX_CHARS)
+    answers: list[str] = Field(default_factory=list, max_length=2 * MAX_ANSWERS)
+
+    @field_validator("answers")
+    @classmethod
+    def _bounded_answers(cls, value: list[str]) -> list[str]:
+        if any(len(answer) > 2 * ANSWER_MAX_CHARS for answer in value):
+            raise ValueError("an answer is too long")
+        return value
+
+
+class BriefSaveRequest(BaseModel):
+    """A version of a brief as the card leaves it: the words, the fields, how the card came to be."""
+
+    level: str = Field(pattern=BRIEF_LEVEL_PATTERN)
+    topic_slug: str | None = Field(default=None, max_length=64)
+    source_text: str = Field(max_length=2 * SOURCE_MAX_CHARS)
+    fields: dict[str, Any]
+    parsed_by: str = Field(default="model", pattern=r"^(model|manual)$")
+    # `backfill` is the platform's (R-D23), never the console's.
+    origin: str = Field(default="parse", pattern=r"^(parse|edit|restore)$")
+
+    @field_validator("fields")
+    @classmethod
+    def _bounded_fields(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(value, ensure_ascii=False)) > BRIEF_FIELDS_MAX_BYTES:
+            raise ValueError("brief fields are too large")
+        return value
+
+
+class BriefDecisionRequest(BaseModel):
+    """The administrator's decision on a version awaiting one (`BriefDesk.decide`)."""
+
+    decision: str = Field(pattern=r"^(approve|reject|needs_changes)$")
+    # Catalogue codes of approval conditions; `None` keeps the version's own.
+    conditions: list[str] | None = Field(default=None, max_length=10)
+    comment: str | None = Field(default=None, max_length=1000)
+
+
+class DisputeRequest(BaseModel):
+    """A moderator's dispute of a refusal, by the number the refusal showed (`new_decision_id`)."""
+
+    decision_id: str = Field(pattern=r"^[0-9A-F]{10}$")
+    comment: str | None = Field(default=None, max_length=DISPUTE_COMMENT_MAX_CHARS)
+
+
+class DisputeDecisionRequest(BaseModel):
+    """The administrator's answer to a dispute: «Отказ верен» or «Отказ ошибочен»."""
+
+    decision: str = Field(pattern=r"^(uphold|overturn)$")
+    comment: str | None = Field(default=None, max_length=1000)
+
+
+class DiscoveryModeRequest(BaseModel):
+    """An owner's stored mode of Discovery v2; `live` is refused until step 4.4b (`live_not_available`)."""
+
+    mode: str = Field(pattern=r"^(off|shadow|live)$")
+
+
+class DiscoverySwitchRequest(BaseModel):
+    """The administrator's switch of new paid steps of v2 (`runtime_settings.discovery_enabled`)."""
+
+    enabled: StrictBool
+
+
+# The longest address the catalogue takes (`MAX_URL_CHARS` of the fetcher is
+# twice this): a site with the path of its section, never a page of a query.
+CATALOG_ADDRESS_MAX_CHARS = 2048
+
+
+class CatalogSourceRequest(BaseModel):
+    """«Добавить свой»: a site, or a section of it, for the topic's catalogue (`CatalogDesk.add_source`)."""
+
+    address: str = Field(min_length=1, max_length=CATALOG_ADDRESS_MAX_CHARS)
+
+
+class CatalogExcludeRequest(BaseModel):
+    """«Исключить сайт»: from the topic, or from every topic of the niche (`CatalogDesk.exclude_site`)."""
+
+    address: str = Field(min_length=1, max_length=CATALOG_ADDRESS_MAX_CHARS)
+    scope: str = Field(default="topic", pattern=r"^(topic|niche)$")
+
+
+class CatalogRebuildRequest(BaseModel):
+    """A rebuild of the topic's catalogue at the price the window showed, in roubles (R-D21)."""
+
+    price_rub: str = Field(pattern=r"^\d{1,6}(\.\d{1,6})?$")
+
+
+class PublisherRefusalRequest(BaseModel):
+    """A publisher's refusal (`/bot`): a site, or a section of it, and the letter it came by -- its sender and date or
+    its number (`note`, required: a refusal is for every owner and only an edit of the database takes it back).
+    `dry_run` -- what it would drop, counted, nothing changed (G-S2, finding I-4)."""
+
+    address: str = Field(min_length=1, max_length=CATALOG_ADDRESS_MAX_CHARS)
+    note: str = Field(min_length=1, max_length=1000)
+    dry_run: bool = False

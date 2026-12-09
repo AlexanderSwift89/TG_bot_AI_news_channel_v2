@@ -124,6 +124,33 @@ PRESERVED: tuple[tuple[str, str], ...] = (
     # row behind, `app/db.py`), so it is not in LOWERED_BY_USE: fewer rows is
     # a loss, and a new showcase between the backup and the act is growth.
     ("surface_showcases", "SELECT COUNT(*) FROM surface_showcases"),
+    # Schema S1 of Discovery v2 (`docs/discovery/stage2/plan.md` §4), preserved
+    # from the release of schema S2 on (step DS-2.1a), as the release that
+    # brought the tables promised. A version of a brief is never deleted, so
+    # fewer rows is a loss.
+    ("topic_briefs", "SELECT COUNT(*) FROM topic_briefs"),
+    # The journals with a retention. Their purge lowers the count (see
+    # LOWERED_BY_USE); what nothing in the application lowers is the highest
+    # id each has handed out, `sqlite_sequence` of an AUTOINCREMENT table -- an
+    # older copy put back, or a table rebuilt, does. Not `MAX(id)`: a journal
+    # the purge emptied has none, and `N -> None` reads as a loss. COALESCE,
+    # because a journal that never had a row has no line there yet, and its
+    # first row between the backup and the act is growth, not `None -> 1`.
+    ("policy_sync_runs", "SELECT COUNT(*) FROM policy_sync_runs"),
+    (
+        "policy_sync_runs_sequence",
+        "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'policy_sync_runs'",
+    ),
+    ("policy_decisions", "SELECT COUNT(*) FROM policy_decisions"),
+    (
+        "policy_decisions_sequence",
+        "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'policy_decisions'",
+    ),
+    ("discovery_queries", "SELECT COUNT(*) FROM discovery_queries"),
+    (
+        "discovery_queries_sequence",
+        "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'discovery_queries'",
+    ),
     ("latest_post_date", "SELECT MAX(post_date) FROM published_posts"),
     ("latest_publication_at", "SELECT MAX(created_at) FROM published_posts"),
 )
@@ -162,6 +189,12 @@ LOWERED_BY_USE: frozenset[str] = frozenset(
         "leads",
         # repricing by the administrator ("usage_repriced")
         "generation_usage_cost_micros",
+        # the retention of the `discovery` job (Discovery v2, step DS-2.1b):
+        # synchronisations after 90 days, decisions and queries after twelve
+        # months; the purge logs what it dropped
+        "policy_sync_runs",
+        "policy_decisions",
+        "discovery_queries",
     }
 )
 
@@ -189,6 +222,24 @@ CHANGING: tuple[tuple[str, str], ...] = (
         f"SELECT value FROM runtime_settings WHERE key = '{TOPIC_PLAN_SEED_MARKER}'",
     ),
     ("account_settings_topic_plan", "SELECT COUNT(*) FROM account_settings WHERE key = 'topic_plan'"),
+    # Schema S1 of Discovery v2 (`docs/discovery/stage2/plan.md` §4, step
+    # DS-1.1): the two register tables stay here for good -- every
+    # synchronisation rewrites them both ways. The other four moved to
+    # PRESERVED with schema S2 (step DS-2.1a).
+    ("policy_denylist", "SELECT COUNT(*) FROM policy_denylist"),
+    ("policy_names", "SELECT COUNT(*) FROM policy_names"),
+    # Schema S2 of Discovery v2 (plan §4, step DS-2.1a). The release that
+    # brings these four tables brings what writes them, and `None -> N` in
+    # PRESERVED is a loss (exit 1), not a table introduced; so they are counted
+    # here in that release. The schema commit of the next wave (S3a, step
+    # 3.8a) moves `owner_sources` to the counters the service lowers itself
+    # (an owner removes their sources), the two journals' COUNT likewise with
+    # their growth read from `sqlite_sequence`, as S1's journals above; the day
+    # counters stay here for good: a new day is a new row, and old ones go.
+    ("owner_sources", "SELECT COUNT(*) FROM owner_sources"),
+    ("discovery_runs", "SELECT COUNT(*) FROM discovery_runs"),
+    ("discovery_operations", "SELECT COUNT(*) FROM discovery_operations"),
+    ("discovery_quota_days", "SELECT COUNT(*) FROM discovery_quota_days"),
 )
 
 LOSS_LABELS: frozenset[str] = frozenset({"shrank", "changed"})

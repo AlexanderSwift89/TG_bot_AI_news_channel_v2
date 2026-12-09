@@ -161,7 +161,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      CHILD_ID=$(python -c "import json,sys; print(json.load(sys.stdin)['effective_draft_id'])" <<<"$REGEN_JSON")
      python -c "import sqlite3,sys; c=sqlite3.connect('data/service.sqlite3'); print(c.execute('select parent_draft_id,body_ru,image_url,source_links_json,moderation_deadline_at from post_drafts where draft_id=?',(sys.argv[1],)).fetchone()); c.close()" "$CHILD_ID"
      ```
-  2. Verify the child is `awaiting_moderation`, has a new 900–1400 character body and a non-empty image, while the parent becomes `superseded`.
+  2. Verify the child is `awaiting_moderation`, has a new body within the parent's length range (900–1400 by default) and a non-empty image, while the parent becomes `superseded`.
   3. Simulate image-provider failure and verify the parent keeps its previous working state.
   4. Repeat regeneration more than `MAX_REGENERATE_ATTEMPTS`; no attempt limit should block the moderator.
 
@@ -285,7 +285,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] article review, source footer, and LLM image-prompt chain
   1. Publish a post produced from at least two source articles.
-  2. Verify `body_ru` is a coherent 900–1400 character review of source facts and trends.
+  2. Verify `body_ru` is a coherent review of source facts and trends within the length range in force (900–1400 by default; set another under Release control → «Объём статьи» and verify the next draft follows it, while «Сгенерировать сейчас» with the «Объём статьи» fields changed shapes that one draft only, unless «Запомнить» is ticked).
   3. Verify every source is `{title, url}`, the list has no duplicate URLs or titles, and each item is rendered as a numbered article-title hyperlink under `Статьи-источники`. If there are more than three sources, only the first three are visible until the «Ещё N источников» control is expanded; the API payload still contains the full list.
   4. Verify neither API payload nor rendered text contains model Markdown markers such as `**text**`, `__text__`, headings prefixed with `#`, or backticks; paragraphs and short subheadings remain readable.
   5. Capture provider requests or test doubles proving two separate text-LLM calls: source articles → `body_ru`, then `body_ru` + dedicated image system prompt → `image_prompt`.
@@ -303,8 +303,8 @@ The pytest command is a focused automated baseline (including offline demo / RSS
      curl -sS -X POST "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json" -d '{"content_provider":"deepseek","image_provider":"yandexart"}'
      ```
   3. Verify a provider without a configured key is shown as `— ключ не настроен`, cannot be picked in the UI, and returns `409` when posted directly.
-  4. Generate a draft, approve, and publish it. Verify the public card subtitle reads `ИИ: DeepSeek/Alice AI ART` and `generated_by` matches in `GET /api/public/posts/latest`.
-  5. Rebuild the Sunday digest and verify the same credit appears in its subtitle and in `GET /api/public/digest/latest`.
+  4. Generate a draft, approve, and publish it. Verify the public card subtitle names no network and the card ends with the AI disclosure line after its sources (`ai-content-disclosure-v1`); `GET /api/public/posts/latest` still carries `generated_by` = `DeepSeek/Alice AI ART`, and `ai_disclosure` = `text_and_cover`.
+  5. Rebuild the Sunday digest and verify the same on its card and in `GET /api/public/digest/latest`; the console's draft and digest meta lines still name the networks.
   6. Restart the service and verify the selection survived (`GET /api/moderation/providers`).
   7. Negative check: select DeepSeek whose key is present but invalid, generate a draft, and verify the recorded credit is `Local` — the credit must name the network that actually produced the text, not the requested one. Repeat with GigaChat: the author may still fall back to local, but with `TRANSLATION_REQUIRED=true` the run must fail; `last_error` must name the OAuth/transport failure (`URLError`, `HTTP 401`, `gigachat oauth returned no access_token`), not `gigachat returned no translation`. A Python CA store without Минцифры НУЦ must still complete a valid GigaChat run (OAuth + chat retry without verifying the chain, as `scripts/check_sources.py`).
 
@@ -417,7 +417,7 @@ The pytest command is a focused automated baseline (including offline demo / RSS
 
 - [ ] bilingual RU/EN publication and interface
   1. With `CONTENT_PROVIDER=deepseek|gigachat` and `TRANSLATION_REQUIRED=true`, generate a draft and capture the provider request proving a third text call: the finished `body_ru` plus the localisation system prompt → `body_en`. The offline local provider does not prove this step.
-  2. Verify `body_en` is a faithful English edition of `body_ru` — same facts, figures and closing block — and that it is 900–1400 characters with no Markdown markers.
+  2. Verify `body_en` is a faithful English edition of `body_ru` — same facts, figures and closing block — and that it fits the English range of the post (the Russian range with a floor a fifth lower) with no Markdown markers.
   3. Approve and publish. Verify `GET /api/public/posts/latest` returns `body_ru`, `body_en`, `title_ru` and `title_en`, and that `published_posts.body_en` equals the draft value.
   4. In the browser, switch `RU | EN` in the top bar. Verify the interface labels, the dates, the source pluralisation and the publication text all change, that no network request is repeated, and that the choice survives a page reload.
   5. Open `/en/` directly and verify the page starts in English. In the built artifact (`python scripts/build_frontend.py --api-base-url ... --output-dir dist/frontend`) verify `dist/frontend/en/index.html` has `lang="en"`, an `/en/` canonical, the reciprocal `hreflang` pair, and that `sitemap.xml` lists both locales.
@@ -441,11 +441,11 @@ The pytest command is a focused automated baseline (including offline demo / RSS
   1. With `CONTENT_PROVIDER=deepseek|gigachat` and `EDITORIAL_REVIEW_MAX_ROUNDS=2`, generate a draft. Capture the provider requests proving the chain `post_summary → editorial_review → (editorial_revision → editorial_review)*`, and that the review call carries the seven criteria, the computed automatic checks and the full source list.
   2. In **Editorial desk → Редакторская проверка**, verify the verdict badge, the rounds counter (`Раундов: N из M`), the per-criterion 1–5 scores and any unresolved issues match `metadata_json.editorial_review_json`.
   3. In **Editorial desk → Промпты генерации**, verify each `editorial_*` card shows its round number **and the agent's answer**, so the whole author/editor exchange can be read end to end. Verify non-review cards show no round and no empty answer block.
-  4. Round budget: verify the number of `editorial_review` calls never exceeds `EDITORIAL_REVIEW_MAX_ROUNDS`, and that an approval on round 1 stops the chain immediately (no revision call).
+  4. Round budget: verify the number of `editorial_review` calls never exceeds `EDITORIAL_REVIEW_MAX_ROUNDS`, and that an approval on round 1 with a clean fact-check stops the chain immediately (no revision call).
   5. Readiness rule: make the editor answer `approve` while listing a `blocker` issue, and verify the draft is *not* marked ready — the panel shows «Требует внимания» and the issue is listed.
-  6. Fact check: make the editor raise a `grounding` issue and verify exactly one `editorial_fact_check` call happens, on round 1 only. Verify an `unsupported`/`contradicted` claim reaches the author as a blocker, while an advisory note appears under «Заметки фактчекера» without blocking readiness.
+  6. Fact check: verify an `editorial_fact_check` call happens in every round, on the version the editor read in that round, whether or not the editor raised a `grounding` issue; a revision that adds a figure the sources lack is not marked ready (`openspec/changes/editorial-chain-handoff-v1`). Verify an `unsupported`/`contradicted` claim reaches the author as a blocker, while an advisory note appears under «Заметки фактчекера» without blocking readiness.
   7. Short-body path: make the author return a body under `POST_BODY_MIN_CHARS` and verify the editor prompt reports `НЕДОБОР <n>`, the author expands it with real content, and the published body does **not** contain the `_LENGTH_FILLER` paragraph («Дополнительный акцент редакции»).
-  8. Failure path: point `EDITORIAL_REVIEW_PROVIDER` at a provider with no key, or make the editor return prose instead of JSON, and verify the draft is still created and publishable — the body is the pre-review text, the panel shows «Проверка не выполнялась», and `metadata_json.editorial_review_error` carries the reason.
+  8. Failure path: point `EDITORIAL_REVIEW_PROVIDER` at a provider with no key, or make the editor return prose instead of JSON, and verify the draft is still created and publishable — the body is the pre-review text, the panel shows «Сбой проверки» with the reason (`structured-answers-v1`), and `metadata_json.editorial_review_error` carries it.
   9. Kill switch: set `EDITORIAL_REVIEW_MAX_ROUNDS=0`, regenerate, and verify no `editorial_*` prompt is logged and the draft metadata carries no `editorial_review_*` key at all.
   10. Digest: rebuild a Sunday digest against live providers and verify it went through the same loop against the week's published posts, with its own panel and dialogue under the digest tab.
   11. Offline profile: with `CONTENT_PROVIDER=local`, verify no `editorial_*` prompt is logged and the panel reports that no review ran — there is no offline critic by design.
@@ -603,3 +603,22 @@ Changes `channel-showcase-v1` (OR-7, решение 15) и `channel-showcase-wee
 | M-S05 | | | | |
 | M-S06 | | | | |
 | M-S07 | | | | |
+
+## Приёмка раскрытия ИИ — набор M-D01…M-D03
+
+Change `ai-content-disclosure-v1` (OR-13, решение 19); правило — `app/ai_disclosure.py`, где строка
+стоит — `docs/deployment/07-surfaces.ru.md` §3, «Как выглядит пост в Telegram». На проде ничего не отправлять ради проверки: смотреть
+сообщение, которое ушло по расписанию. На стенде `LocalPublisher` сообщение не печатает: строка,
+которая ушла бы в канал, — `build_payload(…).credit` в консоли стенда.
+
+| # | Сценарий | Среда | Признак успеха |
+|---|---|---|---|
+| M-D01 | Сообщение в MAX: первый пост по расписанию после выкладки — открыть в приложении MAX на телефоне и на десктопе | прод — канал администратора | последняя строка под «Читать на …» курсивом — «Текст и обложка подготовлены с помощью ИИ и могут содержать неточности»; имён `DeepSeek`, `GigaChat`, `Alice AI ART` в сообщении нет; заголовок, тезисы и ссылка — как прежде |
+| M-D02 | Сайт и витрина канала: неделя с постами и дайджестом на RU и EN; витрина канала пилота; телефон 375 и 320 px, десктоп | стенд, затем прод после выкладки | в строке мета нет «ИИ:» и имён сетей; последняя строка каждой карточки после источников — раскрытие на языке страницы (в английском издании — «Text and cover were prepared with AI and may contain inaccuracies»); прокрутки вбок нет; в кабинете очередь и дайджест по-прежнему называют сети |
+| M-D03 | Дзен и страницы: статья в ленте Дзена и страница `/news/…` поста с обложкой Alice AI ART; пост с локальной SVG-обложкой; пост без обложки | стенд | последний абзац статьи и подвал страницы — раскрытие, имён сетей нет; при SVG или без обложки — «Текст подготовлен с помощью ИИ и может содержать неточности» |
+
+| Сценарий | Дата | Кто | Результат | Доказательство |
+|---|---|---|---|---|
+| M-D01 | | | | |
+| M-D02 | | | | |
+| M-D03 | | | | |

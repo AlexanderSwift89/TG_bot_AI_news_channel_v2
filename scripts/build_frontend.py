@@ -39,6 +39,10 @@ STATIC_ASSETS = (
     "llms.txt",
     "business/index.html",
     "privacy/index.html",
+    # The page of the crawler of Discovery v2, the address its User-Agent
+    # names (`app/discovery/fetcher.py`, step DS-2.3b): who it is, what it
+    # takes and how to refuse it. A sibling of the policy page.
+    "bot/index.html",
     # The showcase of a moderator's channel (channel-showcase-v1): the page,
     # its script and the rule of its directory -- headers in either form of
     # the address, the path form answered with the page. A static source, not
@@ -66,6 +70,7 @@ GENERATED_FILES: tuple[str, ...] = (
 
 LANDING_PAGE = "business/index.html"
 POLICY_PAGE = "privacy/index.html"
+BOT_PAGE = "bot/index.html"
 CHANNEL_SHOWCASE_PAGE = "c/index.html"
 LANDING_DICTIONARY = "landing.i18n.js"
 LANDING_ASSETS: tuple[str, ...] = ("styles.css", "landing.css", "landing.js")
@@ -198,6 +203,16 @@ PAGES: tuple[Page, ...] = (
         assets=LANDING_ASSETS,
         english=f"{EN_DIR}/{POLICY_PAGE}",
         head_replacements=lambda: edition_head_replacements("privacy", "privacy/"),
+        dictionary=LANDING_DICTIONARY,
+    ),
+    # The crawler's page (step DS-2.3b): the policy's family -- its stylesheet,
+    # its script, its dictionary -- and its English edition for the owners
+    # of foreign sites the crawler reads.
+    Page(
+        source=BOT_PAGE,
+        assets=LANDING_ASSETS,
+        english=f"{EN_DIR}/{BOT_PAGE}",
+        head_replacements=lambda: edition_head_replacements("bot", "bot/"),
         dictionary=LANDING_DICTIONARY,
     ),
     # A moderator channel's showcase (channel-showcase-v1): Russian only in v1,

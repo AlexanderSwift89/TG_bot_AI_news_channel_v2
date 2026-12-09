@@ -6,8 +6,12 @@ decided once, here, and the two adapters differ only in how they measure a
 character and how long one message may be.
 
 The shape is one message: a bold headline, a handful of short theses (each
-led by an emoji, each separated by a blank line), a link to where the reader
-can read it all, and the credit line. The service chooses the link
+led by an emoji, each separated by a blank line), in italics the footnotes on
+organisations from the registers the text names (`payload.policy_marks`,
+worded by `app/policy_marks.py`; the law asks for them), a link to where the
+reader can read it all, and, last and in italics, the line saying a model
+prepared it (`payload.credit`, worded by `app/ai_disclosure.py`; the
+providers' terms ask for it, and it names no model). The service chooses the link
 (`SurfaceService.build_payload`): the public archive card (`/?week=` plus
 `#post-{id}` / `#digest`) for the administrator's material; for anybody
 else's, the showcase of the channel the message goes to, at this material, or
@@ -126,16 +130,16 @@ def render_messenger(
     surface: str,
     measure: Callable[[str], int],
     message_limit: int,
+    caption_limit: int | None = None,
 ) -> RenderedPost:
     """Compose the post. Sources stay on the site behind the reading link.
 
     `measure` is the surface's own notion of visible length (UTF-16 units for
-    Telegram, characters for MAX). `message_limit` is unused: there is no
-    follow-up to pack, but both adapters still pass it so their `render`
-    signatures stay aligned.
+    Telegram, characters for MAX). `message_limit` is the platform's cap on the
+    whole message and `caption_limit` its cap when the message carries a cover
+    -- Telegram's 1024 for a photo caption; MAX has no separate one.
     """
 
-    del message_limit
     lines = [line.strip() for line in (payload.body or "").splitlines() if line.strip()]
     if not lines:
         raise SurfaceError(f"{surface}: пустой текст публикации")
@@ -148,6 +152,10 @@ def render_messenger(
     body_markup = "\n".join(body_parts)
 
     parts = [body_markup]
+    if payload.policy_marks:
+        # A footnote right after the text (`app/policy_marks.py`).
+        parts.append("")
+        parts.extend(f"<i>{escape(mark)}</i>" for mark in payload.policy_marks)
     if payload.public_url:
         label = payload.link_label or (
             f"Читать на {payload.site_host}" if payload.site_host else "Читать на сайте"
@@ -156,14 +164,28 @@ def render_messenger(
         parts.append(f'<a href="{escape(payload.public_url)}">{escape(label)}</a>')
     if payload.credit:
         parts.append(f"<i>{escape(payload.credit)}</i>")
+    text = "\n".join(parts)
+
+    # The budget is the body's: the footnotes, the site link and the AI
+    # disclosure are the service's own lines, and a moderator can neither
+    # shorten nor remove them by editing the version. With the body at 700,
+    # the link and the AI line keep a Telegram caption under its 1024
+    # (`tests/test_messenger_render.py`) and one footnote does too; two
+    # footnotes and a long site host can overflow it. Such a message is
+    # reported over the platform's cap, which `publish` refuses before the
+    # network -- never cut, never bounced by the API
+    # (`tests/test_policy_marks.py`).
+    visible_length = measure(body_markup)
+    limit = MESSENGER_BODY_LIMIT
+    cap = caption_limit if caption_limit and payload.image_absolute_url else message_limit
+    whole = measure(text)
+    if visible_length <= limit and whole > cap:
+        visible_length, limit = whole, cap
 
     return RenderedPost(
-        text="\n".join(parts),
-        # The budget is the body's: the site link and the credit are the
-        # service's own lines, the same on every post, and a moderator cannot
-        # shorten them by editing the version.
-        visible_length=measure(body_markup),
-        limit=MESSENGER_BODY_LIMIT,
+        text=text,
+        visible_length=visible_length,
+        limit=limit,
         image_url=payload.image_absolute_url,
         followups=(),
     )

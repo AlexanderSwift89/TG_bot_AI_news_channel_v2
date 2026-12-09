@@ -129,7 +129,12 @@ def build_item(payload: SurfacePayload, *, author: str = "") -> str:
         )
 
     content = body_to_html(payload.body)
+    # The footnotes on organisations from the registers follow the text, as
+    # they do in the messengers (`app/policy_marks.py`).
+    marks = "".join(f"<p><i>{xml_escape(mark)}</i></p>" for mark in payload.policy_marks)
     sources = sources_to_html(payload.source_links)
+    # The AI disclosure is the article's last paragraph, as it is the
+    # messengers' last line (`app/ai_disclosure.py`).
     credit = f"<p><i>{xml_escape(payload.credit)}</i></p>" if payload.credit else ""
 
     parts = [
@@ -149,7 +154,7 @@ def build_item(payload: SurfacePayload, *, author: str = "") -> str:
             f'<enclosure url="{html.escape(payload.image_absolute_url, quote=True)}" '
             f'type="image/jpeg" />'
         )
-    parts.append(f"<content:encoded>{_cdata(content + sources + credit)}</content:encoded>")
+    parts.append(f"<content:encoded>{_cdata(content + marks + sources + credit)}</content:encoded>")
     parts.append("</item>")
     return "".join(parts)
 

@@ -10,12 +10,12 @@ from app.config import Settings
 from app.content_generation import STRUCTURED_CHAT_KINDS, ContentGenerator
 from app.editorial_review import (
     MESSENGER_QUALITY_CRITERIA,
-    build_messenger_editor_prompt,
     messenger_structure_checks,
     normalize_messenger_layout,
     normalize_structure,
 )
 from app.moderation_api import build_app
+from app.prompts.channel import build_messenger_editor_prompt
 from app.service import AINewsService
 
 
@@ -80,6 +80,11 @@ def _stub_complete(generator: ContentGenerator, answer):
         )
         calls.append((kind, round))
         text = answer(kind=kind, round=round)
+        if kind.endswith("fact_check") and '"claims"' not in (text or ""):
+            # The fact-checker reads every version since the chain change
+            # (`app/editorial_chain.py`); a test that is not about it gets a
+            # readable ledger with nothing to object to.
+            text = '{"claims": [], "advisory_notes": []}'
         entry.response = text
         return text
 
@@ -617,3 +622,117 @@ def test_the_final_trim_drops_whole_theses_rather_than_cutting_one() -> None:
     # Even one thesis too long for the budget ends at a sentence, not mid-word.
     single = "Заголовок\n\n🚀 Первое предложение. Второе предложение очень длинное и не влезает."
     assert trim_messenger_to_limit(single, 40) == "Заголовок\n\n🚀 Первое предложение."
+
+
+# --- The chain on the messenger version (`editorial-chain-handoff-v1`) ---------
+# Written before the loop changed: the messenger loop fact-checked in round 1
+# only, and only when the editor mentioned the sourcing, so a figure the
+# reviser added on its way to MAX -- the live channel -- was read by the
+# editor alone.
+
+CLEAN_MESSENGER_CHECK = json.dumps(
+    {"claims": [{"claim": "сопровождение дешевле на 30%", "status": "supported", "source": 1}], "advisory_notes": []},
+    ensure_ascii=False,
+)
+INVENTED_MESSENGER_CHECK = json.dumps(
+    {
+        "claims": [
+            {"claim": "выручка выросла в пять раз", "status": "unsupported", "source": "", "note": "в каноне этого нет"}
+        ],
+        "advisory_notes": [],
+    },
+    ensure_ascii=False,
+)
+
+
+def _chain_generator(settings: Settings, answer) -> tuple[ContentGenerator, list[tuple[str, int]]]:
+    configured = settings.model_copy(
+        update={
+            "content_provider": "deepseek",
+            "deepseek_api_key": "k",
+            "messenger_editorial_review_max_rounds": 2,
+        }
+    )
+    generator = ContentGenerator(settings=configured)
+    return generator, _stub_complete(generator, answer)
+
+
+def test_a_revised_short_version_is_fact_checked_against_the_canon(settings: Settings) -> None:
+    invented = (
+        "LLM и агенты: Оркестраторы вышли из лабораторий\n\n"
+        "🚀 Команды ставят агентов в прод, выручка выросла в пять раз.\n\n"
+        "📊 Гипотезы проверяются быстрее, инцидентов меньше.\n\n"
+        "💡 Оркестрация стала рабочей практикой, а не демо."
+    )
+
+    def answer(*, kind: str, round: int) -> str:
+        if kind.startswith("surface_adapt"):
+            return _messenger_body()
+        if kind == "messenger_editorial_review":
+            return _revision_request() if round == 1 else _approval()
+        if kind == "messenger_editorial_revision":
+            return invented
+        if kind == "messenger_editorial_fact_check":
+            return CLEAN_MESSENGER_CHECK if round == 1 else INVENTED_MESSENGER_CHECK
+        return ""
+
+    generator, calls = _chain_generator(settings, answer)
+    result = generator.adapt_for_surface(
+        "Канон: сопровождение дешевле на 30%.\n\nВывод.",
+        surface_kind="max",
+        limit_chars=700,
+        topic_label="LLM и агенты",
+    )
+
+    assert [round for kind, round in calls if kind == "messenger_editorial_fact_check"] == [1, 2]
+    review = generator.last_editorial_review
+    assert review["ready"] is False
+    assert review["published_round"] == 1
+    assert "выручка выросла" not in result
+    assert review["chain"][1]["fact_check"]["counts"]["unsupported"] == 1
+
+
+def test_the_messenger_fact_check_runs_without_a_grounding_doubt(settings: Settings) -> None:
+    def answer(*, kind: str, round: int) -> str:
+        if kind.startswith("surface_adapt"):
+            return _messenger_body()
+        if kind == "messenger_editorial_fact_check":
+            return CLEAN_MESSENGER_CHECK
+        return _approval()
+
+    generator, calls = _chain_generator(settings, answer)
+    generator.adapt_for_surface("Канон.\n\nВывод.", surface_kind="max", limit_chars=700, topic_label="LLM и агенты")
+
+    kinds = [kind for kind, _ in calls]
+    assert kinds.count("messenger_editorial_fact_check") == 1
+    review = generator.last_editorial_review
+    assert review["ready"] is True
+    assert review["fact_check_mode"] == "every_version"
+
+
+def test_dropping_theses_after_the_messenger_loop_is_recorded(settings: Settings) -> None:
+    long_version = (
+        "LLM и агенты: Оркестраторы вышли из лабораторий\n\n"
+        "🚀 Команды ставят агентов в прод и сравнивают стоимость сопровождения на длинной дистанции.\n\n"
+        "📊 Разница видна на скорости проверки гипотез и на числе инцидентов в каждой команде.\n\n"
+        "💡 Вывод: оркестрация стала рабочей практикой, а не демо для конференций и отчётов.\n\n"
+        "✅ Следующий шаг — общие правила журналирования действий агента для всех команд."
+    )
+
+    def answer(*, kind: str, round: int) -> str:
+        if kind.startswith("surface_adapt") or kind == "messenger_editorial_revision":
+            return long_version
+        if kind == "messenger_editorial_fact_check":
+            return CLEAN_MESSENGER_CHECK
+        return _approval()
+
+    generator, _calls = _chain_generator(settings, answer)
+    limit = len(long_version) - 40
+    # The loop is told about the overrun and the editor still approves: Python's
+    # blocker keeps the version unready, and the final trim drops a whole thesis.
+    result = generator.adapt_for_surface("Канон.\n\nВывод.", surface_kind="max", limit_chars=limit, topic_label="LLM и агенты")
+
+    assert len(result) <= limit
+    steps = generator.last_editorial_review["post_loop"]
+    assert steps[-1]["step"] == "thesis_trim"
+    assert steps[-1]["before"] > steps[-1]["after"] == len(result)

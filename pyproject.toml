@@ -14,9 +14,12 @@ requires-python = ">=3.11"
 # a ceiling the next major of any of these lands in the production image on the
 # next rebuild, because the image resolves dependencies afresh on every build.
 # The ceiling is the cheap half; the lock file is the other: `uv.lock` is the
-# resolution, `requirements.lock` its hashed export for the image and CI.
-# Refresh both together, and only in a commit that is about dependencies:
+# resolution, `requirements.lock` its hashed export for the image and CI, and
+# `requirements-dev.lock` the same export with the `dev` extra for the CI test
+# tools. Refresh all three together, and only in a commit that is about
+# dependencies:
 #   uv lock && uv export --frozen --no-dev --no-emit-project --format requirements.txt -o requirements.lock
+#   uv export --frozen --extra dev --no-emit-project --format requirements.txt -o requirements-dev.lock
 dependencies = [
   "fastapi>=0.116.0,<1",
   "pydantic>=2.11.0,<3",
@@ -36,6 +39,16 @@ dependencies = [
   # There is no AEAD in the standard library, and hand-rolling one is the worse
   # trade: this is the single dependency that buys it.
   "cryptography>=50,<51",
+  # Discovery v2 reads articles from the open web and needs their main text and
+  # date (docs/discovery/stage2/plan.md, step 2.4). Only `trafilatura.extract` is
+  # used, on a string our own fetcher decoded: never its downloader (20 MB
+  # bodies, an insecure TLS fallback) and never bytes, which it inflates by
+  # their signature without a limit.
+  "trafilatura>=2.0,<3",
+  # Feeds, news sitemaps, the Search API's XML and the registries' XLSX/DOCX are
+  # XML from outside: entity expansion and external DTDs are refused here rather
+  # than left to the parser's defaults (docs/discovery/08-threat-model.md, T2-XML).
+  "defusedxml>=0.7.1,<1",
 ]
 
 [project.optional-dependencies]

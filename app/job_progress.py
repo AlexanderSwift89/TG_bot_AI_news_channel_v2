@@ -26,6 +26,14 @@ lock of its own, held for microseconds, and `tests/test_lock_contention.py`
 checks that a status read answers while a generation holds its lock. A restart
 loses the record, not the work -- the draft is either written or not, and the
 queue shows which.
+
+A record belongs to the owner of the material, like the material does. The
+owner is not passed in: every desk opens its job inside `owner_generation`,
+which names the account that pays (`usage_account`), and `job_progress()`
+takes it from there. The key is `(owner, kind, entity_key)` because the key of
+a day's generation is its date, and two owners generate the same day; a read
+says whose records it may see, so a moderator never learns of another's job
+(`tests/test_owner_isolation.py`).
 """
 
 from __future__ import annotations
@@ -35,12 +43,13 @@ import statistics
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.time_utils import utc_now_naive
+from app.usage_tracking import current_account
 
 STATUS_PENDING = "pending"
 STATUS_RUNNING = "running"
@@ -64,7 +73,9 @@ DEFAULT_STAGE_SECONDS: dict[str, float] = {
     STAGE_SOURCES: 8.0,
     STAGE_SELECT: 15.0,
     STAGE_WRITE: 45.0,
-    STAGE_REVIEW: 60.0,
+    # The fact-checker reads every version since the chain change, one more
+    # call per round (`app/editorial_chain.py`).
+    STAGE_REVIEW: 90.0,
     STAGE_TRANSLATE_SOURCES: 10.0,
     STAGE_TRANSLATE: 30.0,
     STAGE_COVER: 40.0,
@@ -80,9 +91,12 @@ PROVIDER_SPEED_FACTOR: dict[str, float] = {
 PROMPT_KIND_STAGES: dict[str, str] = {
     "topic_selection": STAGE_SELECT,
     "post_summary": STAGE_WRITE,
+    "post_knowledge": STAGE_WRITE,
+    "post_dossier": STAGE_WRITE,
     "weekly_digest": STAGE_WRITE,
     "moderator_revision": STAGE_REVIEW,
     "editorial_review": STAGE_REVIEW,
+    "editorial_fact_check": STAGE_REVIEW,
     "editorial_revision": STAGE_REVIEW,
     "messenger_editorial_review": STAGE_REVIEW,
     "messenger_editorial_fact_check": STAGE_REVIEW,
@@ -125,6 +139,9 @@ class JobProgress:
     provider: str
     stages: tuple[str, ...]
     expected: dict[str, float]
+    # The owner of the material. Kept out of `as_dict()`: the asker already
+    # knows whose records they asked for, and the shape stays the console's.
+    owner_account_id: str | None = None
     status: str = STATUS_PENDING
     stage_index: int = -1
     round: int = 0
@@ -198,12 +215,23 @@ class JobProgress:
         }
 
 
+def _readable(job: JobProgress, owners: Collection[str | None] | None) -> bool:
+    """Whether a read limited to `owners` may see `job`; `None` is no limit."""
+
+    return owners is None or job.owner_account_id in owners
+
+
 class JobRegistry:
-    """The jobs of one service, by `(kind, entity_key)`, and what they taught it."""
+    """The jobs of one service, by `(owner, kind, entity_key)`, and what they taught it.
+
+    Reads take `owners`, the owners whose records the asker may see -- one
+    owner, the administrator together with records that have none, or `None`
+    for everybody's (`app/api/owner_scope.py`, `scope_owners`).
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._jobs: dict[tuple[str, str], JobProgress] = {}
+        self._jobs: dict[tuple[str, str, str], JobProgress] = {}
         self._samples: dict[tuple[str, str], deque[float]] = {}
 
     # -- expectations ------------------------------------------------------
@@ -222,7 +250,7 @@ class JobRegistry:
 
     def start(
         self, kind: str, entity_key: str, stages: tuple[str, ...] | list[str],
-        *, provider: str = "", rounds: int = 0,
+        *, provider: str = "", rounds: int = 0, owner: str | None = None,
     ) -> JobProgress:
         names = tuple(stages)
         with self._lock:
@@ -233,11 +261,12 @@ class JobRegistry:
                 provider=provider,
                 stages=names,
                 expected={name: self.expected_seconds(provider, name) for name in names},
+                owner_account_id=owner,
                 rounds=rounds,
             )
             job.status = STATUS_RUNNING
             job.stage_started_at = job.started_at
-            self._jobs[(kind, job.entity_key)] = job
+            self._jobs[(owner or "", kind, job.entity_key)] = job
         return job
 
     def advance(self, job: JobProgress, stage: str, *, round: int | None = None) -> None:
@@ -289,19 +318,32 @@ class JobRegistry:
 
     # -- reads -------------------------------------------------------------
 
-    def get(self, kind: str, entity_key: str) -> dict[str, Any] | None:
+    def get(
+        self, kind: str, entity_key: str, owners: Collection[str | None] | None = None,
+    ) -> dict[str, Any] | None:
+        """The record of `kind`/`entity_key` among `owners`' records. Without a
+        limit two owners can hold the same key (a date); the newest answers."""
+
+        key = str(entity_key)
         with self._lock:
             self._sweep_locked()
-            job = self._jobs.get((kind, str(entity_key)))
-            return job.as_dict() if job is not None else None
+            found = [
+                job for job in self._jobs.values()
+                if job.kind == kind and job.entity_key == key and _readable(job, owners)
+            ]
+            if not found:
+                return None
+            return max(found, key=lambda job: job.started_at).as_dict()
 
-    def active(self, kind: str | None = None) -> list[dict[str, Any]]:
+    def active(
+        self, kind: str | None = None, owners: Collection[str | None] | None = None,
+    ) -> list[dict[str, Any]]:
         with self._lock:
             self._sweep_locked()
             return [
                 job.as_dict()
                 for job in self._jobs.values()
-                if job.active and (kind is None or job.kind == kind)
+                if job.active and (kind is None or job.kind == kind) and _readable(job, owners)
             ]
 
     def _sweep_locked(self) -> None:
@@ -325,12 +367,15 @@ def job_progress(
 ) -> Iterator[JobProgress | None]:
     """Run the block as one job. An exception marks it failed with its text;
     a normal exit marks it done. `registry` of None is a service without a
-    registry (a bare test), and the block runs unobserved."""
+    registry (a bare test), and the block runs unobserved. The job belongs to
+    the account the block is billed to -- the owner of the material."""
 
     if registry is None:
         yield None
         return
-    job = registry.start(kind, entity_key, stages, provider=provider, rounds=rounds)
+    job = registry.start(
+        kind, entity_key, stages, provider=provider, rounds=rounds, owner=current_account(),
+    )
     token = _current.set((registry, job))
     try:
         yield job

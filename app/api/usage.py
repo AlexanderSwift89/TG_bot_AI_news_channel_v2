@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from app import usage_rate_sync, usage_reports
 from app.api.auth import AuthContext, admin_auth, client_ip, moderator_account_auth, user_agent
 from app.api.deps import get_service, get_settings
-from app.api.errors import moderation_error
+from app.api.errors import CODE_BAD_REQUEST, moderation_error
 from app.api.owner_scope import ADMIN_SCOPE, SIGNED_SCOPE, OwnerScope
 from app.auth_accounts import serialize_account
 from app.budget import BUDGET_FX_SETTING_KEY, fx_from_text, parse_fx, rub_micros_from_text
@@ -409,7 +409,13 @@ def moderation_usage_rate_add(
     try:
         result = service.add_usage_rate(payload.model_dump(), actor=auth.audit_actor)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        refusal = moderation_error(str(exc))
+        # A refusal the table knows carries its code, so the console says it in
+        # the reader's language; every other refusal of the form stays what it
+        # always was, a 422 with the detail.
+        if refusal.code == CODE_BAD_REQUEST:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        raise refusal from exc
     rate = result["rate"]
     record_event(
         service.db,

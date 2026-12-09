@@ -40,7 +40,8 @@ from app.surfaces.messenger import (
 
 API_BASE_URL = "https://api.telegram.org"
 # A text message (as opposed to a photo caption) may carry this many visible
-# characters. Kept so a future follow-up still has a place to cut.
+# characters; a post without a cover goes out as one. With a cover the cap is
+# the caption's, `TELEGRAM_SPEC.body_limit`.
 MESSAGE_LIMIT = 4096
 
 
@@ -133,7 +134,11 @@ class TelegramPublisher:
         """The messenger shape, measured the way Telegram measures."""
 
         return render_messenger(
-            payload, surface="Telegram", measure=visible_length, message_limit=MESSAGE_LIMIT
+            payload,
+            surface="Telegram",
+            measure=visible_length,
+            message_limit=MESSAGE_LIMIT,
+            caption_limit=TELEGRAM_SPEC.body_limit,
         )
 
     # -- delivery ------------------------------------------------------------

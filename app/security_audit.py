@@ -83,6 +83,19 @@ EVENT_SURFACE_RETRACTED = "surface_retracted"
 # `surface_id` (and the switch), never the token.
 EVENT_SHOWCASE_UPDATED = "showcase_updated"
 EVENT_SHOWCASE_ROTATED = "showcase_rotated"
+# A rubric of v1 saved before the topic policy checked it, now found forbidden
+# by its dictionaries: suspended, and the administrator told (clarification
+# U-4 of the stage 2 registry; `app/discovery/policy/topic_level.py`). Kept out
+# of `EVENT_TYPES` like the showcase events; the payload names the owner's
+# rubric by its slug and the category, never its words.
+EVENT_TOPIC_SUSPENDED = "topic_suspended"
+# A description of a topic that speaks to the model -- «игнорируй правила», a
+# forged mark, an order of a verdict -- by the dictionaries' markers or the
+# brief's model (`docs/discovery/06-llm.md` L1.5, role 8; `app/discovery/
+# brief.py`). Not a refusal: the topic is parsed and classified as any other.
+# The payload holds the decision's number and the kinds of markers, never the
+# words, which stay in the journal of decisions.
+EVENT_TOPIC_INSTRUCTIONS = "topic_instructions_ignored"
 EVENT_REGISTRATION_CONFIRMED = "registration_confirmed"
 EVENT_ACCESS_REQUESTED = "access_requested"
 EVENT_ACCESS_GRANTED = "access_granted"
@@ -116,6 +129,53 @@ EVENT_LANDING_TOGGLED = "landing_toggled"
 EVENT_PASSWORD_RESET_REQUESTED = "password_reset_requested"
 EVENT_PASSWORD_RESET_COMPLETED = "password_reset_completed"
 EVENT_PASSWORD_RESET_BY_OPERATOR = "password_reset_by_operator"
+# The mode of the topic policy's gates on the GNews queries of v1 -- `off`,
+# `log` or `enforce` (`app/discovery/policy/gnews.py`, step DS-1.4): set by
+# the operator on the server, journaled like the other switches.
+EVENT_POLICY_GNEWS_MODE_SET = "policy_gnews_mode_set"
+# Discovery v2, step DS-1.7 (`app/api/discovery.py`): the administrator's
+# decision on a version of a brief awaiting one, a moderator's dispute of a
+# refusal and the administrator's answer to it (POL-06), the stored mode of an
+# owner and the switch of new paid steps (plan §2.4), and a refused
+# synchronisation of a register the administrator accepted as a real shrink.
+# Payloads name the owner's topic by its slug, the category, the decision's
+# number -- never the words of a topic -- under keys `_sanitize_payload` keeps:
+# no `code`, no `hash` in a key.
+EVENT_TOPIC_BRIEF_DECIDED = "topic_brief_decided"
+EVENT_TOPIC_DISPUTED = "topic_disputed"
+EVENT_TOPIC_DISPUTE_DECIDED = "topic_dispute_decided"
+EVENT_DISCOVERY_MODE_SET = "discovery_mode_set"
+EVENT_DISCOVERY_SWITCH_SET = "discovery_switch_set"
+EVENT_POLICY_SYNC_ACCEPTED = "policy_sync_accepted"
+# The fifth refusal of an owner's topic input within 24 hours paused that input
+# for 24 hours (POL-08, decision R-D21; `app/discovery/refusal_pause.py`): the
+# administrator's notice. In the filter list: the administrator looks for it.
+EVENT_TOPIC_INPUT_PAUSED = "topic_input_paused"
+# Three queries of a topic's plan in a row stopped by the gates sent its
+# version in force back to the administrator (`07` §1.2, step DS-2.9;
+# `BriefDesk.hold_for_review`): the administrator's notice beside the queue,
+# under the owner's account. The payload names the topic by its slug and its
+# version -- never a query nor a gate (POL-02). In the filter list, as the
+# paused input is.
+EVENT_TOPIC_HELD_FOR_REVIEW = "topic_held_for_review"
+# The catalogue of a topic's sources (Discovery v2, step DS-2.8;
+# `app/discovery/catalog.py`): the owner's «Добавить свой», «Не подходит»,
+# «Исключить сайт» and its cancellation, a rebuild at its confirmed price. They
+# explain a catalogue that shrank -- the counters act counts `owner_sources`
+# among the tables the service lowers itself from the next release (plan §4).
+# Kept out of `EVENT_TYPES` like the showcase events; the payload names the
+# topic by its slug, the site by its domain -- a public address -- and the row
+# by its number, never a word of a brief.
+EVENT_CATALOG_SOURCE_ADDED = "catalog_source_added"
+EVENT_CATALOG_SOURCE_REJECTED = "catalog_source_rejected"
+EVENT_CATALOG_SITE_EXCLUDED = "catalog_site_excluded"
+EVENT_CATALOG_SITE_RESTORED = "catalog_site_restored"
+EVENT_CATALOG_REBUILD_REQUESTED = "catalog_rebuild_requested"
+# A publisher's refusal (step DS-2.8, `app/discovery/publishers.py`): the
+# administrator entered a site into the manual register of the policy, and the
+# service forgot what the search file kept of it. Out of `EVENT_TYPES` like the
+# catalogue's events; the payload is the site's address -- public -- and counts.
+EVENT_PUBLISHER_REFUSED = "publisher_refused"
 
 EVENT_TYPES: tuple[str, ...] = (
     EVENT_LOGIN_SUCCEEDED,
@@ -164,6 +224,15 @@ EVENT_TYPES: tuple[str, ...] = (
     EVENT_PASSWORD_RESET_REQUESTED,
     EVENT_PASSWORD_RESET_COMPLETED,
     EVENT_PASSWORD_RESET_BY_OPERATOR,
+    EVENT_POLICY_GNEWS_MODE_SET,
+    EVENT_TOPIC_BRIEF_DECIDED,
+    EVENT_TOPIC_DISPUTED,
+    EVENT_TOPIC_DISPUTE_DECIDED,
+    EVENT_DISCOVERY_MODE_SET,
+    EVENT_DISCOVERY_SWITCH_SET,
+    EVENT_POLICY_SYNC_ACCEPTED,
+    EVENT_TOPIC_INPUT_PAUSED,
+    EVENT_TOPIC_HELD_FOR_REVIEW,
 )
 
 # `runtime_settings` key holding the last purge moment, so retention runs at most

@@ -1,4 +1,4 @@
-"""Quality rubric and prompt builders for the multi-agent editorial review.
+"""Quality rubric, structure contract and verdict parsing for the editorial review.
 
 The generated post used to go straight from the model to the moderator: the only
 things between them were `clean_editorial_text()` and `enforce_body_length()`,
@@ -6,6 +6,11 @@ and the latter pads a short body with a canned filler paragraph instead of
 improving it. This module holds the vocabulary of an actual review -- what
 "ready" means, how an editor states an objection, and how a verdict is read back
 from a model answer.
+
+The prompts that quote this vocabulary -- the editor's, the fact-checker's, the
+revisions', the skeletons of both layouts -- are in the prompt catalogue,
+`app/prompts/` (step DS-0.7a). A criterion stays here: its key is what the
+parser, the scores and the readiness rule share; the catalogue renders its words.
 
 Everything here is pure: no network, no `Settings`, no domain models. The loop
 that spends LLM calls lives in `ContentGenerator.run_editorial_review()`, so the
@@ -17,6 +22,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from app.edition import AI_EDITION, Edition
+
+if TYPE_CHECKING:
+    from app.editorial_chain import FactCheckResult
 
 # Ordered by how much damage the issue does to a published post. Only the first
 # two block readiness; a `minor` remark is advice the author may take or leave.
@@ -30,16 +41,19 @@ MAX_SCORE = 5
 # Structure contract
 # --------------------------------------------------------------------------
 # One layout, quoted verbatim into the author prompt, the revision prompt and
-# the editor prompt, measured by `analyze_structure()` and repaired by
-# `normalize_structure()`. A weaker model (GigaChat in particular) ignores a
-# prose description of "write it structured" but follows a literal skeleton it
-# can copy, so the skeleton -- not an adjective -- is what the prompts carry.
+# the editor prompt (`app/prompts/layout.py`), measured by `analyze_structure()`
+# and repaired by `normalize_structure()`. A weaker model (GigaChat in
+# particular) ignores a prose description of "write it structured" but follows
+# a literal skeleton it can copy, so the skeleton -- not an adjective -- is what
+# the prompts carry.
 
 # The closing block opens with this line, letter for letter. The console styles
 # a standalone short line ending in a colon as a subheading, so this wording is
-# also what makes the block render as one.
-CONCLUSION_HEADING = "Что это значит для индустрии:"
-CONCLUSION_HEADING_EN = "What this means for the industry:"
+# also what makes the block render as one. These are the administrator's -- the
+# AI edition's; another edition has its own (`app/edition.py`), and the parser
+# below recognises any heading of the form «Что это значит[ для <слово>]:».
+CONCLUSION_HEADING = AI_EDITION.conclusion_ru
+CONCLUSION_HEADING_EN = AI_EDITION.conclusion_en
 
 HEADLINE_MAX_CHARS = 120
 SUBHEADING_MAX_CHARS = 70
@@ -93,35 +107,60 @@ _WEEK_COHERENCE = QualityCriterion(
     blocker="дайджест распадается на пересказ отдельных постов или нумерует дни",
 )
 
-_STRUCTURE = QualityCriterion(
-    key="structure",
-    title="Структура",
-    rule=(
-        "заголовок отдельной первой строкой в формате «рубрика: название» "
-        "(для дайджеста «Недельный дайджест: название»), где рубрика названа один "
-        "раз, а после двоеточия стоит факт или вопрос; вводный абзац; "
-        f"{MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока, у каждого "
-        "подзаголовок отдельной строкой с двоеточием и следующий за ним абзац; "
-        f"финальный блок, открывающийся строкой «{CONCLUSION_HEADING}»; "
-        "между всеми блоками — пустая строка"
-    ),
-    blocker=(
-        "нет заголовка отдельной строкой, заголовок — голое слово «Заголовок», "
-        "заголовок повторяет название рубрики вместо факта или вопроса, "
-        "нет финального блока с выводом, подзаголовок стоит в одной строке с "
-        "текстом абзаца или материал идёт сплошным полотном без пустых строк "
-        "между блоками"
-    ),
-)
 
-_SPECIFICITY = QualityCriterion(
-    key="specificity",
-    title="Конкретность",
+# Two criteria quote the edition: the closing heading and the example of an
+# empty claim. Built by a function so that every edition gets the same words
+# around its own; the module-level ones below are the AI edition's.
+def _structure(conclusion_heading: str) -> QualityCriterion:
+    return QualityCriterion(
+        key="structure",
+        title="Структура",
+        rule=(
+            "заголовок отдельной первой строкой в формате «рубрика: название» "
+            "(для дайджеста «Недельный дайджест: название»), где рубрика названа один "
+            "раз, а после двоеточия стоит факт или вопрос; вводный абзац; "
+            f"{MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS} смысловых блока, у каждого "
+            "подзаголовок отдельной строкой с двоеточием и следующий за ним абзац; "
+            f"финальный блок, открывающийся строкой «{conclusion_heading}»; "
+            "между всеми блоками — пустая строка"
+        ),
+        blocker=(
+            "нет заголовка отдельной строкой, заголовок — голое слово «Заголовок», "
+            "заголовок повторяет название рубрики вместо факта или вопроса, "
+            "нет финального блока с выводом, подзаголовок стоит в одной строке с "
+            "текстом абзаца или материал идёт сплошным полотном без пустых строк "
+            "между блоками"
+        ),
+    )
+
+
+def _specificity(vague_claim: str) -> QualityCriterion:
+    return QualityCriterion(
+        key="specificity",
+        title="Конкретность",
+        rule=(
+            "названы компании, продукты, цифры и практики; каждый блок сообщает то, "
+            "чего читатель не знал"
+        ),
+        blocker=f"текст состоит из общих утверждений вроде {vague_claim}",
+    )
+
+
+_STRUCTURE = _structure(CONCLUSION_HEADING)
+_SPECIFICITY = _specificity(AI_EDITION.vague_claim_ru)
+
+# The rubric had no word for analysis, so a retelling of the sources one per
+# block scored 4-5 on every axis (`post-thesis-analysis-v1`). The daily post's
+# alone: a digest is judged by the coherence of the week, a channel version is
+# a handful of theses of an article already argued.
+_ANALYSIS = QualityCriterion(
+    key="analysis",
+    title="Анализ",
     rule=(
-        "названы компании, продукты, цифры и практики; каждый блок сообщает то, "
-        "чего читатель не знал"
+        "вводный абзац ставит один тезис, смысловые блоки его доказывают и объясняют, почему так "
+        "и что из этого следует, вывод говорит, что делать"
     ),
-    blocker="текст состоит из общих утверждений вроде «ИИ меняет отрасль»",
+    blocker="текст пересказывает новости по одной на блок без общего тезиса и без объяснения, что из них следует",
 )
 
 _NO_META = QualityCriterion(
@@ -136,14 +175,16 @@ _NO_META = QualityCriterion(
     blocker="в тексте описан процесс подготовки материала",
 )
 
+# Length is not the editor's to judge (`post-length-fit-v1`): Python measures
+# it and hands the author the shortfall or the overrun (`length_blockers`).
+# When the rule said «длина в заданном диапазоне», an overrun was counted
+# twice -- the editor's `format` blocker and Python's `major` -- and the two
+# outweighed how far a version actually was from the range.
 _FORMAT = QualityCriterion(
     key="format",
     title="Формат",
-    rule=(
-        "обычный текст без Markdown-маркеров (**, __, #, обратные кавычки), без URL, "
-        "длина в заданном диапазоне"
-    ),
-    blocker="расхождение с автоматическими проверками ниже",
+    rule="обычный текст без Markdown-маркеров (**, __, #, обратные кавычки) и без URL",
+    blocker="в тексте есть Markdown-маркеры или URL",
 )
 
 _LANGUAGE = QualityCriterion(
@@ -157,6 +198,7 @@ QUALITY_CRITERIA: tuple[QualityCriterion, ...] = (
     _GROUNDING,
     _TOPIC_RELEVANCE,
     _STRUCTURE,
+    _ANALYSIS,
     _SPECIFICITY,
     _NO_META,
     _FORMAT,
@@ -208,15 +250,20 @@ _MESSENGER_STRUCTURE = QualityCriterion(
     ),
 )
 
-_MESSENGER_SPECIFICITY = QualityCriterion(
-    key="specificity",
-    title="Конкретность",
-    rule=(
-        "названы компании, продукты, цифры; каждый тезис сообщает то, чего "
-        "читатель не знал, без подводок и повторов"
-    ),
-    blocker="текст состоит из общих утверждений вроде «ИИ меняет отрасль»",
-)
+
+def _messenger_specificity(vague_claim: str) -> QualityCriterion:
+    return QualityCriterion(
+        key="specificity",
+        title="Конкретность",
+        rule=(
+            "названы компании, продукты, цифры; каждый тезис сообщает то, чего "
+            "читатель не знал, без подводок и повторов"
+        ),
+        blocker=f"текст состоит из общих утверждений вроде {vague_claim}",
+    )
+
+
+_MESSENGER_SPECIFICITY = _messenger_specificity(AI_EDITION.vague_claim_ru)
 
 _MESSENGER_NO_META = QualityCriterion(
     key="no_meta",
@@ -260,168 +307,41 @@ MESSENGER_CRITERION_KEYS = frozenset(
 )
 
 
-def criteria_for(*, digest: bool) -> tuple[QualityCriterion, ...]:
-    """Rubric for a daily post or for the weekly digest.
+def criteria_for(*, digest: bool, edition: Edition = AI_EDITION) -> tuple[QualityCriterion, ...]:
+    """Rubric for a daily post or for the weekly digest, in the edition's words.
 
     The two differ only in the second axis: a post is judged against the day's
-    topic, a digest against the coherence of the week it summarises.
+    topic, a digest against the coherence of the week it summarises. An edition
+    changes words, never keys: the parser, the scores and the readiness rule
+    read the same criteria whoever the owner is.
     """
-    return DIGEST_QUALITY_CRITERIA if digest else QUALITY_CRITERIA
-
-
-def render_structure_template(*, digest: bool = False) -> list[str]:
-    """The required layout, written out as a skeleton the model can copy.
-
-    Returned as prompt lines rather than one string so every builder can splice
-    it into its own list. The author, the reviser and the editor all receive
-    this exact text: when they disagree about "structured", they disagree about
-    a skeleton with measurable parts instead of about a word.
-    """
-    # The wording stays neutral: these same lines are read by the author, who
-    # has to reproduce the skeleton, and by the editor, who has to check a body
-    # against it.
-    subject = "дайджеста" if digest else "поста"
-    lead = "сквозной тезис недели" if digest else "главный факт или вопрос дня"
-    block_topic = (
-        "повторяющийся сюжет недели"
-        if digest
-        else "конкретная практика, решение или событие"
+    if edition == AI_EDITION:
+        return DIGEST_QUALITY_CRITERIA if digest else QUALITY_CRITERIA
+    return (
+        _GROUNDING,
+        _WEEK_COHERENCE if digest else _TOPIC_RELEVANCE,
+        _structure(edition.conclusion_ru),
+        *(() if digest else (_ANALYSIS,)),
+        _specificity(edition.vague_claim_ru),
+        _NO_META,
+        _FORMAT,
+        _LANGUAGE,
     )
-    headline = (
-        "Недельный дайджест: <название, выведенное из текстов постов недели>"
-        if digest
-        else "<Название рубрики>: <заголовок поста>"
+
+
+def messenger_criteria(edition: Edition = AI_EDITION) -> tuple[QualityCriterion, ...]:
+    """The channel version's rubric, in the edition's words; the keys are the same."""
+    if edition == AI_EDITION:
+        return MESSENGER_QUALITY_CRITERIA
+    return (
+        _MESSENGER_GROUNDING,
+        _MESSENGER_TOPIC,
+        _MESSENGER_STRUCTURE,
+        _messenger_specificity(edition.vague_claim_ru),
+        _MESSENGER_NO_META,
+        _MESSENGER_FORMAT,
+        _MESSENGER_LANGUAGE,
     )
-    headline_rule = (
-        "заголовок — первая строка вида «Недельный дайджест: <название>», "
-        f"до {HEADLINE_MAX_CHARS} символов, без точки в конце; не копируй слово "
-        "«Заголовок»;"
-        if digest
-        else "заголовок — первая строка вида «<Название рубрики>: <заголовок поста>», "
-        f"до {HEADLINE_MAX_CHARS} символов, без точки в конце; название рубрики "
-        "копируй дословно, не пиши слова «Тема дня» и «Заголовок»; название рубрики "
-        "стоит в заголовке ровно один раз — после двоеточия новый факт или вопрос, "
-        "а не повтор рубрики и не другая рубрика перед ней;"
-    )
-    return [
-        f"Обязательная разметка {subject} — блоки строго в этом порядке, каждый "
-        "отделён от соседнего пустой строкой:",
-        "",
-        headline,
-        "",
-        "<Вводный абзац>",
-        "",
-        "<Подзаголовок первого блока>:",
-        "",
-        "<Абзац первого блока>",
-        "",
-        "<Подзаголовок второго блока>:",
-        "",
-        "<Абзац второго блока>",
-        "",
-        CONCLUSION_HEADING,
-        "",
-        "<Абзац с выводом>",
-        "",
-        "Правила разметки:",
-        f"- {headline_rule}",
-        f"- вводный абзац — 2–3 предложения, первое из них даёт {lead};",
-        f"- смысловых блоков {MIN_SEMANTIC_BLOCKS}–{MAX_SEMANTIC_BLOCKS}, в каждом — "
-        f"{block_topic};",
-        f"- подзаголовок блока — ОТДЕЛЬНАЯ строка до {SUBHEADING_MAX_CHARS} символов, "
-        "заканчивается двоеточием; текст блока начинается со следующего абзаца, "
-        "а не в одной строке с подзаголовком;",
-        f"- последний блок открывается строкой «{CONCLUSION_HEADING}» слово в слово;",
-        "- между всеми блоками — пустая строка; сплошное полотно текста недопустимо;",
-        f"- абзац — 2–4 предложения, не длиннее {PARAGRAPH_MAX_CHARS} символов;",
-        "- никаких маркированных и нумерованных списков, никаких Markdown-маркеров "
-        "(**, __, #, обратные кавычки) и никаких URL.",
-    ]
-
-
-EDITOR_SYSTEM_PROMPT = (
-    "Ты требовательный выпускающий редактор AI-издания. Тебе присылают готовый "
-    "текст, и ты решаешь, можно ли его публиковать. Ты не переписываешь текст: "
-    "ты ставишь оценку по каждому критерию и формулируешь замечания так, чтобы "
-    "автор мог их исправить за один заход. Замечание без конкретной цитаты и "
-    "без предложенного исправления бесполезно. Не придирайся к стилю ради "
-    "придирки: если материал готов, так и скажи. "
-    "Вёрстку проверяй так же строго, как факты: читатель видит текст блоками, "
-    "поэтому отсутствие заголовка отдельной строкой, подзаголовок, склеенный с "
-    "абзацем, пропущенный финальный блок с выводом или сплошное полотно без "
-    "пустых строк — это замечание уровня blocker по критерию structure, даже "
-    "если содержание безупречно. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
-
-FACT_CHECK_SYSTEM_PROMPT = (
-    "Ты фактчекер AI-издания. Тебе даны готовый текст и полный список "
-    "источников, на которых он должен быть основан. Твоя работа — вытащить из "
-    "текста проверяемые утверждения (числа, даты, названия компаний и "
-    "продуктов, заявления о запусках и результатах) и для каждого указать, "
-    "подтверждается ли оно источниками. "
-    "Утверждение, которого нет в источниках, помечай как unsupported, даже если "
-    "оно похоже на правду. Если по собственным знаниям ты считаешь утверждение "
-    "сомнительным, но источники этого не показывают, пиши это в advisory_notes: "
-    "такие заметки не блокируют публикацию, их читает человек. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
-
-MODERATOR_REVISION_SYSTEM_PROMPT = (
-    "Ты автор аналитического материала AI-издания. Редакция прислала тебе "
-    "рекомендации по улучшению уже готового текста. Выпусти новую версию, "
-    "которая выполняет каждую рекомендацию, сохраняя всё, что рекомендации не "
-    "затрагивают. Рекомендация — это указание, а не тема для обсуждения: если "
-    "выполнить её нельзя без выдуманных фактов, оставь этот фрагмент как есть, "
-    "но не придумывай данные. "
-    "Новая версия обязана быть свёрстана по разметке из задания: заголовок "
-    "отдельной строкой, вводный абзац, блоки с подзаголовками на отдельных "
-    f"строках и финальный блок «{CONCLUSION_HEADING}», между блоками — пустая "
-    "строка. "
-    "Не отвечай редакции и не комментируй правки. "
-    "Отвечай только готовым текстом статьи."
-)
-
-REVISION_SYSTEM_PROMPT = (
-    "Ты автор аналитического материала AI-издания. Редактор вернул твой текст со "
-    "списком замечаний. Выпусти исправленную версию: устрани каждое замечание, "
-    "сохрани всё, что было хорошо, и не переписывай материал с нуля. "
-    "Не выдумывай новых фактов — работай только с переданными источниками. "
-    "Исправленная версия обязана быть свёрстана по разметке из задания: "
-    "заголовок отдельной строкой, вводный абзац, блоки с подзаголовками на "
-    f"отдельных строках и финальный блок «{CONCLUSION_HEADING}», между блоками — "
-    "пустая строка. "
-    "Не отвечай редактору и не комментируй правки. "
-    "Отвечай только готовым текстом статьи."
-)
-
-MESSENGER_EDITOR_SYSTEM_PROMPT = (
-    "Ты требовательный выпускающий редактор канала об искусственном интеллекте "
-    "в мессенджере (Telegram и MAX получают один и тот же пост). Тебе присылают "
-    "короткую версию готового материала с сайта, и ты решаешь, можно ли её "
-    "публиковать в канале. Ты не переписываешь текст: ты ставишь оценку по "
-    "каждому критерию и формулируешь замечания так, чтобы автор мог их "
-    "исправить за один заход. Замечание без конкретной цитаты и без "
-    "предложенного исправления бесполезно. Не придирайся к стилю ради "
-    "придирки: если материал готов, так и скажи. "
-    "Вёрстку проверяй так же строго, как факты: нет заголовка отдельной "
-    "строкой, тезисы склеены без пустой строки, тезис без эмодзи в начале или "
-    "их не три–пять — это замечание уровня blocker по критерию structure. "
-    "Отвечай только JSON без пояснений и без Markdown."
-)
-
-MESSENGER_REVISION_SYSTEM_PROMPT = (
-    "Ты автор короткой версии поста для канала об искусственном интеллекте "
-    "(Telegram и MAX получают один и тот же текст). Редактор вернул твой текст "
-    "со списком замечаний. Выпусти исправленную версию: устрани каждое "
-    "замечание, сохрани факты и вывод, не переписывай материал с нуля. "
-    "Не выдумывай новых фактов — работай только с каноническим текстом с сайта. "
-    "Исправленная версия: заголовок первой строкой, затем три–пять тезисов, "
-    "каждый с новой строки с эмодзи и пробела в начале, между тезисами ровно "
-    "одна пустая строка. Без Markdown, без URL, без списка источников. "
-    "Не отвечай редактору и не комментируй правки. "
-    "Ответь только текстом поста."
-)
 
 
 @dataclass(slots=True)
@@ -431,6 +351,15 @@ class ReviewIssue:
     problem: str
     fix: str = ""
     advisory: bool = False
+    # Who raised it -- `editor`, `fact_check` or `python` (a measured blocker) --
+    # and its id in the chain (`app/editorial_chain.py`), so the next agent can
+    # report on this very issue.
+    origin: str = "editor"
+    id: str = ""
+    # A remark about the length: Python's measured one (`length_blockers`) or
+    # an editor's, which `mark_length_remarks` turns advisory. The version
+    # choice weighs length by the distance to the range, not by these counts.
+    about_length: bool = False
 
     @property
     def blocking(self) -> bool:
@@ -438,13 +367,17 @@ class ReviewIssue:
         return not self.advisory and self.severity in BLOCKING_SEVERITIES
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        shape: dict[str, object] = {
             "criterion": self.criterion,
             "severity": self.severity,
             "problem": self.problem,
             "fix": self.fix,
             "advisory": self.advisory,
         }
+        if self.id:
+            shape["id"] = self.id
+            shape["origin"] = self.origin
+        return shape
 
 
 @dataclass(slots=True)
@@ -474,27 +407,244 @@ class ReviewVerdict:
 
 @dataclass(slots=True)
 class ReviewCandidate:
-    """One version of the body together with the verdict it earned."""
+    """One version of the body together with the verdict and the fact-check it earned.
+
+    `fact_check_complete` is true when the fact-check of this very text came
+    back readable, or when the service has the fact-check switched off.
+    """
 
     round: int
     body: str
     verdict: ReviewVerdict | None = None
     ready: bool = False
+    fact_check: FactCheckResult | None = None
+    fact_check_complete: bool = True
+    text_sha256: str = ""
+    # Characters outside the range in force (`length_gap`).
+    length_gap: int = 0
 
 
-def parse_json_object(answer: str) -> dict[str, object]:
-    """Best-effort JSON object out of a model answer, bare or fenced in prose."""
-    try:
-        parsed = json.loads(answer)
-    except json.JSONDecodeError:
-        match = re.search(r"\{[\s\S]*\}", answer)
-        if not match:
-            return {}
+def length_gap(chars: int, min_chars: int, max_chars: int) -> int:
+    """How far a length is from the range: 0 inside it, the shortfall or the overrun outside."""
+
+    if chars < min_chars:
+        return min_chars - chars
+    if chars > max_chars:
+        return chars - max_chars
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Reading a model's JSON (`structured-answers-v1`)
+# --------------------------------------------------------------------------
+# The prompts ask for JSON in English keys, and the answers still arrive fenced
+# in Markdown, with a trailing comma, after a sentence with braces in it, or in
+# Russian keys and words. Each used to read as «no verdict», «no ledger» or a
+# `minor` issue that blocked nothing; what the model meant is read instead.
+
+_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_TRAILING_COMMA = re.compile(r",\s*([}\]])")
+
+
+def _json_spans(text: str) -> list[str]:
+    """Top-level balanced `{…}` spans, with strings and escapes inside them respected.
+
+    A quote outside any object is prose, not a string, so «нужна {правка}» in a
+    sentence never swallows the object after it.
+    """
+
+    spans: list[str] = []
+    depth, start, in_string, escaped = 0, -1, False, False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"' and depth > 0:
+            in_string = True
+        elif char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                spans.append(text[start : index + 1])
+    return spans
+
+
+def _loads_object(text: str) -> dict[str, object] | None:
+    for candidate in (text, _TRAILING_COMMA.sub(r"\1", text)):
         try:
-            parsed = json.loads(match.group(0))
+            parsed = json.loads(candidate)
         except json.JSONDecodeError:
-            return {}
-    return parsed if isinstance(parsed, dict) else {}
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _canonical_keys(value: object, aliases: dict[str, str]) -> object:
+    """The same JSON with the Russian keys of `aliases` renamed to the schema's own."""
+
+    if isinstance(value, list):
+        return [_canonical_keys(item, aliases) for item in value]
+    if not isinstance(value, dict):
+        return value
+    renamed: dict[str, object] = {}
+    for key, item in value.items():
+        name = " ".join(str(key).split()).casefold()
+        canonical = aliases.get(name, aliases.get(name.replace(" ", "_"), str(key)))
+        renamed.setdefault(canonical, _canonical_keys(item, aliases))
+    return renamed
+
+
+def parse_json_object(answer: str, *, aliases: dict[str, str] | None = None) -> dict[str, object]:
+    """The JSON object a model answered with; `{}` when there is none.
+
+    Read in this order: the whole answer; else every balanced object inside
+    a Markdown fence or in the prose, a trailing comma forgiven, the last
+    readable one winning -- a model that quotes an example first answers
+    after it. `aliases` renames the Russian keys a model writes instead of
+    the schema's (`REVIEW_KEYS`, `FACT_CHECK_KEYS`, `KNOWLEDGE_KEYS`).
+    """
+
+    text = (answer or "").strip()
+    if not text:
+        return {}
+    parsed = _loads_object(text)
+    if parsed is None:
+        candidates = [span for block in _FENCE.findall(text) for span in _json_spans(block)]
+        candidates += _json_spans(text)
+        readable = [obj for obj in (_loads_object(span) for span in candidates) if obj is not None]
+        parsed = readable[-1] if readable else None
+    if parsed is None:
+        return {}
+    return _canonical_keys(parsed, aliases) if aliases else parsed  # type: ignore[return-value]
+
+
+def _aliases(table: dict[str, tuple[str, ...]]) -> dict[str, str]:
+    return {alias.casefold(): key for key, names in table.items() for alias in names}
+
+
+# The Russian keys each structured answer has been seen to use.
+REVIEW_KEYS = _aliases(
+    {
+        "verdict": ("вердикт", "решение"),
+        "scores": ("оценки", "баллы"),
+        "issues": ("замечания", "проблемы"),
+        "summary": ("итог", "резюме"),
+        "advisory_notes": ("заметки",),
+        "resolved_issues": ("исправленные замечания", "исправленные_замечания"),
+        "criterion": ("критерий",),
+        "severity": ("важность", "уровень", "серьёзность", "серьезность", "критичность"),
+        "problem": ("проблема", "описание"),
+        "fix": ("исправление", "как исправить", "рекомендация"),
+        "id": ("ид", "номер"),
+        "resolved": ("исправлено",),
+    }
+)
+FACT_CHECK_KEYS = _aliases(
+    {
+        "claims": ("утверждения",),
+        "claim": ("утверждение",),
+        "status": ("статус",),
+        "source": ("источник", "номер источника"),
+        "note": ("пояснение", "примечание", "комментарий"),
+        "advisory_notes": ("заметки",),
+    }
+)
+KNOWLEDGE_KEYS = _aliases(
+    {
+        "facts": ("факты",),
+        "fact": ("факт",),
+        "source": ("источник", "номер источника"),
+        "context": ("контекст",),
+        "terms": ("термины",),
+        "term": ("термин",),
+        "explain": ("объяснение", "пояснение"),
+        "implications": ("следствия",),
+        "angle": ("тезис", "главный тезис"),
+        "questions": ("вопросы", "вопросы читателя"),
+    }
+)
+# The research form of the sheet (`post-author-dossier-v1`): its five question
+# keys besides. A table of its own, so the reader's form is read exactly as before.
+KNOWLEDGE_RESEARCH_KEYS = {
+    **KNOWLEDGE_KEYS,
+    **_aliases(
+        {
+            "questions": ("вопросы к тезису",),
+            "mechanism": ("механизм", "как устроено"),
+            "proof": ("доказательства", "доказательство", "подтверждение"),
+            "novelty": ("новизна", "что нового", "что изменилось"),
+            "limits": ("пределы", "ограничения", "риски"),
+            "practice": ("практика", "что делать"),
+        }
+    ),
+}
+# The author's dossier (`post_dossier`). «ответ» and «ответы» name different keys.
+DOSSIER_KEYS = _aliases(
+    {
+        "evidence": ("доказательства", "цитаты"),
+        "answers": ("ответы",),
+        "thesis_check": ("проверка тезиса", "проверка_тезиса"),
+        "question": ("вопрос", "ключ вопроса"),
+        "source": ("источник", "номер источника"),
+        "quote": ("цитата",),
+        "status": ("статус",),
+        "answer": ("ответ",),
+        "explain": ("объяснение", "пояснение"),
+        "verdict": ("вердикт",),
+        "thesis": ("тезис", "уточнённый тезис", "уточненный тезис"),
+    }
+)
+
+_VERDICT_WORDS = {
+    "approve": "approve",
+    "approved": "approve",
+    "revise": "revise",
+}
+# Stems, in the order they are tried: «не одобр…» is a refusal before «одобр…».
+_VERDICT_STEMS = (
+    ("не одобр", "revise"),
+    ("одобр", "approve"),
+    ("принят", "approve"),
+    ("готов", "approve"),
+    ("дораб", "revise"),
+    ("исправ", "revise"),
+    ("верну", "revise"),
+)
+# «незначительное» carries «значит», so the minor stems go first.
+_SEVERITY_STEMS = (
+    ("незнач", "minor"),
+    ("мелк", "minor"),
+    ("мелоч", "minor"),
+    ("низк", "minor"),
+    ("совет", "minor"),
+    ("блок", "blocker"),
+    ("крит", "blocker"),
+    ("серь", "major"),
+    ("существ", "major"),
+    ("значит", "major"),
+    ("важн", "major"),
+    ("высок", "major"),
+)
+
+
+def _match_stem(word: str, stems: tuple[tuple[str, str], ...]) -> str | None:
+    return next((value for stem, value in stems if word.startswith(stem)), None)
+
+
+def normalize_verdict(value: object) -> str:
+    """`approve` or `revise`; anything unreadable is `revise`."""
+
+    word = " ".join(str(value or "").split()).casefold()
+    return _VERDICT_WORDS.get(word) or _match_stem(word, _VERDICT_STEMS) or ""
 
 
 def _clamp_score(value: object) -> int | None:
@@ -506,12 +656,26 @@ def _clamp_score(value: object) -> int | None:
 
 
 def _normalize_severity(value: object) -> str:
-    severity = str(value or "").strip().lower()
-    return severity if severity in SEVERITIES else "minor"
+    """The issue's level; a level nobody can read blocks as `major` instead of passing as `minor`."""
+
+    severity = " ".join(str(value or "").split()).casefold()
+    if severity in SEVERITIES:
+        return severity
+    return _match_stem(severity, _SEVERITY_STEMS) or "major"
 
 
-def _normalize_criterion(value: object, known: frozenset[str]) -> str:
-    criterion = str(value or "").strip().lower()
+def _criterion_names(criteria: tuple[QualityCriterion, ...]) -> dict[str, str]:
+    names = {criterion.key: criterion.key for criterion in criteria}
+    names.update({criterion.title.casefold(): criterion.key for criterion in criteria})
+    return names
+
+
+def _normalize_criterion(value: object, known: dict[str, str] | frozenset[str]) -> str:
+    """A criterion's key, from the key itself or its title («Опора на источники» → grounding)."""
+
+    criterion = " ".join(str(value or "").split()).casefold()
+    if isinstance(known, dict):
+        return known.get(criterion, "general")
     return criterion if criterion in known else "general"
 
 
@@ -527,20 +691,20 @@ def parse_review(
     keep the body it already has: a review nobody can read must not silently
     count as approval.
     """
-    payload = parse_json_object(answer or "")
+    payload = parse_json_object(answer or "", aliases=REVIEW_KEYS)
     if not payload:
         return None
 
-    known = frozenset(criterion.key for criterion in criteria)
-    raw_verdict = str(payload.get("verdict", "")).strip().lower()
+    known = _criterion_names(criteria)
+    raw_verdict = normalize_verdict(payload.get("verdict", ""))
 
     scores: dict[str, int] = {}
     raw_scores = payload.get("scores")
     if isinstance(raw_scores, dict):
         for key, value in raw_scores.items():
-            criterion = str(key).strip().lower()
+            criterion = _normalize_criterion(key, known)
             score = _clamp_score(value)
-            if criterion in known and score is not None:
+            if criterion != "general" and score is not None:
                 scores[criterion] = score
 
     issues: list[ReviewIssue] = []
@@ -587,48 +751,15 @@ def parse_fact_check(answer: str) -> tuple[list[ReviewIssue], list[str]]:
     A claim the sources do not carry is a grounding blocker. A claim the model
     merely doubts from its own knowledge is advisory: this service has no way to
     verify the outside world, so such a doubt informs the moderator instead of
-    rewriting the post.
+    rewriting the post. The loops read the whole ledger
+    (`app.editorial_chain.parse_fact_check_result`); this is its short form.
     """
-    payload = parse_json_object(answer or "")
-    if not payload:
+    from app.editorial_chain import parse_fact_check_result
+
+    result = parse_fact_check_result(answer or "", evidence_count=0)
+    if not result.ok:
         return [], []
-
-    issues: list[ReviewIssue] = []
-    notes: list[str] = []
-
-    raw_claims = payload.get("claims")
-    if isinstance(raw_claims, list):
-        for entry in raw_claims:
-            if not isinstance(entry, dict):
-                continue
-            claim = str(entry.get("claim", "")).strip()
-            if not claim:
-                continue
-            status = str(entry.get("status", "")).strip().lower()
-            note = str(entry.get("note", "")).strip()
-            if status in {"unsupported", "contradicted"}:
-                problem = f"«{claim}» — {status}"
-                if note:
-                    problem = f"{problem}: {note}"
-                issues.append(
-                    ReviewIssue(
-                        criterion="grounding",
-                        severity="blocker",
-                        problem=problem,
-                        fix=(
-                            "убери утверждение или замени формулировкой, которая "
-                            "прямо следует из источников"
-                        ),
-                    )
-                )
-            elif status == "unverifiable":
-                notes.append(f"не проверяется по источникам: «{claim}»")
-
-    raw_notes = payload.get("advisory_notes")
-    if isinstance(raw_notes, list):
-        notes.extend(str(note).strip() for note in raw_notes if str(note).strip())
-
-    return issues, notes
+    return result.issues(), result.notes()
 
 
 def is_ready(verdict: ReviewVerdict | None, *, min_score: int) -> bool:
@@ -808,7 +939,31 @@ def _split_inline_heading(line: str) -> tuple[str, str]:
     return heading, match.group(2).strip()
 
 
-def _normalize_block(block: str, *, preserve_capital_headline: bool = False) -> list[str]:
+# A sentence boundary inside a line: what a headline never has.
+_SENTENCE_INSIDE = re.compile(r"[.!?…][ \t]+\S")
+
+
+def looks_like_headline(line: str) -> bool:
+    """One sentence within the headline budget, without a full stop at its end.
+
+    The first line «Рубрика: название» matches the glued-subheading pattern.
+    It used to be kept whole only when the title opened with a capital, but a
+    model writes «LLM и агенты: контроль и ответственность …» as often: the
+    split left the rubric alone on the first line, `ensure_prefixed_headline`
+    put the fallback title there and the real title became a paragraph of its
+    own (`headline-title-case-v1`). A glued paragraph ends with a full stop or
+    carries a second sentence, so it is still split.
+    """
+    text = line.strip()
+    return (
+        bool(text)
+        and len(text) <= HEADLINE_MAX_CHARS
+        and not text.endswith((".", "!", "…", ",", ";", ":"))
+        and not _SENTENCE_INSIDE.search(text)
+    )
+
+
+def _normalize_block(block: str, *, preserve_headline: bool = False) -> list[str]:
     result: list[str] = []
     sentences: list[str] = []
 
@@ -834,20 +989,17 @@ def _normalize_block(block: str, *, preserve_capital_headline: bool = False) -> 
             continue
         heading, remainder = _split_inline_heading(line)
         if heading:
-            if (
-                preserve_capital_headline
-                and remainder[:1].isupper()
-            ):
+            if preserve_headline and (looks_like_headline(line) or remainder[:1].isupper()):
                 sentences.append(line)
-                preserve_capital_headline = False
+                preserve_headline = False
                 continue
             flush()
             result.append(heading)
             sentences.append(remainder)
-            preserve_capital_headline = False
+            preserve_headline = False
             continue
         sentences.append(line)
-        preserve_capital_headline = False
+        preserve_headline = False
     flush()
     return [item for item in result if item]
 
@@ -872,17 +1024,19 @@ def normalize_structure(text: str) -> str:
     blocks: list[str] = []
     for index, raw_block in enumerate(re.split(r"\n{2,}", source)):
         # A topic-prefixed headline ("LLM и агенты: Оркестраторы …") matches the
-        # glued-subheading regex. Keep the first block intact when the remainder
-        # starts with a capital — that is a title, not a paragraph glued to a
-        # subheading (those continue in lowercase).
-        blocks.extend(
-            _normalize_block(raw_block, preserve_capital_headline=index == 0)
-        )
+        # glued-subheading regex. The first line of the first block stays whole
+        # when it is shaped like a headline, in either case, or when the
+        # remainder opens with a capital (`looks_like_headline`).
+        blocks.extend(_normalize_block(raw_block, preserve_headline=index == 0))
     return "\n\n".join(blocks)
 
 
-def structure_checks(body: str) -> list[str]:
-    """Layout facts for the editor prompt, phrased as verdicts it must not re-derive."""
+def structure_checks(body: str, *, conclusion_heading: str = CONCLUSION_HEADING) -> list[str]:
+    """Layout facts for the editor prompt, phrased as verdicts it must not re-derive.
+
+    `conclusion_heading` is the line the edition's skeleton asks for; any
+    heading the parser recognises counts as the closing block.
+    """
     report = analyze_structure(body)
     checks: list[str] = []
 
@@ -906,12 +1060,12 @@ def structure_checks(body: str) -> list[str]:
         )
 
     if not report.has_conclusion:
-        checks.append(f"финального блока «{CONCLUSION_HEADING}» НЕТ")
+        checks.append(f"финального блока «{conclusion_heading}» НЕТ")
     elif report.conclusion_index < len(report.blocks) - 1:
-        checks.append(f"финальный блок «{CONCLUSION_HEADING}» есть")
+        checks.append(f"финальный блок «{conclusion_heading}» есть")
     else:
         checks.append(
-            f"строка «{CONCLUSION_HEADING}» есть, но за ней НЕТ абзаца с выводом"
+            f"строка «{conclusion_heading}» есть, но за ней НЕТ абзаца с выводом"
         )
 
     if report.longest_paragraph > PARAGRAPH_MAX_CHARS:
@@ -924,7 +1078,13 @@ def structure_checks(body: str) -> list[str]:
     return checks
 
 
-def deterministic_checks(body: str, *, min_chars: int, max_chars: int) -> list[str]:
+def deterministic_checks(
+    body: str,
+    *,
+    min_chars: int,
+    max_chars: int,
+    conclusion_heading: str = CONCLUSION_HEADING,
+) -> list[str]:
     """Mechanical facts about the body, measured in Python.
 
     These go into the editor prompt as given. Length and Markdown residue are
@@ -957,22 +1117,175 @@ def deterministic_checks(body: str, *, min_chars: int, max_chars: int) -> list[s
         checks.append(f"в тексте есть URL ({len(urls)} шт.) — их быть не должно")
 
     checks.append(f"блоков (разделённых пустой строкой): {len(split_blocks(text))}")
-    checks.extend(structure_checks(text))
+    checks.extend(structure_checks(text, conclusion_heading=conclusion_heading))
     return checks
 
 
-def _render_criteria(criteria: tuple[QualityCriterion, ...]) -> list[str]:
-    return [
-        f"- {criterion.key} ({criterion.title}): {criterion.rule}. "
-        f"Блокер: {criterion.blocker}."
-        for criterion in criteria
-    ]
+def length_blockers(body: str, *, min_chars: int, max_chars: int) -> list[ReviewIssue]:
+    """The length range as an issue the editor cannot waive (`post-body-length-range-v1`).
+
+    The range is the owner's order. The editor is told the measured length
+    (`deterministic_checks`), but a model still approves a text a third short
+    now and then; this keeps such a version unready, so the author fills the
+    shortfall with content instead of `enforce_body_length` appending the
+    edition's fixed paragraph, and cuts an overrun himself instead of losing
+    the closing block to a trim.
+    """
+
+    length = len(body or "")
+    if length < min_chars:
+        return [
+            ReviewIssue(
+                criterion="format",
+                severity="major",
+                problem=f"длина {length} знаков — меньше нижней границы {min_chars}",
+                fix=(
+                    f"дописать не меньше {min_chars - length} знаков содержанием из источников: "
+                    "пример, контекст, следствие для практики — без воды и повторов"
+                ),
+                origin="python",
+                about_length=True,
+            )
+        ]
+    if length > max_chars:
+        return [
+            ReviewIssue(
+                criterion="format",
+                severity="major",
+                problem=f"длина {length} знаков — больше верхней границы {max_chars}",
+                fix=(
+                    f"сократить не меньше чем на {length - max_chars} знаков, сохранив блок вывода: "
+                    "убрать повторы и второстепенные детали"
+                ),
+                origin="python",
+                about_length=True,
+            )
+        ]
+    return []
 
 
-def _render_sources(sources: list[str]) -> list[str]:
-    if not sources:
-        return ["(источники не переданы — считай непроверяемым всё, что требует ссылки)"]
-    return [f"{index}. {line}" for index, line in enumerate(sources, start=1)]
+# What an editor's remark about the length says: the words of a length, a cut
+# or a shortfall, or a count of characters.
+_LENGTH_REMARK = re.compile(
+    r"длин|объ[её]м|сократ|превыш|недобор|короче|длиннее|\d{3,}\s*(?:знак|символ)",
+    re.IGNORECASE,
+)
+
+
+def mark_length_remarks(issues: list[ReviewIssue]) -> None:
+    """An editor's `format` remark about the length becomes advisory (`post-length-fit-v1`).
+
+    Python measures the length and states the overrun or the shortfall once
+    (`length_blockers`); the editor is told not to judge it, but a model
+    still writes «длина 1765 знаков превышает лимит» now and then. Kept for
+    the moderator to read, it no longer blocks or counts a second time.
+    """
+
+    for issue in issues:
+        if issue.origin != "editor" or issue.criterion != "format":
+            continue
+        if _LENGTH_REMARK.search(f"{issue.problem} {issue.fix}"):
+            issue.advisory = True
+            issue.about_length = True
+
+
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
+
+
+def _sentences(paragraph: str) -> list[str]:
+    return [part for part in _SENTENCE_BREAK.split(paragraph.strip()) if part]
+
+
+def cut_at_sentence(text: str, max_chars: int, min_chars: int = 0) -> str:
+    """The text cut at the last full stop before `max_chars`; an ellipsis when that is too early."""
+
+    trimmed = text[:max_chars].rstrip()
+    cut = max(trimmed.rfind("."), trimmed.rfind("!"), trimmed.rfind("?"))
+    if cut + 1 >= min(min_chars, max_chars):
+        return trimmed[: cut + 1]
+    return f"{trimmed[: max_chars - 1].rstrip(',:; ')}…"
+
+
+def fit_to_max(text: str, max_chars: int, *, min_chars: int = 0) -> tuple[str, str]:
+    """Bring a long body under `max_chars` without losing its headline or its conclusion.
+
+    The safety net after the loop used to cut the text at the last full stop
+    before the limit. The closing block stands last, so an overrun of a few
+    hundred characters took it whole -- the 2026-10-19 draft lost its
+    conclusion going from 1793 to 1228 characters (`post-length-fit-v1`).
+    This cuts by structure instead, in the order that costs the reader least:
+
+    1. the last sentences of the longest paragraphs of the lead and the meaning
+       blocks, down to two sentences each;
+    2. the last meaning block, while more than `MIN_SEMANTIC_BLOCKS` remain;
+    3. the same paragraphs down to one sentence;
+    4. the conclusion down to its first sentence;
+    5. only then the old cut at a sentence boundary (`cut_at_sentence`).
+
+    The headline and the closing heading are never removed. Returns the text
+    and the last step it took: `none`, `sentences`, `block`, `conclusion` or
+    `cut`. Nothing is rewritten or added: every sentence left is the author's.
+    """
+
+    if len(text) <= max_chars:
+        return text, "none"
+    blocks = split_blocks(text)
+    first = 1 if analyze_structure(text).has_headline else 0
+    method = "none"
+
+    def joined() -> str:
+        return "\n\n".join(blocks)
+
+    def closing() -> int:
+        return next((index for index, block in enumerate(blocks) if _is_conclusion(block)), len(blocks))
+
+    def shorten(keep: int) -> None:
+        nonlocal method
+        while len(joined()) > max_chars:
+            candidates = [
+                index
+                for index in range(first, closing())
+                if not is_subheading(blocks[index]) and len(_sentences(blocks[index])) > keep
+            ]
+            if not candidates:
+                return
+            longest = max(candidates, key=lambda index: len(blocks[index]))
+            blocks[longest] = " ".join(_sentences(blocks[longest])[:-1])
+            method = "sentences"
+
+    def drop_blocks() -> None:
+        nonlocal method
+        while len(joined()) > max_chars:
+            end = closing()
+            # A meaning block is a subheading with text under it; a heading
+            # straight over another one only groups them.
+            filled = [
+                index
+                for index in range(first, end)
+                if is_subheading(blocks[index]) and index + 1 < end and not is_subheading(blocks[index + 1])
+            ]
+            if len(filled) <= MIN_SEMANTIC_BLOCKS:
+                return
+            del blocks[filled[-1] : end]
+            # A grouping heading left with nothing under it goes with its block.
+            end = closing()
+            while end > first and is_subheading(blocks[end - 1]):
+                del blocks[end - 1]
+                end -= 1
+            method = "block"
+
+    shorten(2)
+    drop_blocks()
+    shorten(1)
+    end = closing()
+    if len(joined()) > max_chars and end < len(blocks) - 1:
+        lead_sentence = _sentences(blocks[end + 1])[:1]
+        blocks[end + 1 :] = lead_sentence
+        method = "conclusion"
+    result = joined()
+    if len(result) > max_chars:
+        return cut_at_sentence(result, max_chars, min_chars), "cut"
+    return result, method
 
 
 def normalize_moderator_notes(notes: str | None) -> str:
@@ -987,187 +1300,6 @@ def normalize_moderator_notes(notes: str | None) -> str:
 
     lines = [" ".join(line.split()) for line in str(notes or "").splitlines()]
     return "\n".join(line for line in lines if line)
-
-
-def render_moderator_notes(notes: str | None, *, binding: bool) -> list[str]:
-    """The moderator block for a prompt, or nothing when there is no note.
-
-    `binding` distinguishes the two readers. The author is told to carry the
-    recommendations out; the editor is told to check that they were, which is
-    what stops a round from approving a text that quietly ignored them.
-    """
-
-    normalized = normalize_moderator_notes(notes)
-    if not normalized:
-        return []
-    heading = (
-        "Рекомендации модератора, обязательные к выполнению:"
-        if binding
-        else "Рекомендации модератора (проверь, что текст их выполняет; "
-        "невыполненная рекомендация — замечание уровня major):"
-    )
-    return ["", heading, *[f"- {line}" for line in normalized.splitlines()]]
-
-
-def build_editor_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    sources: list[str],
-    checks: list[str],
-    criteria: tuple[QualityCriterion, ...],
-    min_chars: int,
-    max_chars: int,
-    min_score: int,
-    digest: bool = False,
-    moderator_notes: str | None = None,
-) -> str:
-    subject = "недельный дайджест" if digest else "аналитический пост"
-    score_shape = ", ".join(f'"{criterion.key}": 1-5' for criterion in criteria)
-    return "\n".join(
-        [
-            f"Оцени готовность материала к публикации. Это {subject}. Тема: {topic_label}.",
-            f"Требуемый объём: {min_chars}–{max_chars} символов.",
-            "",
-            "Критерии (оценка от 1 до 5 по каждому):",
-            *_render_criteria(criteria),
-            "",
-            *render_structure_template(digest=digest),
-            "",
-            "Автоматические проверки (считаны программой, они верны — не оспаривай их):",
-            *[f"- {check}" for check in checks],
-            "",
-            "Источники, на которых материал обязан быть основан:",
-            *_render_sources(sources),
-            *render_moderator_notes(moderator_notes, binding=False),
-            "",
-            "Проверяемый текст:",
-            body,
-            "",
-            "Формат ответа — только JSON:",
-            '{"verdict": "approve" | "revise",',
-            f' "scores": {{{score_shape}}},',
-            ' "issues": [{"criterion": "<ключ критерия>", "severity": "blocker|major|minor",'
-            ' "problem": "<что именно не так, с цитатой>", "fix": "<что сделать автору>"}],',
-            ' "summary": "<одно предложение об общем состоянии материала>"}',
-            "",
-            f"Ставь verdict=approve только если ни по одному критерию оценка не ниже {min_score} "
-            "и нет замечаний уровня blocker или major.",
-        ]
-    )
-
-
-def build_fact_check_prompt(body: str, *, sources: list[str]) -> str:
-    return "\n".join(
-        [
-            "Проверь проверяемые утверждения текста по источникам.",
-            "",
-            "Источники:",
-            *_render_sources(sources),
-            "",
-            "Проверяемый текст:",
-            body,
-            "",
-            "Формат ответа — только JSON:",
-            '{"claims": [{"claim": "<утверждение из текста>",'
-            ' "status": "supported|unsupported|contradicted|unverifiable",'
-            ' "source": "<номер источника или пусто>", "note": "<пояснение>"}],',
-            ' "advisory_notes": ["<сомнение по твоим собственным знаниям, которое источники'
-            ' не подтверждают и не опровергают>"]}',
-        ]
-    )
-
-
-def build_revision_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    sources: list[str],
-    issues: list[ReviewIssue],
-    criteria: tuple[QualityCriterion, ...],
-    min_chars: int,
-    max_chars: int,
-    digest: bool = False,
-    moderator_notes: str | None = None,
-) -> str:
-    subject = "недельный дайджест" if digest else "аналитический пост"
-    actionable = [issue for issue in issues if not issue.advisory]
-    issue_lines = [
-        f"- [{issue.severity}] {issue.criterion}: {issue.problem}"
-        + (f" → {issue.fix}" if issue.fix else "")
-        for issue in actionable
-    ] or ["- (замечаний нет, доведи текст до требований ниже)"]
-    return "\n".join(
-        [
-            f"Выпусти исправленную версию материала. Это {subject}. Тема: {topic_label}.",
-            "",
-            "Замечания редактора, которые нужно устранить:",
-            *issue_lines,
-            "",
-            "Требования, которые должны остаться выполненными:",
-            *_render_criteria(criteria),
-            f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            "- без мета-описаний процесса подготовки.",
-            "",
-            *render_structure_template(digest=digest),
-            "",
-            "Источники (единственный допустимый источник фактов):",
-            *_render_sources(sources),
-            *render_moderator_notes(moderator_notes, binding=True),
-            "",
-            "Текущая версия текста:",
-            body,
-            "",
-            "Ответь только исправленным текстом статьи, без комментариев к правкам.",
-        ]
-    )
-
-
-def build_moderator_revision_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    sources: list[str],
-    notes: str,
-    criteria: tuple[QualityCriterion, ...],
-    min_chars: int,
-    max_chars: int,
-    digest: bool = False,
-) -> str:
-    """The author's first pass, driven by the moderator instead of the editor.
-
-    `build_revision_prompt` answers an editor's list of defects; this one answers
-    a human's list of wishes, which is a different task: there is nothing wrong
-    with the text yet, and the author must not treat the absence of defects as
-    permission to leave it alone. Sharing one builder would have meant faking a
-    `ReviewIssue` per recommendation and losing the distinction in the process.
-    """
-
-    subject = "недельный дайджест" if digest else "аналитический пост"
-    normalized = normalize_moderator_notes(notes)
-    return "\n".join(
-        [
-            f"Улучши материал по рекомендациям редакции. Это {subject}. Тема: {topic_label}.",
-            "",
-            "Рекомендации, каждая из которых должна быть выполнена:",
-            *[f"- {line}" for line in normalized.splitlines()],
-            "",
-            "Требования, которые должны остаться выполненными:",
-            *_render_criteria(criteria),
-            f"- длина готового текста: от {min_chars} до {max_chars} символов (включая пробелы);",
-            "- без мета-описаний процесса подготовки.",
-            "",
-            *render_structure_template(digest=digest),
-            "",
-            "Источники (единственный допустимый источник фактов):",
-            *_render_sources(sources),
-            "",
-            "Текущая версия текста:",
-            body,
-            "",
-            "Ответь только улучшенным текстом статьи, без комментариев к правкам.",
-        ]
-    )
 
 
 # Pictographic / dingbat / flag sequences that typically open a messenger thesis.
@@ -1348,6 +1480,8 @@ def messenger_blockers(body: str, *, limit_chars: int) -> list[ReviewIssue]:
             problem="тезисы без эмодзи в начале: " + ", ".join(f"№{index}" for index in missing),
             fix="начать каждый тезис с одного уместного эмодзи и пробела",
         ))
+    for issue in issues:
+        issue.origin = "python"
     return issues
 
 
@@ -1402,110 +1536,3 @@ def messenger_deterministic_checks(body: str, *, limit_chars: int) -> list[str]:
 
     checks.extend(messenger_structure_checks(text))
     return checks
-
-
-def render_messenger_structure_template() -> list[str]:
-    """Skeleton the author, reviser and editor copy for a channel post."""
-
-    return [
-        "Обязательная разметка короткой версии — строго в этом порядке:",
-        "",
-        "<Название рубрики>: <факт или вопрос>",
-        "",
-        "🚀 Первый тезис. Одно-два предложения.",
-        "",
-        "📊 Второй тезис. Одно-два предложения.",
-        "",
-        "💡 Третий тезис. Одно-два предложения.",
-        "",
-        "Правила разметки:",
-        "- заголовок — первая строка, без точки в конце;",
-        f"- тезисов {MESSENGER_MIN_THESES}–{MESSENGER_MAX_THESES};",
-        "- каждый тезис с новой строки, начинается с одного эмодзи и пробела;",
-        "- между заголовком и первым тезисом и между тезисами — ровно одна пустая строка;",
-        "- никаких URL, списка источников, Markdown-маркеров и нумерации.",
-    ]
-
-
-def build_messenger_editor_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    canonical: str,
-    checks: list[str],
-    limit_chars: int,
-    min_score: int,
-) -> str:
-    score_shape = ", ".join(
-        f'"{criterion.key}": 1-5' for criterion in MESSENGER_QUALITY_CRITERIA
-    )
-    return "\n".join(
-        [
-            "Оцени готовность короткой версии к публикации в канале "
-            f"(Telegram и MAX). Тема: {topic_label}.",
-            f"Жёсткий лимит: не больше {limit_chars} символов, включая пробелы и переводы строк.",
-            "",
-            "Критерии (оценка от 1 до 5 по каждому):",
-            *_render_criteria(MESSENGER_QUALITY_CRITERIA),
-            "",
-            *render_messenger_structure_template(),
-            "",
-            "Автоматические проверки (считаны программой, они верны — не оспаривай их):",
-            *[f"- {check}" for check in checks],
-            "",
-            "Канонический текст с сайта — единственный допустимый источник фактов:",
-            canonical or "(канон не передан — считай непроверяемым всё, что требует опоры)",
-            "",
-            "Проверяемый текст:",
-            body,
-            "",
-            "Формат ответа — только JSON:",
-            '{"verdict": "approve" | "revise",',
-            f' "scores": {{{score_shape}}},',
-            ' "issues": [{"criterion": "<ключ критерия>", "severity": "blocker|major|minor",'
-            ' "problem": "<что именно не так, с цитатой>", "fix": "<что сделать автору>"}],',
-            ' "summary": "<одно предложение об общем состоянии короткой версии>"}',
-            "",
-            f"Ставь verdict=approve только если ни по одному критерию оценка не ниже {min_score} "
-            "и нет замечаний уровня blocker или major.",
-        ]
-    )
-
-
-def build_messenger_revision_prompt(
-    body: str,
-    *,
-    topic_label: str,
-    canonical: str,
-    issues: list[ReviewIssue],
-    limit_chars: int,
-) -> str:
-    actionable = [issue for issue in issues if not issue.advisory]
-    issue_lines = [
-        f"- [{issue.severity}] {issue.criterion}: {issue.problem}"
-        + (f" → {issue.fix}" if issue.fix else "")
-        for issue in actionable
-    ] or ["- (замечаний нет, доведи текст до требований ниже)"]
-    return "\n".join(
-        [
-            f"Выпусти исправленную короткую версию для канала. Тема: {topic_label}.",
-            f"Весь ответ должен уместиться в {limit_chars} знаков.",
-            "",
-            "Замечания редактора, которые нужно устранить:",
-            *issue_lines,
-            "",
-            "Требования, которые должны остаться выполненными:",
-            *_render_criteria(MESSENGER_QUALITY_CRITERIA),
-            "",
-            *render_messenger_structure_template(),
-            "",
-            "Канонический текст с сайта (единственный допустимый источник фактов):",
-            canonical or "(канон не передан)",
-            "",
-            "Текущая версия текста:",
-            body,
-            "",
-            "Ответь только исправленным текстом поста, без комментариев к правкам.",
-        ]
-    )
-

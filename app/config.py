@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import os
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -10,7 +12,25 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.auth_passwords import describe_hash_problem
 from app.calendar_logic import normalize_publish_time
+from app.generation_profile import MODEL_ID_PATTERN
 from app.surface_secrets import KEY_BYTES as SURFACE_KEY_BYTES
+
+
+def _same_file(first: str, second: str) -> bool:
+    """Whether two paths name one file: resolved -- `..` folded, links followed -- and, when both are there, by inode."""
+
+    try:
+        one, two = Path(first).resolve(), Path(second).resolve()
+    except (OSError, RuntimeError):
+        # A path that cannot be resolved is no proof of two files.
+        return True
+    if os.path.normcase(one) == os.path.normcase(two):
+        return True
+    try:
+        return os.path.samefile(one, two)
+    except OSError:
+        # One of them is not there yet: the resolved names above decided.
+        return False
 
 
 class Settings(BaseSettings):
@@ -61,6 +81,22 @@ class Settings(BaseSettings):
     # it needs that provider's credentials, so it stays opt-in.
     editorial_review_provider: Literal["same", "deepseek", "gigachat"] = "same"
     editorial_fact_check_enabled: bool = True
+    # The knowledge sheet before the author (Generated Knowledge Prompting,
+    # `app/knowledge.py`): one structured call per post. `false` writes from the
+    # sources alone, as before -- the switch for an operational rollback.
+    editorial_knowledge_enabled: bool = True
+    # The author's dossier (`app/dossier.py`, `post-author-dossier-v1`): the
+    # sheet asks five questions of its thesis and one more structured call
+    # answers them from the sources before the author writes. Off until the
+    # quality stand measures it: off, every prompt and every stored draft is
+    # byte for byte what it was.
+    editorial_dossier_enabled: bool = False
+    # Ask the provider for JSON where a parser reads the answer -- the editor,
+    # the fact-checker, the knowledge sheet, topic selection, source titles
+    # (`structured-answers-v1`): DeepSeek's `json_object`, GigaChat's
+    # `json_schema` with `strict`. A provider that refuses the format is asked
+    # again without it. `false` sends the requests as before.
+    llm_structured_output: bool = True
     # Unattended editorial budget for a Telegram/MAX adaptation. Independent of
     # the site post's `editorial_review_max_rounds`: a channel version is shorter
     # and needs a dedicated round count. `0` restores the single-shot rewrite.
@@ -74,27 +110,36 @@ class Settings(BaseSettings):
             "ai_regulation_and_security",
         ]
     )
+    # A keyword is found as a whole word, a Latin one with its plural; `*` at the
+    # end of a word finds every word that begins with it
+    # (`ContentGenerator.topic_relevance`). A stem whose family is one word goes
+    # with the star (`нейросет*`); one that runs on into another family is
+    # spelled out in forms: `агенты`, not `агент*` (`агентство`), `разработчик*`,
+    # not `разработк*` (`разработка месторождения`), `этика`, not `этик*`
+    # (`этикетка`). `tests/test_source_relevance.py` holds each rubric to both.
     topic_keywords: dict[str, list[str]] = Field(
         default_factory=lambda: {
             "llm_and_agents": [
                 "llm", "agent", "copilot", "gpt", "claude", "prompt",
-                "агент", "промпт", "нейросет", "языков",
+                "агент", "агенты", "агентов", "ии-агент*", "ai-агент*", "агентн*",
+                "промпт*", "нейросет*", "языков* модел*",
             ],
             "ai_in_business": [
-                "startup", "funding", "enterprise", "рынок", "бизнес", "productivity",
-                "стартап", "внедрен", "корпоратив",
+                "startup", "funding", "enterprise", "productivity",
+                "рынок", "рынк*", "бизнес", "бизнеса", "бизнесу", "бизнесе",
+                "стартап*", "внедрен*", "корпоративн*",
             ],
             "ai_in_development": [
-                "open source", "framework", "model release", "api", "benchmark", "sdk",
-                "фреймворк", "релиз", "открыт", "разработк",
+                "open source", "open-source", "framework", "model release", "api", "benchmark", "sdk",
+                "фреймворк*", "релиз*", "открытый код", "открытым кодом", "открытого кода", "разработчик*",
             ],
             "robotics_and_hardware": [
-                "robot", "drone", "chip", "npu", "gpu", "edge ai",
-                "робот", "роботов", "дрон", "чип", "железо", "нейроморф",
+                "robot*", "drone", "chip", "npu", "gpu", "edge ai",
+                "робот*", "дрон", "дроны", "дронов", "чип", "чипы", "чипов", "железо", "нейроморф*",
             ],
             "ai_regulation_and_security": [
                 "safety", "regulation", "compliance", "ethics", "privacy", "risk",
-                "регулирован", "этик", "безопасност", "конфиденциальн", "риск",
+                "регулирован*", "этика", "этики", "этике", "безопасност*", "конфиденциальн*", "риск*",
             ],
         }
     )
@@ -118,10 +163,65 @@ class Settings(BaseSettings):
     # so raising the cover budget silently raised this one too -- and this one
     # is held under `db.lock` whenever the scheduler tick generates.
     llm_thinking_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    # The DeepSeek model of the Discovery v2 tasks (topic brief, query plan,
+    # grading, policy vote), apart from `deepseek_model`, which writes the
+    # posts: the two move separately (decision R-D36 of
+    # docs/discovery/stage2/plan.md). The default is the id production pins.
+    # Since 2026-09-10 DeepSeek routes it "temporarily" to V4.1-Flash, whose own
+    # id is `deepseek-flash` (docs/discovery/06-llm.md L9.4); the switch waits
+    # until `raw_usage.model` on a backup copy shows what serves the old id.
+    discovery_llm_model: str = "deepseek-v4-flash"
+    # The synchronisation of the topic policy's registers by the `discovery`
+    # job (step DS-1.3b of docs/discovery/stage2/plan.md, §2.4): the lists of
+    # the Ministry of Justice and the Bank of Russia's warning list, daily.
+    # Off in code, on with wave 1 after the counters act of schema S1. Off --
+    # or a mandatory register without a successful synchronisation for 72
+    # hours -- keeps the policy closed (I-D11): no search of v2, no GNews query
+    # in `enforce`, no topic verdict "allowed".
+    policy_sync_enabled: bool = False
+    # The switches of Discovery v2 (docs/discovery/stage2/plan.md §2.4), off in
+    # code. `discovery_enabled` lets v2 work at all: the brief, the votes of the
+    # topic policy, and later the catalogue and the runs. `discovery_live_enabled`
+    # lets a stored `live` of anybody but the administrator act as `live`; until
+    # then it acts as `shadow` (decision R-D27: not before the lawyer answers).
+    # The administrator's switch of new paid steps lives in the database, not
+    # here: it is flipped without a deploy (`app/discovery/modes.py`).
+    discovery_enabled: bool = False
+    discovery_live_enabled: bool = False
+    # Alice AI LLM Flash, the second voice of the topic policy (level T, step
+    # DS-1.5): Yandex AI Studio, OpenAI-compatible chat completions. The address
+    # is the one the provider's own SDK (yandex-ai-studio-sdk) sends them to; the
+    # key is the service account's the owner issues for Discovery (decision
+    # R-D37), with its folder. The model id could not be read in any documentation
+    # this service reaches -- the pages answer a robot with a captcha -- so it is a
+    # setting, and a wrong id is an edit of `.env`; the ledger prices it by the
+    # bare id (`require_billing` refuses an id without a rate before the network).
+    discovery_yandex_api_key: str = ""
+    discovery_yandex_folder_id: str = ""
+    discovery_alice_url: str = "https://llm.api.cloud.yandex.net/v1/chat/completions"
+    discovery_alice_model: str = "aliceai-llm-flash"
+    # Yandex Search API for Discovery v2 (step DS-2.6, `app/discovery/search_client.py`):
+    # web search, deferred and synchronous, and Wordstat, under the same key and
+    # folder of `signal-desk-discovery` -- one account with the role
+    # `search-api.webSearch.user` beside the AI one, one key with the scope
+    # `yc.search-api.execute` beside the AI ones (R-D37, plan §6). The hosts are
+    # the ones Yandex Cloud's registry of endpoints names for the services
+    # `searchapi` and `operation`; the paths are the proto's and live in the
+    # client. Without the key or the folder nothing is sent (`not_configured`).
+    discovery_search_url: str = "https://searchapi.api.cloud.yandex.net"
+    discovery_operation_url: str = "https://operation.api.cloud.yandex.net"
     gigachat_api_key: str = ""
-    gigachat_base_url: str = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
+    # Since 2026-07-17 Sber's target address for every client is api.giga.chat;
+    # the old gigachat.devices.sberbank.ru keeps serving earlier connections
+    # and is to be retired, and structured output is documented for the new
+    # one only. The token is still issued by ngw.devices.sberbank.ru. Both
+    # hosts chain to the Russian Trusted Root CA of app/certs/ (step DS-0.10
+    # of docs/discovery/stage2/plan.md; developers.sber.ru, GigaChat API,
+    # "URL для подключения", checked 2026-10-11). An `.env` that names the old
+    # address overrides these defaults until it is edited.
+    gigachat_base_url: str = "https://api.giga.chat/v1/chat/completions"
     gigachat_oauth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-    gigachat_models_url: str = "https://gigachat.devices.sberbank.ru/api/v1/models"
+    gigachat_models_url: str = "https://api.giga.chat/v1/models"
     gigachat_scope: str = "GIGACHAT_API_PERS"
     gigachat_model: str = "GigaChat-2-Max"
     # Price sources for the spend ledger. DeepSeek publishes a server-rendered
@@ -268,6 +368,11 @@ class Settings(BaseSettings):
     # frontend is a separate static host, so this is not the API's own origin.
     frontend_base_url: str = ""
     sqlite_path: str = "data/service.sqlite3"
+    # The search file of Discovery v2 (ADR-D03, `app/discovery/store.py`): the
+    # candidates, texts, vectors and caches of the runs, in a second SQLite
+    # file outside the backup. Made only while `discovery_enabled` is on,
+    # opened whenever it exists; `:memory:` in the tests.
+    discovery_sqlite_path: str = "data/discovery.sqlite3"
 
     # Publication surfaces -- Telegram, Dzen and MAX. Off by default: an
     # installation that has not configured a surface must behave exactly as it
@@ -318,16 +423,6 @@ class Settings(BaseSettings):
     # unlike Telegram, MAX is reachable from the networks this service runs on,
     # and a shared HTTPS_PROXY would still be the wrong tool.
     max_api_base_url: str = "https://platform-api2.max.ru"
-    # An additional CA file (PEM) loaded next to the system store: the root of
-    # Минцифры's НУЦ, which `platform-api2.max.ru` and Sber's endpoints chain to
-    # and `python:3.11-slim` does not ship. In the image the same root goes into
-    # the system store from `app/certs/` (see Dockerfile), so this is for a venv.
-    tls_ca_bundle: str = ""
-    # While the root is absent the MAX and GigaChat adapters retry a failed
-    # certificate check without verification -- every production call to MAX
-    # ran that way (review finding N-11). Off once the root is in place; on is
-    # reported as a production warning so it cannot go unnoticed.
-    tls_insecure_retry: bool = True
     # An additional CA file (PEM) loaded next to the system store: the root of
     # Минцифры's НУЦ, which `platform-api2.max.ru` and Sber's endpoints chain to
     # and `python:3.11-slim` does not ship. In the image the same root goes into
@@ -409,6 +504,36 @@ class Settings(BaseSettings):
             cleaned[topic_key] = normalized_keywords
         return cleaned
 
+    @field_validator("discovery_llm_model")
+    @classmethod
+    def validate_discovery_llm_model(cls, value: str) -> str:
+        # The shape a preset's model id is held to, read from the same pattern so
+        # the two cannot drift. Shape only: whether the id can be paid for is the
+        # ledger's answer (`require_billing`), and a list of ids would go stale.
+        # Empty is refused rather than defaulted -- leaving the variable out is
+        # what gives the default.
+        model = value.strip()
+        if not MODEL_ID_PATTERN.match(model):
+            raise ValueError(
+                "discovery_llm_model must be a model id: Latin letters, digits, '.', '_', ':' "
+                "or '-', 1 to 64 characters"
+            )
+        return model
+
+    @field_validator("discovery_alice_model")
+    @classmethod
+    def validate_discovery_alice_model(cls, value: str) -> str:
+        # The model of a URI `gpt://<folder>/<model>[/<branch>]`: the same shape
+        # as any model id, and AI Studio's branch (`latest`, `rc`) when one is
+        # named. The folder is not written here -- it is the folder setting's.
+        model, _, branch = value.strip().partition("/")
+        if not MODEL_ID_PATTERN.match(model) or (branch and not branch.isalnum()) or len(branch) > 16:
+            raise ValueError(
+                "discovery_alice_model must be a model id, optionally with a branch: "
+                "'aliceai-llm-flash' or 'aliceai-llm-flash/latest'"
+            )
+        return value.strip()
+
     @field_validator("moderator_password_hash")
     @classmethod
     def validate_moderator_password_hash(cls, value: str) -> str:
@@ -435,6 +560,24 @@ class Settings(BaseSettings):
         for topic in self.daily_topics:
             if topic not in self.topic_keywords:
                 raise ValueError(f"topic_keywords must contain config for topic: {topic}")
+        return self
+
+    @model_validator(mode="after")
+    def validate_discovery_sqlite_path(self) -> "Settings":
+        # The search file is a second file with a connection, a lock and a
+        # version of its own, and it is made again whenever its version is not
+        # its code's (ADR-D03): pointed at the main database it would delete
+        # the service's data on the first start. Compared as files, not as
+        # spellings: `data/../data/service.sqlite3`, a link to the directory, a
+        # hard link or another case on a disk that ignores it name the same
+        # file (G-S2, finding A-5; the store refuses a file without its mark too).
+        memory = ":memory:"
+        if (
+            self.discovery_sqlite_path != memory
+            and self.sqlite_path != memory
+            and _same_file(self.discovery_sqlite_path, self.sqlite_path)
+        ):
+            raise ValueError("discovery_sqlite_path must name another file than sqlite_path")
         return self
 
     @model_validator(mode="after")

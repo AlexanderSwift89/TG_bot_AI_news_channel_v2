@@ -8,6 +8,8 @@ reprice the ledger from its date and leave a journal row.
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timedelta
 
 import pytest
@@ -129,6 +131,175 @@ def test_zero_and_one_micro_unit_are_still_prices() -> None:
     assert _price("$0,28").price_micros == 280_000
 
 
+def test_the_forms_take_search_and_ai_studio_prices_in_their_own_unit_and_window() -> None:
+    """Search API is sold per 1 000 requests, by day and by night; embeddings by
+    input tokens alone. A unit or a window the pair is not sold in would be a
+    row no call ever reads, so it is refused like any other nonsense."""
+
+    sync_night = validate_rate_fields(
+        provider="yandexsearch", model="web-sync", unit="request", window="night", currency="RUB",
+        price="366", effective_from="2026-10-05",
+    )
+    assert (sync_night.unit, sync_night.window, sync_night.price_micros) == ("request", "night", 366_000_000)
+    (wordstat,) = parse_rate_feed(
+        {"rates": [{"model": "wordstat-top", "unit": "request", "currency": "RUB", "price": "20"}]},
+        "yandexsearch", effective_from="2026-10-05T06:00:00",
+    )
+    assert (wordstat.window, wordstat.price_micros) == ("any", 20_000_000)
+    embeddings = validate_rate_fields(
+        provider="yandexai", model="text-embeddings-v2-doc", unit="input", window="any", currency="RUB",
+        price="10,1", effective_from="2026-10-05",
+    )
+    assert embeddings.price_micros == 10_100_000
+
+    def refused(match: str, **fields: str) -> None:
+        typed = {
+            "provider": "yandexsearch", "model": "web-async", "unit": "request", "window": "day",
+            "currency": "RUB", "price": "30.5", "effective_from": "2026-10-05", **fields,
+        }
+        with pytest.raises(ValueError, match=match):
+            validate_rate_fields(**typed)
+
+    refused("unit", unit="input")  # a search is not sold by the token
+    refused("unit", provider="yandexai", model="text-embeddings-v2-doc", unit="output", window="any")
+    refused("unit", provider="deepseek", model="deepseek-v4-flash", unit="request", window="any")
+    refused("unit", provider="yandexart", model="*", unit="request", window="any")
+    refused("window", window="peak")  # the search night is not DeepSeek's off-peak
+    refused("window", provider="deepseek", model="deepseek-v4-flash", unit="input", window="night")
+    refused("window", provider="yandexai", model="aliceai-llm-flash", unit="input", window="day")
+
+
+def test_the_rate_form_offers_exactly_what_the_service_accepts() -> None:
+    from app.usage_rate_sync import PROVIDERS, UNITS, WINDOWS
+    from tests import _frontend as fe
+
+    html = fe.index()
+
+    def options(select_id: str) -> list[str]:
+        start = html.index(f'id="{select_id}"')
+        return re.findall(r'<option value="([^"]+)"', html[start:html.index("</select>", start)])
+
+    assert options("usageRateProvider") == list(PROVIDERS)
+    assert options("usageRateUnit") == list(UNITS)
+    assert options("usageRateWindow") == list(WINDOWS)
+    assert {"yandexsearch", "yandexai"} <= set(PROVIDERS)
+    assert "request" in UNITS and {"day", "night"} <= set(WINDOWS)
+
+
+def test_a_web_search_mode_takes_a_day_and_a_night_price_and_no_round_the_clock_one(service: AINewsService) -> None:
+    """Search API sells web search at a day price and a night price and has
+    none for the whole day. `select_rates` lets a window's row beat `any`
+    whatever their dates, so an `any` row typed beside the built-in day and
+    night was stored, reported as added and read by no call: the searches went
+    on at 30.50 and 25.41. Refused now in the form, in a feed and in the
+    service, with a reason that names the two windows; Wordstat, sold round
+    the clock, and DeepSeek, whose windows sit beside `any`, take what they
+    took."""
+
+    def fields(**changed: str) -> dict[str, str]:
+        return {
+            "provider": "yandexsearch", "model": "web-async", "unit": "request", "window": "any",
+            "currency": "RUB", "price": "35.00", "effective_from": "2026-10-06", **changed,
+        }
+
+    for typed in (fields(), fields(model="web-sync"), fields(window="peak")):
+        with pytest.raises(ValueError, match="must be one of day, night: "):
+            validate_rate_fields(**typed)
+    with pytest.raises(ValueError, match="must be one of day, night: "):
+        parse_rate_feed(
+            {"rates": [{"model": "web-async", "unit": "request", "currency": "RUB", "price": "35"}]},
+            "yandexsearch", effective_from="2026-10-06T06:00:00",
+        )
+    rates_before = len(service.db.list_usage_rates())
+    with pytest.raises(ValueError, match="must be one of day, night: "):
+        service.add_usage_rate(fields(), actor="admin:test")
+    assert len(service.db.list_usage_rates()) == rates_before
+
+    # The day and the night go in as they did; so does every other pair.
+    assert validate_rate_fields(**fields(window="day")).window == "day"
+    assert validate_rate_fields(**fields(model="web-sync", window="night")).window == "night"
+    assert validate_rate_fields(**fields(model="wordstat-top")).window == "any"
+    assert validate_rate_fields(**fields(model="wordstat-top", window="night")).window == "night"
+    assert validate_rate_fields(**fields(model="*")).window == "any"
+    for window in ("any", "peak", "offpeak"):
+        typed = fields(provider="deepseek", model="deepseek-v4-flash", unit="input", window=window, currency="USD")
+        assert validate_rate_fields(**typed).window == window
+
+
+def test_the_console_offers_the_windows_the_service_takes_for_every_pair() -> None:
+    """The window select is read from the pair the way the service reads it
+    (`windows_for`): the console's copy of the rule and the service's agree on
+    every pair the price list names, on a provider's `*` and on an id nobody
+    lists yet."""
+
+    from app.usage_pricing import BUILTIN_RATES, windows_for
+    from app.usage_rate_sync import PROVIDERS
+    from tests import _frontend as fe
+
+    pairs = sorted(
+        {(rate.provider, rate.model) for rate in BUILTIN_RATES}
+        | {(provider, model) for provider in PROVIDERS for model in ("*", "web-new", "a-model-of-tomorrow")}
+    )
+    harness = fe.function_body(fe.script(), "function usageRateWindows(", "// One model's price line") + (
+        f"console.log(JSON.stringify({json.dumps(pairs)}.map(([provider, model]) => usageRateWindows(provider, model))));\n"
+    )
+
+    assert json.loads(fe.run_node(harness)) == [list(windows_for(provider, model)) for provider, model in pairs]
+
+
+def test_the_window_select_follows_the_pair_and_a_new_provider_starts_over() -> None:
+    """Web search is offered the day and the night and nothing else; a model
+    sold round the clock gets `any` back, a typed id is read as typed, and a
+    new provider starts from the first window it is sold in -- where the form
+    used to put `any` whatever the provider, the one window web search lacks."""
+
+    from tests import _frontend as fe
+
+    script = fe.script()
+    harness = (
+        "const USAGE_CUSTOM_MODEL = '__custom__';\n"
+        "const field = (value) => ({ value });\n"
+        "const usageRateProvider = field('deepseek');\n"
+        "const usageRateModel = field('deepseek-v4-flash');\n"
+        "const usageRateModelCustom = field('');\n"
+        "const usageRateWindow = { value: 'any', options: ['any', 'peak', 'offpeak', 'day', 'night']"
+        ".map((value) => ({ value, hidden: false, disabled: false })) };\n"
+        + fe.function_body(script, "function usageRateWindows(", "// One model's price line")
+        + fe.function_body(script, "function applyUsageRateWindows(", "usageRateProvider.addEventListener(")
+        + """
+const seen = [];
+const offered = () => usageRateWindow.options.filter((option) => !option.hidden && !option.disabled).map((option) => option.value);
+const look = () => seen.push([usageRateWindow.value, offered()]);
+usageRateProvider.value = 'yandexsearch'; usageRateModel.value = 'web-async'; applyUsageRateWindows(true); look();
+usageRateWindow.value = 'night'; usageRateModel.value = 'wordstat-top'; applyUsageRateWindows(false); look();
+usageRateWindow.value = 'any'; usageRateModel.value = USAGE_CUSTOM_MODEL; usageRateModelCustom.value = ' web-sync ';
+applyUsageRateWindows(false); look();
+usageRateProvider.value = 'deepseek'; usageRateModel.value = 'deepseek-v4-flash'; applyUsageRateWindows(true); look();
+usageRateWindow.value = 'peak'; usageRateProvider.value = 'gigachat'; usageRateModel.value = 'GigaChat-2-Max';
+applyUsageRateWindows(false); look();
+console.log(JSON.stringify(seen));
+"""
+    )
+
+    assert json.loads(fe.run_node(harness)) == [
+        ["day", ["day", "night"]],
+        ["night", ["any", "day", "night"]],
+        ["day", ["day", "night"]],
+        ["any", ["any", "peak", "offpeak"]],
+        ["any", ["any"]],
+    ]
+
+    # Wired wherever the pair changes: a new provider, a model picked or
+    # typed, the model list drawn again, a "no rate" badge filling the form.
+    handlers = fe.function_body(script, 'usageRateProvider.addEventListener("change"', "// Fill the form with what")
+    assert "applyUsageRateWindows(true)" in handlers and 'usageRateWindow.value = "any"' not in handlers
+    assert handlers.count("applyUsageRateWindows(false)") == 2, "the model select and the typed id"
+    models = fe.function_body(script, "function renderUsageRateModels(", "function applyUsageRateWindows(")
+    assert "applyUsageRateWindows(false)" in models
+    prefill = fe.function_body(script, "function prefillUsageRate(", "async function syncUsageRates(")
+    assert "applyUsageRateWindows(false)" in prefill
+
+
 # --- The check --------------------------------------------------------------------------
 
 
@@ -185,6 +356,7 @@ def test_a_feed_replaces_the_page_and_the_check_runs_once_a_day(settings, monkey
     checks = check_if_due(db, feed_settings, now=now)
     assert checks is not None and {c.provider: c.status for c in checks} == {
         "deepseek": CHECK_OK, "gigachat": CHECK_UNSUPPORTED, "yandexart": CHECK_OK,
+        "yandexsearch": CHECK_UNSUPPORTED, "yandexai": CHECK_UNSUPPORTED,
     }
     assert select_rates(db.list_usage_rates("yandexart"), "yandexart", "aliceai-image-art-3.0", now.isoformat())["image"].price_micros == 2_500_000
     assert check_if_due(db, feed_settings, now=now + timedelta(hours=5)) is None, "not due yet"
@@ -274,7 +446,7 @@ def test_an_admin_enters_a_price_by_hand_and_the_ledger_is_repriced(rates_app, s
     assert duplicate.status_code == 422
 
     listing = admin.get("/api/moderation/usage/rates").json()
-    assert {c["provider"] for c in listing["checks"]} == {"deepseek", "gigachat", "yandexart"}
+    assert {c["provider"] for c in listing["checks"]} == {"deepseek", "gigachat", "yandexart", "yandexsearch", "yandexai"}
     gigachat = next(c for c in listing["checks"] if c["provider"] == "gigachat")
     assert gigachat["status"] == MANUAL and gigachat["manual_by"] == f"admin:{settings.moderator_login}"
 
@@ -300,6 +472,69 @@ def test_a_price_that_is_not_a_number_is_a_422_and_nothing_is_stored(
     ).fetchone()[0] == 0
 
 
+def test_an_admin_types_a_search_price_per_thousand_and_the_search_is_repriced(
+    rates_app, settings, service: AINewsService, sign_in
+) -> None:
+    service.db.insert_usage(UsageRecord(
+        call_id="q", kind="search_submit", provider="yandexsearch", model="web-async", status=STATUS_OK,
+        units=1, created_at="2026-10-06T12:00:00",  # 15:00 in Moscow: the day price
+    ))
+    admin = TestClient(rates_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+
+    added = admin.post("/api/moderation/usage/rates", json={
+        "provider": "yandexsearch", "model": "web-async", "unit": "request", "window": "day",
+        "currency": "RUB", "price": "31,00", "effective_from": "2026-10-06",
+    })
+
+    assert added.status_code == 200, added.text
+    assert added.json()["repriced"] == 1
+    row = service.db.conn.execute("SELECT currency, cost_micros FROM generation_usage WHERE call_id = 'q'").fetchone()
+    assert (row["currency"], row["cost_micros"]) == ("RUB", 31_000), "31 roubles per 1 000 requests, 0.031 per request"
+    by_token = admin.post("/api/moderation/usage/rates", json={
+        "provider": "yandexsearch", "model": "web-async", "unit": "input", "window": "day",
+        "currency": "RUB", "price": "31", "effective_from": "2026-10-07",
+    })
+    assert by_token.status_code == 422 and "unit" in by_token.json()["detail"]
+
+
+def test_a_round_the_clock_web_search_price_is_a_coded_refusal_and_nothing_is_stored(
+    rates_app, settings, service: AINewsService, sign_in
+) -> None:
+    """`yandexsearch / web-async / request / any / 35.00`, typed as the form
+    used to offer it after the provider was picked: "rate added", and the
+    searches priced by the built-in day and night as before. Now a 422 with a
+    code, so the console says why in the reader's language; the form's other
+    refusals stay what they were, a 422 with the detail."""
+
+    service.db.insert_usage(UsageRecord(
+        call_id="q", kind="search_submit", provider="yandexsearch", model="web-async", status=STATUS_OK,
+        units=1, created_at="2026-10-06T12:00:00",  # 15:00 in Moscow: the day price
+    ))
+    admin = TestClient(rates_app)
+    sign_in(admin, settings.moderator_login, settings.moderator_password)
+    rates_before = len(service.db.list_usage_rates())
+
+    refused = admin.post("/api/moderation/usage/rates", json={
+        "provider": "yandexsearch", "model": "web-async", "unit": "request", "window": "any",
+        "currency": "RUB", "price": "35.00", "effective_from": "2026-10-06",
+    })
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "rate_window_day_night"
+    assert len(service.db.list_usage_rates()) == rates_before
+    row = service.db.conn.execute("SELECT cost_micros FROM generation_usage WHERE call_id = 'q'").fetchone()
+    assert row["cost_micros"] == 30_500, "the built-in day price, 30.50 per 1 000 requests"
+    assert service.db.conn.execute(
+        "SELECT COUNT(*) FROM security_events WHERE event_type = 'usage_rate_added'"
+    ).fetchone()[0] == 0
+    unit = admin.post("/api/moderation/usage/rates", json={
+        "provider": "yandexsearch", "model": "web-async", "unit": "input", "window": "day",
+        "currency": "RUB", "price": "31", "effective_from": "2026-10-07",
+    })
+    assert unit.status_code == 422 and "code" not in unit.json()
+
+
 def test_only_an_admin_may_enter_prices_or_run_the_check(rates_app, settings, service, sign_in, monkeypatch) -> None:
     from app.auth_accounts import ROLE_MODERATOR, new_account_id
     from app.auth_passwords import hash_password
@@ -321,6 +556,7 @@ def test_only_an_admin_may_enter_prices_or_run_the_check(rates_app, settings, se
     assert response.status_code == 200, response.text
     assert {c["provider"]: c["status"] for c in response.json()["checks"]} == {
         "deepseek": CHECK_OK, "gigachat": CHECK_UNSUPPORTED, "yandexart": CHECK_UNSUPPORTED,
+        "yandexsearch": CHECK_UNSUPPORTED, "yandexai": CHECK_UNSUPPORTED,
     }
     event = service.db.conn.execute("SELECT event_type FROM security_events ORDER BY id DESC LIMIT 1").fetchone()
     assert event["event_type"] == "usage_rates_checked"

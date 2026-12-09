@@ -107,6 +107,12 @@ def test_a_migration_moves_nothing_that_is_counted(tmp_path: Path) -> None:
     assert "surface_showcases" not in after["changing"]
     assert before["preserved"]["surface_showcases"] is None
     assert after["preserved"]["surface_showcases"] == 0
+    # Schema S1 of Discovery v2 is preserved from the release of S2 on: on a
+    # file older than its tables the counts are absent, then empty; the
+    # sequences of its journals read zero on both sides.
+    assert (before["preserved"]["topic_briefs"], after["preserved"]["topic_briefs"]) == (None, 0)
+    assert (before["preserved"]["discovery_queries_sequence"], after["preserved"]["discovery_queries_sequence"]) == (0, 0)
+    assert (before["changing"]["discovery_runs"], after["changing"]["discovery_runs"]) == (None, 0)
 
 
 def test_a_lost_channel_showcase_is_a_loss(tmp_path: Path) -> None:
@@ -236,6 +242,12 @@ def test_the_counters_only_a_loss_lowers_are_named() -> None:
         "surface_showcases",
         "latest_post_date",
         "latest_publication_at",
+        # Versions of a brief are never deleted (Discovery v2, schema S1), and
+        # no purge lowers the highest id a journal has handed out.
+        "topic_briefs",
+        "policy_sync_runs_sequence",
+        "policy_decisions_sequence",
+        "discovery_queries_sequence",
     }
 
 
@@ -252,7 +264,7 @@ def test_the_command_writes_json_and_refuses_a_mismatch(tmp_path: Path, capsys) 
     # A table the release introduces is named, so the act can quote it, and it
     # is not among the losses.
     report = capsys.readouterr().err
-    assert "introduced:\n  leads: None -> 0 (introduced)" in report
+    assert "  leads: None -> 0 (introduced)" in report[report.index("introduced:"):]
     assert "LOST OR REWRITTEN" not in report
     assert "every preserved counter matches" in report
 
@@ -652,3 +664,251 @@ def test_the_topic_plan_seed_moves_only_what_it_announces(tmp_path: Path, settin
     assert after["changing"]["account_settings"] == before["changing"]["account_settings"] + 1
     # The script is standard library only and repeats the key; it must not drift.
     assert db_counters.TOPIC_PLAN_SEED_MARKER == TOPIC_PLAN_SEED_MARKER
+
+
+# --- Schema S1 of Discovery v2: preserved from the release of schema S2 on --------
+
+# One row of each table, as the code of wave 1 writes one: the columns without
+# a default and nothing else, so the case also proves the table takes a row of
+# that shape.
+S1_ROWS: dict[str, str] = {
+    "topic_briefs": (
+        "INSERT INTO topic_briefs(account_id, topic_slug, version, state, brief_json, origin, "
+        "created_at, created_by, updated_at) VALUES('acct-admin', 'llm_and_agents', 1, 'active', '{}', "
+        "'backfill', '2026-10-12T06:00:00', 'system:backfill', '2026-10-12T06:00:00')"
+    ),
+    "policy_denylist": (
+        "INSERT INTO policy_denylist(address, kind, register, added_at, added_by) "
+        "VALUES('excluded.example.test', 'domain', 'manual', '2026-10-12T06:00:00', 'admin:alexa')"
+    ),
+    "policy_names": (
+        "INSERT INTO policy_names(register, entry_ref, entity_kind, name, normalized, added_at, added_by) "
+        "VALUES('manual', 'manual-1', 'organisation', 'Организация-образец', 'организация образец', "
+        "'2026-10-12T06:00:00', 'admin:alexa')"
+    ),
+    "policy_sync_runs": (
+        "INSERT INTO policy_sync_runs(register, started_at, status) "
+        "VALUES('extremist_orgs', '2026-10-12T06:00:00', 'running')"
+    ),
+    "policy_decisions": (
+        "INSERT INTO policy_decisions(decision_id, created_at, account_id, kind, policy_version, outcome, actor) "
+        "VALUES(lower(hex(randomblob(5))), '2026-10-12T06:00:00', 'acct-admin', 'verdict', 1, 'allowed', 'system')"
+    ),
+    "discovery_queries": (
+        "INSERT INTO discovery_queries(created_at, kind, channel, purpose, account_id, policy_version, outcome) "
+        "VALUES('2026-10-12T06:00:00', 'search', 'gnews', 'v1_day', 'acct-admin', 1, 'sent')"
+    ),
+}
+
+# The journals with a retention (`docs/discovery/stage2/plan.md` §4): their
+# purge lowers the count, and nothing lowers the highest id they ever handed out.
+S1_JOURNALS = ("policy_sync_runs", "policy_decisions", "discovery_queries")
+# Rewritten both ways by every synchronisation: never preserved.
+S1_REGISTERS = ("policy_denylist", "policy_names")
+
+
+def test_schema_s1_is_preserved_from_the_release_after_the_one_that_brought_it() -> None:
+    """Plan §4: the release that brought S1 counted its six tables among the
+    changing -- rows appear before its act -- and promised the move to the
+    schema commit of the next wave. Versions of a brief are never deleted;
+    a journal is purged by age, so its count is one the service lowers itself,
+    while its growth is read from `sqlite_sequence`, which no purge lowers: the
+    `MAX(id)` of an emptied journal would be `None`, and `N -> None` a loss."""
+
+    changing = {name for name, _ in db_counters.CHANGING}
+    preserved = {name for name, _ in db_counters.PRESERVED}
+
+    assert "topic_briefs" in preserved
+    assert "topic_briefs" not in db_counters.LOWERED_BY_USE
+    for journal in S1_JOURNALS:
+        assert journal in preserved and journal in db_counters.LOWERED_BY_USE
+        assert f"{journal}_sequence" in preserved
+        assert f"{journal}_sequence" not in db_counters.LOWERED_BY_USE
+    assert set(S1_REGISTERS) <= changing
+    assert set(S1_REGISTERS).isdisjoint(preserved)
+    assert changing & set(S1_ROWS) == set(S1_REGISTERS)
+
+
+def _released_s1(tmp_path: Path, rows: dict[str, int]) -> Path:
+    """A live database of the release that brought S1, with some rows written since."""
+
+    path = _migrated(tmp_path)
+    for table, count in rows.items():
+        for _ in range(count):
+            _write(path, S1_ROWS[table])
+    return path
+
+
+def _baseline(path: Path, tmp_path: Path, capsys) -> Path:
+    baseline = tmp_path / "before.json"
+    assert main([str(path)]) == 0
+    baseline.write_text(capsys.readouterr().out, encoding="utf-8")
+    return baseline
+
+
+def test_a_lost_version_of_a_brief_is_a_loss(tmp_path: Path, capsys) -> None:
+    """A version carries the verdict it was given (POL-05) and is never deleted,
+    so fewer rows is `shrank`, and a version saved between the backup and the
+    act is growth."""
+
+    path = _released_s1(tmp_path, {"topic_briefs": 1})
+    baseline = _baseline(path, tmp_path, capsys)
+
+    _write(
+        path,
+        "INSERT INTO topic_briefs(account_id, topic_slug, version, state, brief_json, origin, created_at, "
+        "created_by, updated_at) VALUES('acct-admin', 'llm_and_agents', 2, 'pending_approval', '{}', 'edit', "
+        "'2026-10-13T06:00:00', 'admin:alexa', '2026-10-13T06:00:00')",
+    )
+    assert main([str(path), "--compare", str(baseline)]) == 3
+    assert "topic_briefs: 1 -> 2 (grew)" in capsys.readouterr().err
+
+    _write(path, "DELETE FROM topic_briefs")
+    assert main([str(path), "--compare", str(baseline)]) == 1
+    lost = capsys.readouterr().err
+    assert "topic_briefs: 1 -> 0 (shrank)" in lost[lost.index("LOST OR REWRITTEN:"):]
+
+
+@pytest.mark.parametrize("journal", S1_JOURNALS)
+def test_a_purged_journal_is_lowered_by_the_service_and_never_a_loss(tmp_path: Path, capsys, journal: str) -> None:
+    """A case per journal. Its purge between the backup and the act lowers the
+    count -- explained from the purge's log line, exit 4 -- and leaves its
+    sequence where it was; a new row and a purge at once keep the count and
+    grow the sequence. Emptied entirely, it is still exit 4, not 1."""
+
+    path = _released_s1(tmp_path, {journal: 2})
+    baseline = _baseline(path, tmp_path, capsys)
+    before = json.loads(baseline.read_text(encoding="utf-8"))["preserved"]
+    assert (before[journal], before[f"{journal}_sequence"]) == (2, 2)
+
+    _write(path, f"DELETE FROM {journal} WHERE id = (SELECT MIN(id) FROM {journal})")
+    _write(path, S1_ROWS[journal])
+    assert main([str(path), "--compare", str(baseline)]) == 3
+    report = capsys.readouterr().err
+    assert f"{journal}_sequence: 2 -> 3 (grew)" in report
+    assert f"  {journal}: " not in report
+
+    _write(path, f"DELETE FROM {journal}")
+    assert main([str(path), "--compare", str(baseline)]) == 4
+    report = capsys.readouterr().err
+    assert f"{journal}: 2 -> 0 (lowered)" in report[report.index("LOWERED"):]
+    assert "LOST OR REWRITTEN" not in report
+
+
+@pytest.mark.parametrize("journal", S1_JOURNALS)
+def test_a_journal_that_starts_after_the_backup_grows(tmp_path: Path, capsys, journal: str) -> None:
+    """A journal that never had a row has no line in `sqlite_sequence`; its
+    first row, written between the backup and the act, is growth from zero,
+    not `None -> 1`."""
+
+    path = _released_s1(tmp_path, {})
+    baseline = _baseline(path, tmp_path, capsys)
+    assert json.loads(baseline.read_text(encoding="utf-8"))["preserved"][f"{journal}_sequence"] == 0
+
+    _write(path, S1_ROWS[journal])
+    assert main([str(path), "--compare", str(baseline)]) == 3
+    report = capsys.readouterr().err
+    assert f"{journal}_sequence: 0 -> 1 (grew)" in report
+    assert f"{journal}: 0 -> 1 (grew)" in report
+
+
+@pytest.mark.parametrize("journal", S1_JOURNALS)
+def test_a_journal_whose_sequence_went_back_is_a_loss(tmp_path: Path, capsys, journal: str) -> None:
+    """Nothing in the application lowers `sqlite_sequence`: an older copy put
+    back, or the table rebuilt, does. That is the loss path."""
+
+    path = _released_s1(tmp_path, {journal: 2})
+    baseline = _baseline(path, tmp_path, capsys)
+
+    _write(path, f"DELETE FROM {journal} WHERE id = (SELECT MAX(id) FROM {journal})")
+    _write(path, "UPDATE sqlite_sequence SET seq = 1 WHERE name = ?", (journal,))
+    assert main([str(path), "--compare", str(baseline)]) == 1
+    lost = capsys.readouterr().err
+    assert f"{journal}_sequence: 2 -> 1 (shrank)" in lost[lost.index("LOST OR REWRITTEN:"):]
+
+
+@pytest.mark.parametrize("table", S1_REGISTERS)
+def test_a_register_table_stays_among_the_changing(tmp_path: Path, capsys, table: str) -> None:
+    """A synchronisation rewrites a register both ways, so its rows are an
+    expected change in every release, never a verdict."""
+
+    path = _released_s1(tmp_path, {table: 1})
+    baseline = _baseline(path, tmp_path, capsys)
+
+    _write(path, f"DELETE FROM {table}")
+    assert main([str(path), "--compare", str(baseline)]) == 0
+    report = capsys.readouterr().err
+    assert f"  {table}: 1 -> 0\n" in report[report.index("changed as expected:"):]
+    assert "LOST OR REWRITTEN" not in report
+
+
+# --- Schema S2 of Discovery v2: four tables, expected to change in their release ---
+
+# One row of each table, as the code of wave 2 writes one: the columns without
+# a default and nothing else.
+S2_ROWS: dict[str, str] = {
+    "owner_sources": (
+        "INSERT INTO owner_sources(account_id, topic_slug, url, host, state, origin, added_at, added_by, updated_at) "
+        "VALUES('acct-admin', 'llm_and_agents', 'https://news.example.test/', 'news.example.test', 'candidate', "
+        "'brief_example', '2026-10-13T06:00:00', 'system:catalog', '2026-10-13T06:00:00')"
+    ),
+    "discovery_runs": (
+        "INSERT INTO discovery_runs(run_id, account_id, payer_account_id, mode, post_date, topic_slug, "
+        "brief_version, policy_version, state, created_at, updated_at) VALUES('run-1', 'acct-admin', "
+        "'acct-admin', 'shadow', '2026-10-13', 'llm_and_agents', 1, 1, 'planned', '2026-10-13T02:00:00', "
+        "'2026-10-13T02:00:00')"
+    ),
+    "discovery_operations": (
+        "INSERT INTO discovery_operations(purpose, account_id, payer_account_id, policy_version, created_at, "
+        "updated_at) VALUES('run', 'acct-admin', 'acct-admin', 1, '2026-10-13T02:00:00', '2026-10-13T02:00:00')"
+    ),
+    "discovery_quota_days": (
+        "INSERT INTO discovery_quota_days(account_id, local_day, mode, kind, used, updated_at) "
+        "VALUES('acct-admin', '2026-10-13', 'all', 'search', 1, '2026-10-13T02:00:00')"
+    ),
+}
+
+
+def test_schema_s2_is_counted_among_the_changing_in_the_release_that_brings_it() -> None:
+    """Plan §4, as for S1: what writes these tables arrives with them, and
+    `None -> N` among the preserved is a loss. The schema commit of the next
+    wave (S3a, step 3.8a) moves `owner_sources` to the counters the service
+    lowers itself, the two journals' counts likewise with their growth by
+    `sqlite_sequence`; the day counters stay changing for good."""
+
+    changing = {name for name, _ in db_counters.CHANGING}
+    preserved = {name for name, _ in db_counters.PRESERVED}
+    assert set(S2_ROWS) <= changing
+    assert set(S2_ROWS).isdisjoint(preserved)
+    assert set(S2_ROWS).isdisjoint(db_counters.LOWERED_BY_USE)
+
+
+@pytest.mark.parametrize("table", sorted(S2_ROWS))
+def test_a_schema_s2_table_changes_as_expected_and_never_as_a_loss(tmp_path: Path, capsys, table: str) -> None:
+    """A case per table. Absent before the release, empty after its first
+    start; a row written before the act and the same row dropped again -- a
+    purge, a source the owner removed, a new day -- are printed as expected
+    changes and never decide the verdict."""
+
+    path = _released_s1(tmp_path, {})
+    _write(path, f"DROP TABLE {table}")
+    baseline = _baseline(path, tmp_path, capsys)
+    assert json.loads(baseline.read_text(encoding="utf-8"))["changing"][table] is None
+
+    Database(str(path)).init_schema()
+    after = counters(path)
+    assert after["changing"][table] == 0
+    assert table not in after["preserved"]
+
+    _write(path, S2_ROWS[table])
+    assert main([str(path), "--compare", str(baseline)]) == 0
+    report = capsys.readouterr().err
+    expected = report[report.index("changed as expected:"):]
+    assert f"  {table}: None -> 1\n" in expected
+    assert "LOST OR REWRITTEN" not in report
+    assert "every preserved counter matches" in report
+
+    _write(path, f"DELETE FROM {table}")
+    assert counters(path)["changing"][table] == 0
+    assert main([str(path), "--compare", str(baseline)]) == 0
+    assert "LOST OR REWRITTEN" not in capsys.readouterr().err

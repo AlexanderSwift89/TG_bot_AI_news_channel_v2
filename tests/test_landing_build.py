@@ -27,6 +27,7 @@ ROOT = fe.ROOT
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_frontend as build_module  # noqa: E402
 from build_frontend import (  # noqa: E402
+    BOT_PAGE,
     CONTACT_EMAIL,
     LANDING_DICTIONARY,
     LANDING_PAGE,
@@ -42,14 +43,17 @@ from build_frontend import (  # noqa: E402
 STATIC = ROOT / "app" / "static"
 LANDING = STATIC / LANDING_PAGE
 POLICY = STATIC / POLICY_PAGE
+BOT = STATIC / BOT_PAGE
 SCRIPT = STATIC / "landing.js"
 STYLES = STATIC / "landing.css"
 CYRILLIC = re.compile(r"[А-Яа-яЁё]")
-# The two public pages: the source, the path of each edition under the site,
-# the prefix of the page's own dictionary keys.
+# The public pages: the source, the path of each edition under the site, the
+# prefix of the page's own dictionary keys. The crawler's page (Discovery v2,
+# step DS-2.3b) is the policy's sibling.
 PUBLIC_PAGES = (
     (LANDING_PAGE, "business/", "landing"),
     (POLICY_PAGE, "privacy/", "privacy"),
+    (BOT_PAGE, "bot/", "bot"),
 )
 
 # The page may name Telegram and Dzen only as "on request"; everything else on
@@ -77,6 +81,26 @@ MAX_CHANNELS = (
     ("AI News Desk", "https://max.ru/channel_ai_news_desk"),
     ("AutoNewsAI", "https://max.ru/channel_autonews_ai"),
 )
+# The edition line of the policy names its date in words.
+MONTHS_RU = (
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)
+MONTHS_EN = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+# Who receives texts from the desk (policy section 8): today -- the model that
+# prepares the post, the cover generator, GNews; once the search for news by a
+# topic description is launched -- DeepSeek's new tasks, Yandex Search API and
+# AI Studio with its Alice AI LLM.
+POLICY_RECIPIENTS = (
+    "DeepSeek", "GigaChat", "Alice AI ART", "GNews",
+    "Yandex Search API", "Yandex AI Studio", "Alice AI LLM",
+)
+# What the client never reads on a public page: the names of the two
+# pipelines (the stage's rule for role 2), registry codes, env switches.
+INTERNAL_NAMES = re.compile(r"\b(?:v[12]|DS-\d|DISCOVERY_\w+)\b|\b[ЮЗ]-\d|Р-Д\d")
 
 
 def _text(path: Path) -> str:
@@ -137,14 +161,14 @@ def test_the_landing_and_policy_pages_are_rows_of_the_pages_table() -> None:
         assert page.english == f"en/{source}", "both public pages have an English edition"
         assert page.assets == ("styles.css", "landing.css", "landing.js")
         assert page.dictionary == LANDING_DICTIONARY
-    assert sources[LANDING_PAGE].graph and not sources[POLICY_PAGE].graph
-    for name in (LANDING_PAGE, POLICY_PAGE, "landing.css", "landing.js", "og-business.png", "llms.txt"):
+    assert sources[LANDING_PAGE].graph and not sources[POLICY_PAGE].graph and not sources[BOT_PAGE].graph
+    for name in (LANDING_PAGE, POLICY_PAGE, BOT_PAGE, "landing.css", "landing.js", "og-business.png", "llms.txt"):
         assert name in STATIC_ASSETS, name
     assert LANDING_DICTIONARY not in STATIC_ASSETS, "the dictionary is for the build, not for the visitor"
 
 
 def test_the_artifact_carries_every_page_with_the_site_url_and_stamps(artifact: Path) -> None:
-    editions = (LANDING_PAGE, f"en/{LANDING_PAGE}", POLICY_PAGE, f"en/{POLICY_PAGE}")
+    editions = (LANDING_PAGE, f"en/{LANDING_PAGE}", POLICY_PAGE, f"en/{POLICY_PAGE}", BOT_PAGE, f"en/{BOT_PAGE}")
     for name in (*editions, "landing.css", "landing.js", "og-business.png", "llms.txt"):
         assert (artifact / name).exists(), name
     css_hash = fe.sha256_prefix((artifact / "landing.css").read_bytes())
@@ -165,8 +189,9 @@ def test_the_artifact_carries_every_page_with_the_site_url_and_stamps(artifact: 
     assert "https://site.example.test/" in _text(artifact / "llms.txt")
     assert "https://site.example.test/en/privacy/" in _text(artifact / "llms.txt")
     sitemap = _text(artifact / "sitemap.xml")
-    for path in ("business/", "en/business/", "privacy/", "en/privacy/"):
+    for path in ("business/", "en/business/", "privacy/", "en/privacy/", "bot/", "en/bot/"):
         assert f"<loc>https://site.example.test/{path}</loc>" in sitemap, path
+    assert "https://site.example.test/en/bot/" in _text(artifact / "llms.txt")
 
 
 def test_the_runtime_config_carries_no_intake_switch(tmp_path: Path) -> None:
@@ -237,7 +262,7 @@ def test_the_links_of_an_edition_lead_to_pages_of_its_language(artifact: Path, s
 
 
 def test_every_site_link_of_the_sources_is_marked_to_follow_the_language() -> None:
-    for page in (LANDING, POLICY):
+    for page in (LANDING, POLICY, BOT):
         for tag, href in _site_links(_text(page)):
             if "lang-btn" in tag:
                 assert "data-localized-href" not in tag and "hreflang=" in tag, tag
@@ -284,7 +309,7 @@ def test_every_translatable_node_is_a_leaf_with_its_russian_text_in_the_dictiona
     en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
     assert set(ru) == set(en), sorted(set(ru) ^ set(en))
     used: set[str] = set()
-    for page in (LANDING, POLICY):
+    for page in (LANDING, POLICY, BOT):
         html = _text(page)
         elements = _i18n_elements(html)
         assert elements, f"{page.name} carries translatable text"
@@ -299,8 +324,9 @@ def test_every_translatable_node_is_a_leaf_with_its_russian_text_in_the_dictiona
                 used.add(key)
     for key in ("landing.meta.title", "landing.meta.description", "landing.meta.ogImageAlt", "landing.def.text"):
         assert key in ru, key
-    for key in ("privacy.meta.title", "privacy.meta.description", "privacy.meta.ogImageAlt"):
-        assert key in ru, key
+    for prefix in ("privacy", "bot"):
+        for key in (f"{prefix}.meta.title", f"{prefix}.meta.description", f"{prefix}.meta.ogImageAlt"):
+            assert key in ru, key
     for index in range(1, 9):
         assert f"landing.faq.q{index}" in ru and f"landing.faq.a{index}" in ru
     for state in ("sent", "failed", "throttled", "offline", "disabled"):
@@ -314,7 +340,7 @@ def test_every_translatable_node_is_a_leaf_with_its_russian_text_in_the_dictiona
 
 def test_the_head_names_the_page_the_dictionary_names() -> None:
     ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
-    for page, prefix in ((LANDING, "landing"), (POLICY, "privacy")):
+    for page, prefix in ((LANDING, "landing"), (POLICY, "privacy"), (BOT, "bot")):
         html = _text(page)
         assert f"<title>{ru[f'{prefix}.meta.title']}</title>" in html, page.name
         description = ru[f"{prefix}.meta.description"]
@@ -329,7 +355,7 @@ def test_both_pages_carry_the_showcases_language_switch() -> None:
     """The switch of `index.html` (`.lang-btn`, RU/EN), made of links: the two
     editions are two documents, so it works before -- and without -- the script."""
 
-    for page, path in ((LANDING, "business/"), (POLICY, "privacy/")):
+    for page, path in ((LANDING, "business/"), (POLICY, "privacy/"), (BOT, "bot/")):
         html = _text(page)
         group = re.search(r'<div class="lang-switch" role="group"[^>]*>(.*?)</div>', html, re.S)
         assert group, page.name
@@ -566,6 +592,91 @@ def test_the_policy_page_names_the_operator_and_where_the_data_goes(artifact: Pa
     assert 'id="summary-en"' not in policy, "the English edition replaces the summary"
 
 
+def _policy_section(html: str, section_id: str) -> str:
+    start = html.index(f'<section class="policy-card" id="{section_id}"')
+    return html[start : html.index("</section>", start)]
+
+
+def test_the_policy_says_what_the_models_and_the_search_receive(artifact: Path) -> None:
+    """Section 8 answers the client's question «what of mine leaves the
+    service, and where to» (the lawyer's question on DeepSeek is open, so the
+    text names the transfer rather than its legal basis). Today: the model
+    that prepares the post, the cover generator, GNews. The search for news by
+    a topic description adds its own list, which says -- without a date --
+    that until the launch those transfers do not happen. The transfer to
+    DeepSeek is called cross-border, full texts of articles reach no model,
+    and the journals and the search data have their terms."""
+
+    checks = (
+        (
+            POLICY_PAGE,
+            load_dictionary("ru", STATIC / LANDING_DICTIONARY),
+            (
+                "Китая", "трансграничная передача", "хеш", "не длиннее 1200 знаков",
+                "Полные тексты статей ни одной модели не передаются",
+                "12 месяцев", "90 дней", "14 дней", "72 часа", "не дольше 7 суток",
+            ),
+            "Пока такой поиск не запущен, этих передач нет.",
+            re.compile(r"раздел[еа]? 8\b"),
+        ),
+        (
+            f"en/{POLICY_PAGE}",
+            load_dictionary("en", STATIC / LANDING_DICTIONARY),
+            (
+                "China", "cross-border transfer", "hash", "no more than 1200 characters",
+                "The full texts of articles are not passed to any model",
+                "12 months", "90 days", "14 days", "72 hours", "no longer than 7 days",
+            ),
+            "Until that search is launched, these transfers do not take place.",
+            re.compile(r"section 8\b"),
+        ),
+    )
+    for name, table, facts, not_yet, reference in checks:
+        html = _text(artifact / name)
+        section = _policy_section(html, "models")
+        for recipient in POLICY_RECIPIENTS:
+            assert recipient in section, (name, recipient)
+        for fact in facts:
+            assert fact in section, (name, fact)
+        # The search's list is not in force until the launch, and says so
+        # without promising a day.
+        assert not_yet in table["privacy.models.searchLead"], name
+        assert not re.search(r"\d", table["privacy.models.searchLead"]), name
+        assert section.index('data-i18n="privacy.models.searchLead"') < section.index(
+            'data-i18n="privacy.models.search.deepseek"'
+        )
+        # The data, retention, storage and third parties lead the reader to
+        # section 8.
+        for section_id in ("data", "retention", "storage", "third-parties"):
+            assert reference.search(_policy_section(html, section_id)), (name, section_id)
+        # The sections are numbered in order, and the numbers the text cites
+        # still name the sections it means: 6 storage, 7 third parties.
+        numbers = [int(number) for number in re.findall(r'<h2 id="[a-zA-Z]+Title"[^>]*>(\d+)\. ', html)]
+        assert numbers == list(range(1, len(numbers) + 1)), (name, numbers)
+        assert re.search(r'id="storageTitle"[^>]*>6\. ', html) and re.search(r'id="thirdTitle"[^>]*>7\. ', html)
+        assert re.search(r'id="modelsTitle"[^>]*>8\. ', html), name
+        for key, value in table.items():
+            if key.startswith("privacy."):
+                assert not INTERNAL_NAMES.search(value), (name, key)
+
+
+def test_a_new_edition_of_the_policy_is_dated_everywhere_it_shows() -> None:
+    """A change of the text is a new date: the version the form's consent
+    carries, the edition line in both languages and the first row of the
+    history table (newest first) name the same day."""
+
+    policy = _text(POLICY)
+    edition = re.search(r'data-policy-version="(\d{4}-\d{2}-\d{2})"', policy).group(1)
+    year, month, day = (int(part) for part in edition.split("-"))
+    ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
+    en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
+    assert ru["privacy.version"].startswith(f"Редакция от {day} {MONTHS_RU[month - 1]} {year} года. ")
+    assert en["privacy.version"].startswith(f"Version of {day} {MONTHS_EN[month - 1]} {year}. ")
+    dates = re.findall(r"<td>(\d{4}-\d{2}-\d{2})</td>", _policy_section(policy, "history"))
+    assert dates[0] == edition, dates
+    assert dates == sorted(set(dates), reverse=True), "one row per edition, newest first"
+
+
 def test_the_consent_names_the_fields_and_the_transfer_through_gmail() -> None:
     ru = load_dictionary("ru", STATIC / LANDING_DICTIONARY)
     en = load_dictionary("en", STATIC / LANDING_DICTIONARY)
@@ -579,14 +690,14 @@ def test_the_consent_names_the_fields_and_the_transfer_through_gmail() -> None:
 def test_every_public_file_carries_the_operators_contact_and_not_the_old_one() -> None:
     graph_source = (ROOT / "scripts" / "build_frontend.py").read_text(encoding="utf-8")
     assert f'CONTACT_EMAIL = "{CONTACT_EMAIL}"' in graph_source
-    for path in (LANDING, POLICY, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
+    for path in (LANDING, POLICY, BOT, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
         text = _text(path)
         assert "sales@ainewsdesk.ru" not in text, path.name
         assert CONTACT_EMAIL in text, path.name
 
 
 def test_the_pages_and_the_dictionary_use_lf() -> None:
-    for path in (LANDING, POLICY, SCRIPT, STYLES, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
+    for path in (LANDING, POLICY, BOT, SCRIPT, STYLES, STATIC / LANDING_DICTIONARY, STATIC / "llms.txt"):
         assert b"\r\n" not in path.read_bytes(), path.name
 
 

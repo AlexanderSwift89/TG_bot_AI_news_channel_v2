@@ -300,3 +300,46 @@ def test_the_feed_dates_an_item_by_when_it_was_published(
 
     stamp = ElementTree.fromstring(first.text).find("./channel/item/pubDate").text
     assert parsedate_to_datetime(stamp).replace(tzinfo=None) == datetime.fromisoformat(published_at)
+
+
+def test_the_feed_says_what_its_owners_channel_is_about(surface_service: AINewsService) -> None:
+    """The channel's description is the owner's edition's (step DS-0.7b).
+
+    It used to be «Ежедневные материалы об искусственном интеллекте» in every
+    owner's feed, a mortgage channel's too (review of part 3 of wave 0). The
+    administrator's stays that, byte for byte; a moderator's names no AI niche.
+    """
+
+    from fastapi.testclient import TestClient
+
+    from app.auth_accounts import ROLE_MODERATOR, new_account_id
+    from app.auth_passwords import hash_password
+    from app.edition import NEWS_EDITION
+    from app.moderation_api import build_app
+    from tests.test_owner_edition import AI_NICHE
+
+    moderator = new_account_id()
+    surface_service.db.insert_account(
+        account_id=moderator,
+        login="editor.feed",
+        role=ROLE_MODERATOR,
+        password_hash=hash_password("feed-unit-pass"),
+        email="editor.feed@ainewsdesk.ru",
+    )
+    for owner, token in ((None, "admin-feed"), (moderator, "editor-feed")):
+        surface_service.surfaces.save_account(
+            surface_id=None, kind="dzen", title=f"Дзен {token}", enabled=True,
+            config={"author_name": "Редакция"}, secrets={"feed_token": token},
+            actor="tester", owner_account_id=owner,
+        )
+    client = TestClient(build_app(settings=surface_service.settings, service=surface_service))
+
+    def description(token: str) -> str:
+        response = client.get(f"/feeds/dzen/{token}.xml")
+        assert response.status_code == 200
+        return ElementTree.fromstring(response.text).findtext("./channel/description") or ""
+
+    assert description("admin-feed") == "Ежедневные материалы об искусственном интеллекте"
+    theirs = description("editor-feed")
+    assert AI_NICHE.findall(theirs) == [], theirs
+    assert theirs == "Ежедневные новостные материалы" == NEWS_EDITION.feed_description_ru

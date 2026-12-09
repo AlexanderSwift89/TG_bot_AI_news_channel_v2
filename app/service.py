@@ -4,7 +4,7 @@ import json
 import logging
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -18,6 +18,9 @@ from app.auth_accounts import (
     reconcile_admin_email,
     reset_account_from_env,
 )
+from app.body_length import BODY_LENGTH_METADATA_KEY, normalize_body_length
+from app.body_length import ORIGIN_OVERRIDE as BODY_LENGTH_OVERRIDE
+from app.body_length import metadata_value as body_length_metadata
 from app.budget import BUDGET_FX_SETTING_KEY, BudgetExhausted, BudgetState, budget_state, ensure_budget
 from app.calendar_logic import (
     day_decision,
@@ -30,6 +33,7 @@ from app.channel_showcase import ChannelShowcaseDesk
 from app.config import Settings
 from app.content_generation import (
     ContentGenerator,
+    query_keyword,
 )
 from app.covers import (  # noqa: F401 -- the owner kinds are re-exported for the routers and the tests
     IMAGE_GUIDANCE_METADATA_KEY,
@@ -39,14 +43,27 @@ from app.covers import (  # noqa: F401 -- the owner kinds are re-exported for th
     IMAGE_PROMPT_SOURCE_INHERITED,
     CoverStore,
 )
-from app.db import Database, generating, synchronized  # noqa: F401 -- both decorators are re-exported for the tests
+from app.db import Database, generating, generating_for, synchronized  # noqa: F401 -- generating and synchronized are re-exported for the tests
 from app.dedup import (
     select_items_with_ratio,
     unique_news_items,
 )
 from app.digest_desk import DigestDesk
+from app.discovery.brief import BriefDesk
+from app.discovery.catalog import CatalogDesk
+from app.discovery.job import DiscoveryJob
+from app.discovery.planner import ClientWordstat, QueryPlanner
+from app.discovery.policy.freshness import RegisterFreshness
+from app.discovery.policy.gnews import GnewsGuard
+from app.discovery.policy.manual_sites import load_manual_sites
+from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL, TopicLevel, suspended_detail
+from app.discovery.runs import DayRuns
+from app.discovery.search_client import SearchClient
+from app.discovery.store import open_store
+from app.dossier import DOSSIER_METADATA_KEY
 from app.draft_desk import DraftDesk
 from app.draft_store import DraftStore
+from app.edition import AI_EDITION
 from app.editorial_settings import (  # noqa: F401 -- the setting keys are re-exported for the tests
     CONTENT_PROVIDER_SETTING_KEY,
     GENERATION_PROFILE_SETTING_KEY,
@@ -68,6 +85,7 @@ from app.job_progress import (
     report_stage,
     set_result,
 )
+from app.knowledge import KNOWLEDGE_METADATA_KEY
 from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normalize_source_links are re-exported
     EDITORIAL_REVIEW_VERDICT_KEYS,
     ENTITY_DIGEST,
@@ -75,6 +93,7 @@ from app.material import (  # noqa: F401 -- MAX_MODERATOR_NOTE_CHARS and normali
     MAX_MANUAL_BODY_CHARS,
     MAX_MANUAL_REVIEW_ROUNDS,
     MAX_MODERATOR_NOTE_CHARS,
+    SOURCE_DIGEST_METADATA_KEY,
     TEXT_GUIDANCE_METADATA_KEY,
     TOPIC_KEYWORDS_METADATA_KEY,
     apply_note_metadata,
@@ -243,6 +262,51 @@ class AINewsService:
         # were last synced, when the journal was last pruned, the exchange rate
         # a budget in roubles is measured with.
         self.runtime_settings = RuntimeSettingsStore(db)
+        # Discovery v2 (docs/discovery/stage2/plan.md §2.4): how fresh the
+        # policy's mandatory registers are, in memory for `/readyz` and the
+        # gates (I-D11), and the fourth background job that keeps them.
+        self.register_freshness = RegisterFreshness(db)
+        # The search file (ADR-D03): a second SQLite file with its own
+        # connection and lock, made only while v2 is enabled and opened
+        # whenever it exists -- the job's retention reaches the texts an
+        # earlier day of v2 left there. `None` without a file and with v2 off.
+        self.discovery_store = open_store(settings)
+        # The Search API (step DS-2.6): deferred and synchronous web search and
+        # Wordstat. One client a process, because the quotas are the cloud's:
+        # its limiters and breakers are the process's. The job polls through
+        # it what was paid for, whatever the switches of v2 say.
+        self.search_client = SearchClient(self)
+        self.discovery_job = DiscoveryJob(self)
+        # The gates of the topic policy on the GNews query of a v1 day
+        # (step DS-1.4, decision R-D19), in the mode the operator set.
+        self.gnews_guard = GnewsGuard(db, self.register_freshness)
+        # Level T of the topic policy (step DS-1.5): the dictionaries over the
+        # rubrics of v1 -- each save of a plan, each day's rubric, the pass
+        # below -- and the two votes over a topic of v2, sent through the
+        # direct transport (gate Q5) and never «разрешено» while a register
+        # above is stale (I-D11).
+        self.topic_level = TopicLevel(self)
+        # The briefs of topics (step DS-1.6): parsed from the owner's words,
+        # kept by version with their verdicts in `topic_briefs`, the niche's
+        # edition for a moderator's prompts (U-12), and the reclassification
+        # the `discovery` job runs after a new policy version (POL-07).
+        self.briefs = BriefDesk(self, topic_level=self.topic_level)
+        # The plan of search queries of a brief's version in force (step
+        # DS-2.7): the model's words or the templates', every operator and
+        # window the code's, every query through the gates before it leaves.
+        # Its Wordstat goes through the search client above, which keeps the
+        # whole of a request's account: one reservation, one journal row, one
+        # ledger row a request.
+        self.query_planner = QueryPlanner(self, wordstat=ClientWordstat(self))
+        # The catalogues of the topics' sources (step DS-2.8): built and checked
+        # by the `discovery` job one fetch at a time, kept by their owners --
+        # «Добавить свой», «Не подходит», «Исключить сайт», a rebuild at its price.
+        self.source_catalog = CatalogDesk(self)
+        # The runs of the owners' days (step DS-2.9): claimed with their payer,
+        # their queries sent before the draft's window, what they find kept in
+        # the search file and cut into a pool ten minutes before the draft. The
+        # tick does not read the pool yet (step 3.6b).
+        self.runs = DayRuns(self)
         # Covers: the bytes, their binding to a draft or a digest, the history.
         self.covers = CoverStore(settings, db, generator, default_topic=self.resolve_topic_for_date)
         # The Sunday digest: built from the week's public posts, moderated, edited.
@@ -276,6 +340,10 @@ class AINewsService:
         self._bootstrap_moderator_account()
         self._adopt_ownerless_material()
         self._seed_moderator_topic_plans()
+        # Every plan in force through the dictionaries of the topic policy: a
+        # rubric saved before they checked it, and found forbidden now, is
+        # journalled and reported once (clarification U-4).
+        self.topic_level.run_plan_pass()
         # The administrator's settings are what the generator starts with, as
         # before. Every generation re-applies its own owner's (`owner_generation`),
         # so this is the state of an idle process rather than a promise.
@@ -449,6 +517,27 @@ class AINewsService:
             # the configuration, a moderator builds their own
             # (`moderator-empty-topic-plan-v1`, decision 14).
             seed_topics_from_config=owner_account_id in (None, self.admin_account_id),
+            # And for the niche of the prompts: the administrator's is AI, the
+            # one this service has always written for; a moderator's prompts
+            # name the rubric of the day until the brief of their niche may go
+            # out, and then the niche (step DS-0.7b, clarification У-5; step
+            # DS-1.6, U-12). A niche brief that comes into force or loses it
+            # drops this set, so the next generation reads it again.
+            edition=(
+                AI_EDITION
+                if owner_account_id in (None, self.admin_account_id)
+                else self.briefs.edition_for(owner_account_id)
+            ),
+            # Every rubric a save adds or changes passes the dictionaries of the
+            # topic policy first; a forbidden one refuses the save (U-4).
+            plan_check=lambda plan, previous, actor: self.topic_level.check_plan(
+                owner_account_id, plan, previous, actor=actor
+            ),
+            # And for the top-up of a short day with other AI material: the
+            # administrator's niche is AI, nobody else's is assumed to be --
+            # the administrator switches it on for an owner who wants it
+            # (step DS-0b.2, decision R-D41).
+            default_ai_top_up=owner_account_id in (None, self.admin_account_id),
         )
         editorial.load()
         return editorial
@@ -474,37 +563,72 @@ class AINewsService:
         return self.editorial_for(None)
 
     @contextmanager
+    def owner_billing(
+        self, owner_account_id: str | None, *, payer: str | None = None, budget: bool = True
+    ) -> Iterator[str | None]:
+        """Bill a block to its payer: their month checked first, their account on every row.
+
+        The core both paid contexts stand on (ADR-D02). `owner_generation` adds
+        the owner's settings on the shared generator and is entered under the
+        generation lock; `discovery_billing` (`app/discovery/paid.py`) adds the
+        guard against both service locks for the clients of `app/discovery/*`.
+        This core has neither: it takes no lock but `db.lock` for the budget
+        read, and refuses nothing but a spent month -- v1 enters it under
+        `generation_lock`, lock first and context second (`generating_for`).
+
+        The payer is `payer`, else the owner of the material, else the
+        administrator. The two differ when the platform pays for an owner's
+        material: a shadow run, a brief for an existing topic
+        (`docs/discovery/stage2/plan.md` §2.6). Yields the payer.
+        """
+
+        account = payer or owner_account_id or self.admin_account_id
+        if budget:
+            ensure_budget(self.budget_state(account))
+        with usage_account(account):
+            yield account
+
+    @contextmanager
     def owner_generation(self, owner_account_id: str | None, *, budget: bool = True) -> Iterator[None]:
         """Run a generation as `owner_account_id`: their settings, their bill.
 
-        Three things happen here and nowhere else. The month's ceiling is
-        checked before anything is applied, so a refusal costs nothing and
-        leaves no half-written material. The owner's provider selection, tuning
-        preset and topic plan are pushed into the shared generator, which serves
-        one owner at a time under the generation lock. And the spend of every
-        call inside is booked to that account, whoever pressed the button.
+        `owner_billing` with the owner as the payer, and the one thing only the
+        shared generator needs. The month's ceiling is checked before anything
+        is applied, so a refusal costs nothing and leaves no half-written
+        material. The owner's provider selection, tuning preset and topic plan
+        are pushed into the shared generator, which serves one owner at a time
+        under the generation lock. And the spend of every call inside is booked
+        to that account, whoever pressed the button.
 
         `budget=False` is for a method that exists to decide rather than to
         spend (`generating_for`): a moderator whose month is spent must still be
         able to reject a draft.
 
         Entered by every method that reaches a model; the inventory test in
-        `tests/test_owner_settings.py` fails on one that does not.
+        `tests/test_owner_settings.py` fails on one that does not. Entered
+        inside the generation lock, never before it: a caller still waiting
+        for the lock would re-point the generation that holds it
+        (`tests/test_surface_lock_contention.py`).
         """
 
         owner = owner_account_id or self.admin_account_id
-        if budget:
-            ensure_budget(self.budget_state(owner))
-        self.editorial_for(owner).apply_to(self.generator)
-        with usage_account(owner):
+        with self.owner_billing(owner, budget=budget):
+            self.editorial_for(owner).apply_to(self.generator)
             yield
 
+    @synchronized
     def budget_state(self, owner_account_id: str | None = None) -> BudgetState:
         """This owner's monthly budget as it stands today.
 
         The exchange rate is the administrator's single setting: a budget is in
         roubles, some providers bill in dollars, and two owners must not be
         measured against different rates (`app/budget.py`).
+
+        Under `db.lock`, whoever asks: the check on the way into a paid call
+        runs from HTTP threads, the tick and the discovery job at once, and the
+        month's sums, the calls with no price, the limit and the rate are reads
+        of the one connection every thread shares
+        (`tests/test_owner_billing.py`).
         """
 
         owner = owner_account_id or self.admin_account_id
@@ -554,6 +678,13 @@ class AINewsService:
                 owner != self.admin_account_id and not editorial.daily_schedule_enabled
             ):
                 return None
+        if error is not None and error.startswith(TOPIC_SUSPENDED_DETAIL):
+            # The same for a suspended rubric: history as soon as today's
+            # rubric of the plan may run -- edited, replaced in the schedule,
+            # or allowed by a new policy version (clarification U-4).
+            today = datetime.now(tz=ZoneInfo(self.settings.timezone)).date().isoformat()
+            if self.topic_level.suspension(owner, self.resolve_topic_for_date(today, owner)) is None:
+                return None
         return error
 
     @property
@@ -570,6 +701,11 @@ class AINewsService:
         """The daily price check. Called from the scheduler loop, outside the tick."""
 
         return usage_rate_sync.check_if_due(self.db, self.settings, now=now, lock=self.db.lock)
+
+    def run_discovery_turn(self) -> dict[str, object]:
+        """One turn of the `discovery` job (`app/discovery/job.py`), on its own thread, outside both locks."""
+
+        return self.discovery_job.run_turn()
 
     def sync_usage_rates(self, *, actor: str) -> list[usage_rate_sync.RateCheck]:
         """The price check on demand, from the console."""
@@ -855,27 +991,15 @@ class AINewsService:
                     f"UPDATE {table} SET source_links_json = ? WHERE rowid = ?",
                     (json.dumps(enriched, ensure_ascii=False), row["_rowid"]),
                 )
-        for table in ("post_drafts", "published_posts"):
-            rows = self.db.conn.execute(
-                f"SELECT rowid AS _rowid, body_ru, body_en FROM {table}"
-            ).fetchall()
-            for row in rows:
-                body = self.generator.enforce_body_length(row["body_ru"])
-                if body != row["body_ru"]:
-                    self.db.conn.execute(
-                        f"UPDATE {table} SET body_ru = ? WHERE rowid = ?",
-                        (body, row["_rowid"]),
-                    )
-                # Rows written before the bilingual feature keep `body_en` NULL and
-                # are never translated here: startup must not call a provider.
-                if not row["body_en"]:
-                    continue
-                body_en = self.generator.enforce_body_length(row["body_en"], language="en")
-                if body_en != row["body_en"]:
-                    self.db.conn.execute(
-                        f"UPDATE {table} SET body_en = ? WHERE rowid = ?",
-                        (body_en, row["_rowid"]),
-                    )
+        # The bodies are deliberately left alone. This loop used to pass every
+        # `post_drafts` and `published_posts` body through `enforce_body_length`
+        # with the `.env` range on every start. Every row an older version wrote
+        # was normalised by the first start that ran it, so all the loop still
+        # did was break promises: a moderator's text `edit_draft` stores as
+        # typed was padded or cut on the next deploy, published site text
+        # changed with it, and a post written under an owner's own length range
+        # would be cut back to the `.env` maximum
+        # (`openspec/changes/startup-keeps-material-text-v1`).
         self.db.conn.commit()
 
     def resolve_source_links_json(self, value: str | None) -> list[SourceLink]:
@@ -895,7 +1019,10 @@ class AINewsService:
     def current_cover_url(self, owner_kind: str, owner_id: str) -> str | None:
         return self.covers.current_url(owner_kind, owner_id)
 
-    @generating
+    # The owner's context opens before the sources are asked, not only before
+    # the models: a spent month is refused ahead of any network call (ADR-003
+    # §3), on `/ops/ingest` too -- the tick and "generate now" open it earlier.
+    @generating_for(owner_is="owner_account_id")
     @usage_scoped("ingest")
     def ingest_from_sources(
         self,
@@ -912,15 +1039,38 @@ class AINewsService:
         # First: an empty plan asks no source for anything.
         self._require_topics(owner_account_id)
         topic = self.resolve_topic_for_date(scheduled_post_date, owner_account_id)
+        # Nor does a rubric the topic policy suspended: neither the feeds nor
+        # GNews hear of it (clarification U-4, I-D4).
+        self.topic_level.refuse_if_suspended(owner_account_id, topic)
         gnews_query = self._build_gnews_query_for_topic(topic, owner_account_id)
         report_stage(STAGE_SOURCES)
-        rss_items = self.sources.fetch_rss(self.settings.rss_urls)
-        source_warnings = list(self.sources.fetch_warnings)
-        gnews_items = self.sources.fetch_gnews(
-            self.settings.gnews_api_key,
+        # A publisher's refusal (`/bot`) keeps their site out of the day of v1
+        # too: a feed on it is not asked, and `ingest_and_prepare` drops what
+        # another feed or GNews brings of it (G-S2 P-3).
+        feeds = self.editorial_for(owner_account_id).day_feeds
+        asked = load_manual_sites(self.db).feeds(feeds)
+        if feeds and not asked:
+            # Every feed of the day is on a refused site: none is asked, and the
+            # offline corpus of `SourceClient.fetch_rss([])` does not stand in.
+            rss_items: list[RawNewsItem] = []
+            source_warnings: list[str] = []
+        else:
+            rss_items = self.sources.fetch_rss(asked)
+            source_warnings = list(self.sources.fetch_warnings)
+        # Gates Q3(a)-(d) and Q6 of the topic policy (step DS-1.4, R-D19): in
+        # `log` the query leaves as it always did and the decision is
+        # journaled; in `enforce` a blocked one does not leave at all.
+        gnews_items, gnews_warnings = self.gnews_guard.fetch(
+            owner=owner_account_id or self.admin_account_id or "",
+            topic=topic,
             query=gnews_query,
+            send=self._send_gnews,
+            # `SourceClient.fetch_gnews` asks GNews with a key or with the
+            # real provider, and reads its offline corpus otherwise.
+            external=bool(self.settings.gnews_api_key) or self.settings.source_provider == "real",
+            params={"lang": self.settings.gnews_language, "max": self.settings.gnews_max_items},
         )
-        source_warnings.extend(self.sources.fetch_warnings)
+        source_warnings.extend(gnews_warnings)
         return self.ingest_and_prepare(
             rss_items + gnews_items,
             scheduled_post_date=scheduled_post_date,
@@ -933,6 +1083,12 @@ class AINewsService:
             extra_metadata=extra_metadata,
             fallback_image_url=fallback_image_url,
         )
+
+    def _send_gnews(self, query: str) -> tuple[list[RawNewsItem], list[str]]:
+        """One GNews query, as the day of v1 has always sent it: its items and the client's warnings."""
+
+        items = self.sources.fetch_gnews(self.settings.gnews_api_key, query=query)
+        return items, list(self.sources.fetch_warnings)
 
     @generating
     def ingest_and_prepare(
@@ -962,6 +1118,15 @@ class AINewsService:
         """
         from app.ingestion import normalize_items
 
+        # Nothing of a site of the manual register -- a publisher's refusal --
+        # reaches a draft, from a day's feeds and GNews in any mode or from the
+        # stored corpus a regeneration reads; nothing of it is stored either
+        # (G-S2 P-3, `app/discovery/policy/manual_sites.py`). An empty register
+        # leaves the items as they came.
+        kept = load_manual_sites(self.db).items(raw_items)
+        if len(kept) != len(raw_items):
+            logger.info("v1 day: %d item(s) of the manual register's sites left out", len(raw_items) - len(kept))
+        raw_items = kept
         # Whose material this is. The administrator owns everything that has no
         # other owner -- the scheduler's day, an `/ops/ingest` call, a caller
         # that predates the owner model -- and the spend of the run goes on the
@@ -1097,6 +1262,11 @@ class AINewsService:
             # was actually built to -- otherwise a stored fallback reason would be
             # read against a quota that never produced it.
             "quota_ru_percent": str(editorial.ru_percent),
+            # The length range this text was written to, frozen like the quota:
+            # a review, a regeneration or a translation of this material keeps
+            # working to it after the owner changes their range
+            # (`post-body-length-range-v1`).
+            BODY_LENGTH_METADATA_KEY: body_length_metadata(self.generator.body_length),
             "feed_ru": str(sum(1 for item in normalized if item.language == "ru")),
             "feed_en": str(sum(1 for item in normalized if item.language == "en")),
             "pool_ru": str(sum(1 for item in candidate_pool if item.language == "ru")),
@@ -1108,6 +1278,8 @@ class AINewsService:
             "selected_count": str(len(source_links)),
             "source_warnings": " | ".join(source_warnings or [])[:1000],
             "prompt_logs_json": json.dumps(prompt_logs, ensure_ascii=False),
+            # The evidence a later review checks this draft against (`editorial-chain-handoff-v1`).
+            SOURCE_DIGEST_METADATA_KEY: json.dumps(self.generator.last_source_digest, ensure_ascii=False),
             "content_provider": self.generator.last_content_provider
             or self.generator.resolve_content_provider(),
             "image_provider": self.generator.last_image_provider
@@ -1124,6 +1296,15 @@ class AINewsService:
         }
         if self.generator.last_content_error:
             metadata["content_generation_error"] = self.generator.last_content_error
+        if self.generator.last_knowledge:
+            # The knowledge sheet the author wrote with (`post-knowledge-sheet-v1`):
+            # a review of this draft hands its context on again. A switched-off
+            # or failed sheet leaves its reason; the offline writer leaves nothing.
+            metadata[KNOWLEDGE_METADATA_KEY] = json.dumps(self.generator.last_knowledge, ensure_ascii=False)
+        if self.generator.last_dossier:
+            # The author's dossier (`post-author-dossier-v1`), or why there is
+            # none; nothing at all while the switch is off (design D14).
+            metadata[DOSSIER_METADATA_KEY] = json.dumps(self.generator.last_dossier, ensure_ascii=False)
         if image_error:
             metadata["image_generation_error"] = image_error
         if translation_error:
@@ -1368,6 +1549,16 @@ class AINewsService:
                     self._pipeline_errors[owner] = EMPTY_PLAN_DETAIL
                     result["action"] = "no_topics"
                     return result
+                topic = self.resolve_topic_for_date(today.isoformat(), owner)
+                suspension = self.topic_level.suspension(owner, topic)
+                if suspension is not None:
+                    # The day's rubric is one the topic policy suspended: the
+                    # same answer as an empty plan -- said on this desk, the
+                    # pass's generation left to the next owner, no source asked
+                    # (clarification U-4).
+                    self._pipeline_errors[owner] = suspended_detail(topic, suspension.primary)
+                    result["action"] = "topic_suspended"
+                    return result
                 if not allow_generation:
                     # Somebody else's day is being generated on this pass.
                     result["action"] = "daily_generation_deferred"
@@ -1469,6 +1660,8 @@ class AINewsService:
         allow_skipped_day: bool = False,
         actor: str | None = None,
         owner_account_id: str | None = None,
+        body_length: tuple[int, int] | None = None,
+        remember_body_length: bool = False,
     ) -> dict[str, str]:
         """Create the daily draft on moderator demand, without waiting for PUBLISH_TIME.
 
@@ -1480,10 +1673,20 @@ class AINewsService:
         `allow_skipped_day=True` is the moderator's explicit decision to also run on a day
         the calendar skips (Saturday). The scheduler still skips that day, so such a post
         is prepared and published manually. Sunday stays reserved for the digest.
+
+        `body_length` is a one-off length range for this run
+        (`post-body-length-range-v1`); with `remember_body_length` it is saved as
+        the owner's range first, so this run and every later one use it. It is
+        checked before anything is spent.
         """
         # The draft lands on the desk of whoever asked for it; a request with no
         # account behind it (the operations token) is the administrator's.
         owner = owner_account_id or self.admin_account_id
+        one_off = (
+            normalize_body_length(*body_length, origin=BODY_LENGTH_OVERRIDE)
+            if body_length is not None
+            else None
+        )
         # Before the day check too: on a Saturday the console would otherwise
         # ask to confirm an off-schedule post only to be refused for this. And
         # before the budget, the job and the sources: an empty plan costs nothing.
@@ -1496,8 +1699,19 @@ class AINewsService:
             if not (allow_skipped_day and decision.allows_manual_post):
                 raise ValueError(f"daily post is not scheduled for {post_date}")
             manual_day = True
+        # A rubric the topic policy suspended is refused here as well, before
+        # the budget, the job and the sources (clarification U-4).
+        self.topic_level.refuse_if_suspended(owner, self.resolve_topic_for_date(post_date, owner))
         previous_draft_id = self._existing_daily_draft(post_date, owner)
-        with self.owner_generation(owner), job_progress(
+        if one_off is not None and remember_body_length:
+            # Saved before the run: `owner_generation` then applies it like any
+            # owner setting, and the scope below has nothing left to hold.
+            self.editorial_for(owner).update_body_length(one_off.min_chars, one_off.max_chars, actor=actor)
+            one_off = None
+        # The scope is entered once around the whole job: the nested
+        # `owner_generation` inside `_create_daily_draft` re-applies the owner's
+        # settings, which a one-off range must survive.
+        with self.owner_generation(owner), self.generator.body_length_scope(one_off), job_progress(
             self.jobs, "generate", post_date, STAGES_GENERATE,
             provider=self.generator.resolve_content_provider(),
             rounds=self.settings.editorial_review_max_rounds,
@@ -1545,12 +1759,13 @@ class AINewsService:
         text_guidance: str | None = None,
         image_guidance: str | None = None,
         image_prompt: str | None = None,
+        policy_notes: Mapping[str, str | None] | None = None,
         run_review: bool = False,
         rounds: int = 1,
         regenerate_image: bool = False,
         comment_text: str | None = None,
     ) -> dict[str, object]:
-        return self.drafts.edit_draft(draft_id, request_id, actor, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
+        return self.drafts.edit_draft(draft_id, request_id, actor, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, policy_notes=policy_notes, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
 
     def review_draft_again(
         self,
@@ -1791,12 +2006,13 @@ class AINewsService:
         text_guidance: str | None = None,
         image_guidance: str | None = None,
         image_prompt: str | None = None,
+        policy_notes: Mapping[str, str | None] | None = None,
         run_review: bool = False,
         rounds: int = 1,
         regenerate_image: bool = False,
         comment_text: str | None = None,
     ) -> dict[str, object]:
-        return self.digests.edit_weekly_digest(week_key, request_id, actor, owner_account_id=owner_account_id, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
+        return self.digests.edit_weekly_digest(week_key, request_id, actor, owner_account_id=owner_account_id, body_ru=body_ru, body_en=body_en, text_guidance=text_guidance, image_guidance=image_guidance, image_prompt=image_prompt, policy_notes=policy_notes, run_review=run_review, rounds=rounds, regenerate_image=regenerate_image, comment_text=comment_text)
 
     def select_digest_cover(
         self,
@@ -2017,9 +2233,11 @@ class AINewsService:
         return topic or "ai_news"
 
     def _build_gnews_query_for_topic(self, topic: str, owner_account_id: str | None = None) -> str:
-        # The owner's vocabulary, read from their settings: this runs while the
-        # sources are fetched, before the generation context is open.
+        # The owner's vocabulary, read from their settings rather than from the
+        # shared generator, whose catalogue is only the owner's inside their
+        # generation context.
         topic_keywords = self.editorial_for(owner_account_id).topic_keywords(topic)
         if topic_keywords:
-            return " OR ".join(topic_keywords)
+            # Without the forms mark: it is the selection's syntax, not GNews's.
+            return " OR ".join(query_keyword(word) for word in topic_keywords)
         return self.settings.gnews_query

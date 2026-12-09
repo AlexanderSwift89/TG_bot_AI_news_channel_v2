@@ -10,13 +10,28 @@ names. No shape changed: `tests/test_api_shapes.py` pins them.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 
+from app.ai_disclosure import ai_disclosure_kind
 from app.calendar_logic import digest_window_dates, draft_generation_time
 from app.config import Settings
 from app.content_generation import digest_headline, generated_by_label
 from app.dedup import source_link_language
+from app.discovery.brief import STATE_ACTIVE, BriefVersion, held_for_review
+from app.discovery.catalog import ERROR_SITE_EXCLUDED, CatalogSource, CatalogView, rub_text
+from app.discovery.catalog import MAX_EXCLUDED as CATALOG_MAX_EXCLUDED
+from app.discovery.catalog import MAX_SOURCES as CATALOG_MAX_SOURCES
+from app.discovery.catalog import SEARCH_AWAITING as CATALOG_SEARCH_AWAITING
+from app.discovery.catalog import STATE_REFUSED as CATALOG_STATE_REFUSED
+from app.discovery.disputes import Dispute, overturn_allowed
+from app.discovery.policy import decisions as journal
+from app.discovery.policy.catalogue import CATALOGUE, TIER_RESTRICTED, Catalogue
+from app.discovery.policy.topic_level import TOPIC_SUSPENDED_DETAIL
+from app.dossier import dossier_record
+from app.knowledge import knowledge_record
 from app.material import ENTITY_DIGEST, ENTITY_POST, parse_editorial_review, parse_metadata, parse_prompt_logs
+from app.policy_marks import edition_marks, policy_notes_view, with_marks
 from app.service import AINewsService
 from app.time_utils import format_local_datetime
 from app.topic_plan import EMPTY_PLAN_DETAIL
@@ -44,12 +59,13 @@ def _scheduler_stage(last_error: str | None, idle: dict[str, str]) -> dict[str, 
     A plan with no topics is a state of the owner's settings rather than a
     failed run, so it waits like a desk before its window instead of turning
     red (`moderator-empty-topic-plan-v1`; red is for failures,
-    `docs/design/material-guide.ru.md`, rule 2).
+    `docs/design/material-guide.ru.md`, rule 2). So is a day whose rubric the
+    topic policy suspended: a decision, not a breakage (`12` K9).
     """
 
     if not last_error:
         return idle
-    if last_error.startswith(EMPTY_PLAN_DETAIL):
+    if last_error.startswith((EMPTY_PLAN_DETAIL, TOPIC_SUSPENDED_DETAIL)):
         return {"name": "scheduler", "status": "pending", "result": last_error}
     return {"name": "scheduler", "status": "failed", "result": f"last generation failed: {last_error}"}
 
@@ -99,6 +115,24 @@ class Serializers:
                 link["title_en"] = title_en
             links.append(link)
         return links
+
+    @staticmethod
+    def public_edition(text: str | None, metadata: dict[str, str], language: str) -> str | None:
+        """One language edition of a material as a reader gets it.
+
+        The footnote on an organisation from the registers follows the text
+        (`app/policy_marks.py`, decision R-D46): put in here, at output, so the
+        site in both languages and the channel showcase carry it however old
+        the stored text is. It is due when the text names the organisation --
+        a source's headline does not count -- and it is the moderator's own
+        version when they saved one in the edit form (decision 21). A text that
+        names nobody, with no version of the moderator's, comes back as
+        stored, byte for byte.
+        """
+
+        if not text:
+            return text
+        return with_marks(text, edition_marks(text, language=language, metadata=metadata))
 
     def moderation_label(self, state: str) -> str:
         labels = {
@@ -185,23 +219,28 @@ class Serializers:
         )
         content_provider = metadata.get("content_provider")
         image_provider = metadata.get("image_provider")
+        image_url = self.public_cover_url(row["image_url"])
+        source_links = self.parse_source_links(row["source_links_json"])
         return {
             "id": post_id,
             "draft_id": row["draft_id"],
             "title": self.build_title(row["body_ru"]),
             "title_ru": self.build_title(row["body_ru"]),
             "title_en": self.build_title(body_en, "en") if body_en else None,
-            "body_ru": row["body_ru"],
-            "body_en": body_en,
-            "image_url": self.public_cover_url(row["image_url"]),
-            "source_links": self.parse_source_links(row["source_links_json"]),
+            "body_ru": self.public_edition(row["body_ru"], metadata, "ru"),
+            "body_en": self.public_edition(body_en, metadata, "en"),
+            "image_url": image_url,
+            "source_links": source_links,
             "post_date": post_date,
             "published_at": row["created_at"],
             "public_url": f"/news/{post_id}",
             "visibility": row["visibility"],
             "content_provider": content_provider,
             "image_provider": image_provider,
+            # Not shown to readers any more (`ai-content-disclosure-v1`): the
+            # card ends with the disclosure the page words from the kind below.
             "generated_by": generated_by_label(content_provider, image_provider),
+            "ai_disclosure": ai_disclosure_kind(content_provider, image_provider, has_cover=bool(image_url)),
         }
 
     @staticmethod
@@ -294,6 +333,10 @@ class Serializers:
             "text_guidance": metadata.get("moderator_text_guidance"),
             "image_guidance": metadata.get("moderator_image_guidance"),
             "image_prompt_override": metadata.get("moderator_image_prompt"),
+            # The footnotes on organisations from the registers each edition
+            # closes with, whose they are and what they leave out: the edit
+            # form shows and corrects them (`policy-notes-editable-v1`).
+            "policy_notes": policy_notes_view(row["body_ru"], draft_body_en, metadata),
             "manual_edit_at": metadata.get("manual_edit_at"),
             "manual_edit_by": metadata.get("manual_edit_by"),
             "manual_edit_count": metadata.get("manual_edit_count"),
@@ -316,6 +359,10 @@ class Serializers:
             "timezone": self.settings.timezone,
             "prompt_logs": parse_prompt_logs(metadata),
             "editorial_review": parse_editorial_review(metadata),
+            # The sheet the author wrote with, or why there was none (`structured-answers-v1`).
+            "knowledge": knowledge_record(metadata),
+            # The author's dossier, or why there was none (`post-author-dossier-v1`).
+            "dossier": dossier_record(metadata),
             "publication_id": row["publication_id"] if "publication_id" in row_keys else None,
             "publication_visibility": visibility,
             "publication_post_date": row["publication_post_date"] if "publication_post_date" in row_keys else None,
@@ -491,14 +538,16 @@ class Serializers:
         # The covered week travels with the digest so a card can render it as a
         # subtitle without reloading the week it belongs to.
         window_start, window_end = digest_window_bounds(row["week_key"])
+        image_url = self.public_cover_url(row["image_url"])
+        source_links = self.parse_source_links(row["source_links_json"])
         return {
             "week_key": row["week_key"],
             "window_start": window_start,
             "window_end": window_end,
-            "body_ru": row["body_ru"],
-            "body_en": body_en,
-            "image_url": self.public_cover_url(row["image_url"]),
-            "source_links": self.parse_source_links(row["source_links_json"]),
+            "body_ru": self.public_edition(row["body_ru"], metadata, "ru"),
+            "body_en": self.public_edition(body_en, metadata, "en"),
+            "image_url": image_url,
+            "source_links": source_links,
             "published_at": row["created_at"],
             "title": digest_headline(row["body_ru"]),
             "title_ru": digest_headline(row["body_ru"]),
@@ -507,6 +556,7 @@ class Serializers:
             "content_provider": content_provider,
             "image_provider": image_provider,
             "generated_by": generated_by_label(content_provider, image_provider),
+            "ai_disclosure": ai_disclosure_kind(content_provider, image_provider, has_cover=bool(image_url)),
         }
 
     def serialize_showcase_item(self, row: object) -> dict[str, object]:
@@ -523,13 +573,15 @@ class Serializers:
         metadata = parse_metadata(row["metadata_json"])
         is_digest = row["entity_kind"] == ENTITY_DIGEST
         window_start, window_end = digest_window_bounds(row["week_key"]) if is_digest else (None, None)
+        image_url = self.public_cover_url(row["image_url"])
+        source_links = self.parse_source_links(row["source_links_json"])
         return {
             "kind": ENTITY_DIGEST if is_digest else ENTITY_POST,
             "anchor": row["anchor"],
             "title": digest_headline(row["body_ru"]) if is_digest else self.build_title(row["body_ru"]),
-            "body_ru": row["body_ru"],
-            "image_url": self.public_cover_url(row["image_url"]),
-            "source_links": self.parse_source_links(row["source_links_json"]),
+            "body_ru": self.public_edition(row["body_ru"], metadata, "ru"),
+            "image_url": image_url,
+            "source_links": source_links,
             "post_date": None if is_digest else row["post_date"],
             "week_key": row["week_key"] if is_digest else None,
             "window_start": window_start,
@@ -537,6 +589,10 @@ class Serializers:
             "published_at": row["shown_at"],
             "generated_by": generated_by_label(
                 metadata.get("content_provider"), metadata.get("image_provider")
+            ),
+            # The card ends the way the channel's message does (`ai-content-disclosure-v1`).
+            "ai_disclosure": ai_disclosure_kind(
+                metadata.get("content_provider"), metadata.get("image_provider"), has_cover=bool(image_url)
             ),
         }
 
@@ -608,6 +664,7 @@ class Serializers:
             "text_guidance": metadata.get("moderator_text_guidance"),
             "image_guidance": metadata.get("moderator_image_guidance"),
             "image_prompt_override": metadata.get("moderator_image_prompt"),
+            "policy_notes": policy_notes_view(digest_body_ru, digest_body_en, metadata),
             "manual_edit_at": metadata.get("manual_edit_at"),
             "manual_edit_by": metadata.get("manual_edit_by"),
             "manual_edit_count": metadata.get("manual_edit_count"),
@@ -644,3 +701,368 @@ class Serializers:
         for entry in self.service.cover_history(owner_kind, owner_id):
             items.append({**entry, "image_url": self.public_cover_url(str(entry["image_url"]))})
         return {"owner_kind": owner_kind, "owner_id": owner_id, "items": items}
+
+
+# --- Discovery v2: briefs, verdicts, disputes (step DS-1.7) ------------------------------------------
+#
+# What a moderator is told of a verdict: its state, the category a restricted
+# topic waits under or a refusal names, with the catalogue's reason, the
+# conditions of an approval, and the number of a refusal for a dispute -- never
+# the words the dictionaries matched, the votes or `rationale_admin` (change
+# `topic-brief-v1`, `docs/discovery/12-topic-intake-ux.md` (в1), (в2)). Nor is a
+# forbidden category named for a topic that only waits: it would tell the
+# moderator how close their words came to a refusal (POL-02). The
+# administrator's views below carry everything the journal holds.
+
+VERDICT_STATUSES = {"allowed": "allowed", "pending_approval": "pending", "refused": "refused"}
+# A wait the moderator is told about: under a restricted category, or for the
+# administrator to look at (disputed votes, a failed vote, a stale register...),
+# or a version in force the gates of its plan sent back (`07` §1.2): the
+# verdict of level T still allows it, and neither its queries nor the gates
+# that stopped them are named -- they would tell how near the words came to a
+# refusal (POL-02). The administrator reads the gates in the queue (`hold`).
+WAIT_CATEGORY = "category"
+WAIT_REVIEW = "review"
+WAIT_HELD = "held"
+
+
+def category_card(code: str | None, catalogue: Catalogue = CATALOGUE) -> dict[str, str] | None:
+    """A category in plain words and its reason, both languages: what any refusal may name (POL-02)."""
+
+    if not code:
+        return None
+    try:
+        found = catalogue.category(code)
+    except KeyError:
+        return None
+    return {
+        "code": found.code,
+        "tier": found.tier,
+        "label_ru": found.label_ru,
+        "label_en": found.label_en,
+        "reason_ru": found.reason_ru,
+        "reason_en": found.reason_en,
+    }
+
+
+def condition_cards(codes: Sequence[str], catalogue: Catalogue = CATALOGUE) -> list[dict[str, str]]:
+    cards = []
+    for code in codes:
+        try:
+            found = catalogue.condition(code)
+        except KeyError:
+            continue
+        cards.append({"code": found.code, "label_ru": found.label_ru, "label_en": found.label_en})
+    return cards
+
+
+def moderator_verdict(
+    outcome: str | None,
+    primary: str | None,
+    conditions: Sequence[str],
+    *,
+    decision_id: str | None = None,
+    held: bool = False,
+    catalogue: Catalogue = CATALOGUE,
+) -> dict[str, object] | None:
+    """A verdict as its moderator may read it; `None` for a version never classified.
+
+    `held` -- the version in force waits for the administrator because the
+    gates of its plan sent it back: its status stays level T's, its wait says why.
+    """
+
+    if not outcome:
+        return None
+    status = VERDICT_STATUSES.get(outcome, "pending")
+    card = category_card(primary, catalogue)
+    if card is not None and status != "refused" and card["tier"] != TIER_RESTRICTED:
+        card = None
+    wait = None
+    if status == "pending":
+        wait = WAIT_CATEGORY if card is not None else WAIT_REVIEW
+    elif held and status == "allowed":
+        wait = WAIT_HELD
+        card = None
+    return {
+        "status": status,
+        "category": card,
+        "wait": wait,
+        "conditions": condition_cards(conditions, catalogue),
+        "decision_id": decision_id if status == "refused" else None,
+    }
+
+
+def journal_row(row: Mapping[str, object] | None) -> dict[str, object] | None:
+    """A row of the journal of decisions as the administrator reads it: everything, the votes included."""
+
+    return dict(row) if row is not None else None
+
+
+def hold_view(row: Mapping[str, object] | None) -> dict[str, object] | None:
+    """Why a version in force is back on the administrator's queue (`query_review`): when, and the gates that stopped its queries."""
+
+    if row is None:
+        return None
+    comment = str(row.get("comment") or "")
+    return {
+        "kind": row.get("kind"),
+        "decision_id": row.get("decision_id"),
+        "held_at": row.get("created_at"),
+        "actor": row.get("actor"),
+        "gates": [part.strip() for part in comment.split(",") if part.strip()],
+    }
+
+
+def brief_version_view(
+    version: BriefVersion,
+    *,
+    admin: bool = False,
+    admin_comment: str | None = None,
+    decision: Mapping[str, object] | None = None,
+    hold: Mapping[str, object] | None = None,
+    catalogue: Catalogue = CATALOGUE,
+) -> dict[str, object]:
+    """One version of a brief: the owner's words and fields, its state and its verdict for whoever reads it.
+
+    `hold` -- the administrator's: the journal's row of the version's return by
+    the gates of its plan (`query_review`), shown while the version waits.
+    """
+
+    held = held_for_review(version, catalogue.version)
+    payload: dict[str, object] = {
+        "topic_slug": version.topic_slug,
+        "level": version.level,
+        "version": version.version,
+        "state": version.state,
+        "origin": version.origin,
+        "created_at": version.created_at,
+        "created_by": version.created_by,
+        "approved_at": version.approved_at,
+        # Given under the policy in force: otherwise nothing goes out on it
+        # until level T classifies it again (POL-07, I-D4).
+        "verdict_current": version.verdict_holds(catalogue.version),
+        "verdict": moderator_verdict(
+            version.verdict, version.primary_code, version.conditions, held=held, catalogue=catalogue
+        ),
+        "brief": dict(version.brief),
+        # The administrator's comment on a version returned or not approved: written for the moderator.
+        "admin_comment": admin_comment,
+    }
+    if admin:
+        payload["policy"] = {
+            "tier": version.tier,
+            "verdict": version.verdict,
+            "primary_code": version.primary_code,
+            "codes": list(version.codes),
+            "conditions": list(version.conditions),
+            "policy_version": version.policy_version,
+            "approved_by": version.approved_by,
+            "approved_policy_version": version.approved_policy_version,
+            "category": category_card(version.primary_code, catalogue),
+        }
+        payload["decision"] = journal_row(decision)
+        payload["hold"] = hold_view(hold) if held else None
+    return payload
+
+
+def brief_card(
+    versions: Sequence[BriefVersion],
+    *,
+    admin_comments: Mapping[int, str | None] | None = None,
+    catalogue: Catalogue = CATALOGUE,
+) -> dict[str, object]:
+    """The card of one niche or topic in «Тематики»: its newest version and the one in force."""
+
+    newest = versions[-1]
+    in_force = next((version for version in reversed(versions) if version.state == STATE_ACTIVE), None)
+    comments = admin_comments or {}
+    return {
+        "topic_slug": newest.topic_slug,
+        "level": newest.level,
+        "newest": brief_version_view(newest, admin_comment=comments.get(newest.version), catalogue=catalogue),
+        "in_force": in_force.version if in_force is not None else None,
+        # Gate Q1: whether queries and the catalogue may be built from the version in force.
+        "goes_out": in_force is not None and in_force.may_go_out(catalogue.version),
+        "versions": len(versions),
+    }
+
+
+def _texts(entries: object, key: str) -> list[str]:
+    if not isinstance(entries, list):
+        return []
+    return [str(entry.get(key) or "") for entry in entries if isinstance(entry, Mapping)]
+
+
+def _allowed_languages(fields: Mapping[str, object]) -> object:
+    languages = fields.get("languages")
+    return languages.get("allowed") if isinstance(languages, Mapping) else None
+
+
+def brief_changes(before: Mapping[str, object], after: Mapping[str, object]) -> list[dict[str, object]]:
+    """What changed since the version in force, for the administrator (`12` (в4), POL-05): names, chips, places."""
+
+    changes: list[dict[str, object]] = []
+    for key in ("label_ru", "scope_ru"):
+        if str(before.get(key) or "") != str(after.get(key) or ""):
+            changes.append({"field": key, "before": before.get(key), "after": after.get(key)})
+    old_keywords = before.get("keywords")
+    new_keywords = after.get("keywords")
+    lists = {
+        "include": (_texts(before.get("include"), "text_ru"), _texts(after.get("include"), "text_ru")),
+        "exclude": (_texts(before.get("exclude"), "text_ru"), _texts(after.get("exclude"), "text_ru")),
+        "geography": (_texts(before.get("geography"), "name_ru"), _texts(after.get("geography"), "name_ru")),
+        "keywords": (
+            [str(word) for word in old_keywords] if isinstance(old_keywords, list) else [],
+            [str(word) for word in new_keywords] if isinstance(new_keywords, list) else [],
+        ),
+    }
+    for key, (old, new) in lists.items():
+        added = [item for item in new if item not in old]
+        removed = [item for item in old if item not in new]
+        if added or removed:
+            changes.append({"field": key, "added": added, "removed": removed})
+    if _allowed_languages(before) != _allowed_languages(after):
+        changes.append({"field": "languages", "before": _allowed_languages(before), "after": _allowed_languages(after)})
+    return changes
+
+
+def dispute_view(dispute: Dispute, *, admin: bool = False, catalogue: Catalogue = CATALOGUE) -> dict[str, object]:
+    """A dispute as its moderator reads it -- the refusal's category, the state, the answer -- and the administrator's more."""
+
+    refusal = dispute.refusal
+    review = dispute.review
+    payload: dict[str, object] = {
+        "dispute_id": dispute.dispute_id,
+        "created_at": dispute.created_at,
+        "refusal_id": dispute.refusal_id,
+        "refused_at": refusal.get("created_at"),
+        "topic_slug": refusal.get("topic_slug"),
+        "subject": "rubric" if refusal.get("kind") == journal.KIND_RUBRIC else "topic",
+        "category": category_card(dispute.category, catalogue),
+        "comment": dispute.comment,
+        "state": dispute.state,
+        "decided_at": review.get("created_at") if review else None,
+        # The administrator's answer is written for the moderator.
+        "answer": review.get("comment") if review else None,
+    }
+    if admin:
+        payload["actor"] = dispute.actor
+        payload["account_id"] = dispute.account_id
+        payload["refusal"] = journal_row(refusal)
+        payload["review"] = journal_row(review)
+        payload["overturn_allowed"] = overturn_allowed(refusal, catalogue)
+    return payload
+
+
+def owner_label(service: AINewsService, account_id: str | None) -> dict[str, str | None] | None:
+    """Whose a brief or a dispute is, as the administrator's queue labels it: the same three fields as a post's owner."""
+
+    if not account_id:
+        return None
+    row = service.db.find_account(account_id)
+    return {
+        "account_id": account_id,
+        "login": str(row["login"]) if row is not None else None,
+        "display_name": row["display_name"] if row is not None else None,
+    }
+
+
+def catalog_source_view(source: CatalogSource, *, publisher_refused: bool = False) -> dict[str, object]:
+    """A row of a topic's catalogue, or an excluded site, as the window reads it (step 2.10).
+
+    `refusal` -- why a source is out beyond its `error`: `owner` for a site the
+    owner excluded, `publisher` for one whose publisher refused; the window
+    gives each its own chip, not «Не прошёл проверку».
+
+    `title`, the feed's address and the source's own are strings of the open
+    web: the window prints them as text (`tests/test_frontend_gates.py`).
+    `why` -- why the source is there, a code and its numbers or the brief's
+    words -- is phrased by the window's dictionary.
+    """
+
+    feed = None
+    if source.feed_url or source.feed_status:
+        feed = {
+            "url": source.feed_url,
+            "kind": source.feed_kind,
+            "status": source.feed_status,
+            "last_entry_at": source.feed_last_entry_at,
+        }
+    refusal = None
+    if source.state == CATALOG_STATE_REFUSED:
+        refusal = "publisher" if publisher_refused else "owner" if source.error == ERROR_SITE_EXCLUDED else None
+    return {
+        "id": source.id,
+        "url": source.url,
+        "host": source.host,
+        "scope": "niche" if source.niche else "topic",
+        "state": source.state,
+        "member": source.member,
+        "origin": source.origin,
+        "title": source.title,
+        "why": dict(source.why),
+        "tier": source.tier,
+        "language": source.language,
+        "feed": feed,
+        "error": source.error,
+        "refusal": refusal,
+        "checked_at": source.checked_at,
+        "next_check_at": source.next_check_at,
+        "added_at": source.added_at,
+        "added_by": source.added_by,
+    }
+
+
+def catalog_view(view: CatalogView) -> dict[str, object]:
+    """A topic's catalogue: how its build stands, its sources and excluded sites, the limits, the rebuild and its price.
+
+    The price of a build, by the contract of its bookkeeping (G-S2, R-D48):
+    `build.price_rub` -- the most the build may spend, the price its owner
+    confirmed or the one in force when the platform started it;
+    `build.awaiting_confirmation` -- the build waits for its owner to confirm
+    a price (the first one in `live`, or one whose price rose); `rebuild.kind`
+    -- what a confirmation of `rebuild.price_rub` starts, the first build
+    (`initial`) or a rebuild.
+    """
+
+    build = view.build
+    return {
+        "topic_slug": view.topic_slug,
+        "state": view.state,
+        "allowed": view.allowed,
+        # Not allowed because the gates of its plan sent it to the administrator.
+        "held": view.held,
+        "official_only": view.official_only,
+        "brief_version": view.brief_version,
+        "build": None
+        if build is None
+        else {
+            "number": build.build,
+            "reason": build.reason,
+            "brief_version": build.brief_version,
+            "requested_at": build.requested_at,
+            "search": build.search,
+            "note": build.note,
+            "searched_at": build.searched_at,
+            "found": build.found,
+            "done_at": build.done_at,
+            "awaiting_confirmation": build.search == CATALOG_SEARCH_AWAITING,
+            "price_rub": rub_text(build.price_micros),
+        },
+        "sources": [catalog_source_view(source, publisher_refused=source.id in view.publisher_refused) for source in view.sources],
+        "excluded": [catalog_source_view(source) for source in view.excluded],
+        "limits": {
+            "sources": {"counted": view.counted, "limit": CATALOG_MAX_SOURCES},
+            "excluded": {"counted": len(view.excluded), "limit": CATALOG_MAX_EXCLUDED},
+            "additions": {"used": view.additions_used, "limit": view.additions_limit},
+            "rebuilds": {"used": view.rebuild.used, "limit": view.rebuild.limit},
+        },
+        "rebuild": {
+            "available": view.rebuild.available,
+            "reason": view.rebuild.reason,
+            "price_rub": view.rebuild.price_rub,
+            # The offer's kind is the bookkeeping's (`RebuildOffer.kind`, G-S2
+            # F-2): read so until its branch joins this one.
+            "kind": getattr(view.rebuild, "kind", None),
+        },
+    }

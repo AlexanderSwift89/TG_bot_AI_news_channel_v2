@@ -129,10 +129,20 @@ def select_items_with_ratio(
     items_per_post: int,
     ru_ratio: float,
 ) -> tuple[list[NormalizedNewsItem], str | None]:
-    unique_pool = unique_news_items(items, by_title=True)
-    sorted_items = sorted(unique_pool, key=lambda item: item.quality_score, reverse=True)
-    ru_items = [item for item in sorted_items if item.language == "ru"]
-    en_items = [item for item in sorted_items if item.language == "en"]
+    """The language quota over a pool ranked by relevance, the ranking kept.
+
+    The pool arrives ranked: the model's picks in the order of relevance it
+    gave, then the items that carry the most topic keywords, then the related
+    top-up (`ContentGenerator.select_items_for_topic`, `expand_topic_pool`).
+    The quota used to sort it by `quality_score` -- a title's length and its
+    freshness -- so an off-topic item with a long fresh title outranked the
+    model's best pick (`source-relevance-order-v1`). Each language now takes
+    its first items, and the post lists them in the pool's order.
+    """
+    ranked_items = unique_news_items(items, by_title=True)
+    rank = {id(item): index for index, item in enumerate(ranked_items)}
+    ru_items = [item for item in ranked_items if item.language == "ru"]
+    en_items = [item for item in ranked_items if item.language == "en"]
 
     # Only `ru_ratio` is taken: the English share is whatever is left, which is
     # the same reason `Settings` does not store a second ratio. Accepting an
@@ -142,7 +152,7 @@ def select_items_with_ratio(
     target_en = items_per_post - target_ru
 
     selected = ru_items[:target_ru] + en_items[:target_en]
-    selected = sorted(selected, key=lambda item: item.quality_score, reverse=True)
+    selected = sorted(selected, key=lambda item: rank[id(item)])
 
     if len(selected) >= items_per_post:
         return selected[:items_per_post], None
@@ -151,7 +161,7 @@ def select_items_with_ratio(
     used_titles = {_title_key(item.title or "") for item in selected if item.title}
     fallback = [
         item
-        for item in sorted_items
+        for item in ranked_items
         if item.canonical_url not in used_urls
         and _title_key(item.title or "") not in used_titles
     ]

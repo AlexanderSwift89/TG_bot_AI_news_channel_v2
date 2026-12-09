@@ -5,7 +5,8 @@
 `update-ca-certificates`, после чего стандартный SSL-контекст Python им доверяет.
 
 Нужен один файл — корневой сертификат **«Russian Trusted Root CA»** (НУЦ Минцифры):
-им подписаны цепочки `platform-api2.max.ru` (MAX) и `gigachat.devices.sberbank.ru` (Сбер).
+им подписаны цепочки `platform-api2.max.ru` (MAX), `api.giga.chat` и прежнего
+`gigachat.devices.sberbank.ru` (Сбер).
 Скачайте его с портала Госуслуг (раздел «Сертификаты Минцифры», формат PEM/CRT) и положите
 сюда как `russian_trusted_root_ca.crt`. Тест `tests/test_tls_policy.py` проверяет, что каждый
 `*.crt` здесь парсится как сертификат, самоподписан и является CA.

@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import ipaddress
 import os
+import socket
+import threading
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -32,7 +37,151 @@ def pytest_configure(config: pytest.Config) -> None:
 
     Settings.model_config["env_file"] = None
     os.environ.setdefault("SQLITE_PATH", ":memory:")
+    # The search file of Discovery v2 (ADR-D03) likewise: a test that enables
+    # v2 makes it in memory, never as `data/discovery.sqlite3` of the checkout.
+    os.environ.setdefault("DISCOVERY_SQLITE_PATH", ":memory:")
     os.environ.setdefault("SCHEDULER_ENABLED", "false")
+    # And from the network, for the same reason: a module that reached out at
+    # import would do it during collection, before any fixture exists.
+    NETWORK_GUARD.install()
+    # A developer's proxy listens on loopback, which the guard lets through, and
+    # the proxy carries the request on to the internet: a test that reaches a
+    # provider passed locally and failed in CI, which has no proxy (2026-10-14,
+    # the MAX check in `test_owner_surfaces.py`). `NO_PROXY` stays set because
+    # urllib reads the environment only while some `*_proxy` variable is in it,
+    # and on Windows falls back to the system proxy in the registry otherwise.
+    for name in list(os.environ):
+        if name.lower() in ("http_proxy", "https_proxy", "all_proxy"):
+            del os.environ[name]
+    os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
+
+
+# --- No network -------------------------------------------------------------------
+
+
+class NetworkAccessInTest(RuntimeError):
+    """A test reached for a host past loopback.
+
+    Not an `OSError`, on purpose: the transports read one as the network
+    failing -- a warning, a retry, "the message never left"
+    (`app/surfaces/messenger.py`) -- and a refusal must not be tested as that.
+    """
+
+
+def _loopback_host(host: object) -> bool:
+    """`localhost` or a literal in 127.0.0.0/8 or ::1, IPv4-mapped included.
+
+    `None` and `""` pass as well: the wildcard a server binds to, which no
+    lookup leaves the machine for.
+    """
+
+    if host is None or host in ("", b""):
+        return True
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if not isinstance(host, str):
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return address.is_loopback or (mapped is not None and mapped.is_loopback)
+
+
+def _loopback_address(address: object) -> bool:
+    """A socket address that stays on this machine: loopback, or an AF_UNIX path."""
+
+    if isinstance(address, (str, bytes)):
+        return True
+    return isinstance(address, tuple) and bool(address) and _loopback_host(address[0])
+
+
+class NetworkGuard:
+    """Refuses every connection and lookup past loopback, and remembers each one.
+
+    The suite keeps the network out by injecting transports at their seams
+    (`app.http_client`, the channels, the mailer); this makes a forgotten seam
+    fail instead of reaching the internet. The resolvers refuse a host that is
+    not loopback, and `connect` checks the address on the socket itself,
+    because it resolves a name on its own, past `getaddrinfo`. A test that
+    injects its own resolver patches over this one and keeps it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._refused: list[str] = []
+        self._installed = False
+
+    def install(self) -> None:
+        """Replace the entry points of `socket` for the rest of the process. Once."""
+
+        if self._installed:
+            return
+        self._installed = True
+        resolve = socket.getaddrinfo
+
+        def getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+            if not _loopback_host(host):
+                raise self.refuse(f"getaddrinfo({host!r}, {port!r})")
+            return resolve(host, port, *args, **kwargs)
+
+        socket.getaddrinfo = getaddrinfo
+        for name in ("gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+            setattr(socket, name, self._guarded(name, getattr(socket, name), _loopback_host))
+        socket.getnameinfo = self._guarded("getnameinfo", socket.getnameinfo, _loopback_address)
+        for name in ("connect", "connect_ex"):
+            # The address is argument 1; argument 0 is the socket.
+            setattr(socket.socket, name, self._guarded(name, getattr(socket.socket, name), _loopback_address, at=1))
+
+    def _guarded(
+        self, name: str, original: Callable[..., Any], allowed: Callable[[object], bool], *, at: int = 0
+    ) -> Callable[..., Any]:
+        def guarded(*args: Any) -> Any:
+            if not allowed(args[at]):
+                raise self.refuse(f"{name}({args[at]!r})")
+            return original(*args)
+
+        return guarded
+
+    def refuse(self, call: str) -> NetworkAccessInTest:
+        with self._lock:
+            self._refused.append(call)
+        return NetworkAccessInTest(f"network access from a test: {call}")
+
+    def take(self) -> list[str]:
+        """The refusals on record, forgotten: how a test that provokes one says so."""
+
+        with self._lock:
+            taken, self._refused = self._refused, []
+        return taken
+
+    def check(self, when: str = "") -> None:
+        """Fail the test if anything was refused, whether or not the refusal reached it."""
+
+        refused = self.take()
+        if refused:
+            pytest.fail(f"network access from a test{when}, refused: {'; '.join(refused)}", pytrace=False)
+
+
+NETWORK_GUARD = NetworkGuard()
+
+
+@pytest.fixture(autouse=True)
+def no_network() -> Iterator[NetworkGuard]:
+    """Every test runs with the network refused, and fails if it was refused anything.
+
+    Failing afterwards is the point: a source, a channel or the mailer turns
+    any error into a warning and carries on, so a refusal may never reach the
+    test itself. A test that provokes one on purpose takes it and asserts on
+    it (`no_network.take()`, `tests/test_network_guard.py`).
+    """
+
+    NETWORK_GUARD.check(" before it started (a thread of an earlier test, or an import)")
+    yield NETWORK_GUARD
+    NETWORK_GUARD.check()
 
 
 @pytest.fixture()

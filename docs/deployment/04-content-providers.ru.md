@@ -33,7 +33,7 @@ GNews), текстовая модель (DeepSeek или GigaChat) и генер
 | `DEEPSEEK_API_KEY` | DeepSeek Platform | раздел 3 |
 | `GIGACHAT_API_KEY` | Sber GigaChat | раздел 4 |
 | `YANDEX_ART_API_KEY`, `YANDEX_ART_FOLDER_ID` | Yandex Cloud | [01-yandex-cloud.ru.md](01-yandex-cloud.ru.md), шаги 1 и 8 |
-| `EDITORIAL_REVIEW_*`, `EDITORIAL_FACT_CHECK_ENABLED` | работает на уже настроенной текстовой модели | ключ не нужен, раздел 6 |
+| `EDITORIAL_REVIEW_*`, `EDITORIAL_FACT_CHECK_ENABLED`, `EDITORIAL_KNOWLEDGE_ENABLED`, `EDITORIAL_DOSSIER_ENABLED` | работает на уже настроенной текстовой модели | ключ не нужен, раздел 6 |
 
 Выбор провайдеров задается тремя переменными:
 
@@ -224,12 +224,19 @@ python scripts/check_sources.py
 5. Сервис сам обменивает эту строку на access token через
    `GIGACHAT_OAUTH_URL` и обновляет его по истечении срока.
 6. Сертификаты НУЦ Минцифры часто отсутствуют в CA-хранилище Python, и TLS к
-   `ngw.devices.sberbank.ru` / `gigachat.devices.sberbank.ru` не проходит с
+   `ngw.devices.sberbank.ru` / `api.giga.chat` (и прежнему `gigachat.devices.sberbank.ru`) не проходит с
    проверкой цепочки. Сервис повторяет эти два вызова без проверки сертификата
    — так же, как `scripts/check_sources.py`. Если токен всё равно не получен,
    ошибка OAuth попадает в `last_error` (и в тост), а не маскируется под
    «gigachat returned no translation». DeepSeek и Yandex AI Studio по-прежнему
    fail-closed.
+7. Запрос на тему из ограничений GigaChat (<https://developers.sber.ru/docs/ru/gigachat/limitations>)
+   приходит с `finish_reason=blacklist` и шаблонным отказом вместо ответа. Сервис
+   не берёт такой ответ и не тратит на него вторую попытку: причина
+   `GigaChat content filter blocked the answer (finish_reason=blacklist)` видна в
+   черновике и в **Промптах генерации**, строка леджера — со статусом `empty`.
+   У DeepSeek тот же признак — `finish_reason=content_filter`. Материал, который
+   фильтр не пропускает, перегенерируйте на DeepSeek (**Нейросети генерации**).
 
 **Проверка.** Задайте `CONTENT_PROVIDER=gigachat` (или выберите `GigaChat` в
 кабинете, **Editorial desk -> Нейросети генерации**), пересоздайте контейнер API
@@ -298,11 +305,27 @@ MESSENGER_EDITORIAL_REVIEW_MAX_ROUNDS=3
 EDITORIAL_REVIEW_MIN_SCORE=4
 EDITORIAL_REVIEW_PROVIDER=same
 EDITORIAL_FACT_CHECK_ENABLED=true
+EDITORIAL_KNOWLEDGE_ENABLED=true
+EDITORIAL_DOSSIER_ENABLED=false
 ```
 
-**Стоимость и задержка.** Каждый раунд добавляет 1–2 вызова текстовой модели
-поверх обычных пяти. При `EDITORIAL_REVIEW_MAX_ROUNDS=2` пост в худшем случае
-стоит на 5 вызовов больше, и кнопка «Сгенерировать» в кабинете отвечает
+**Лист знаний.** Перед автором модель составляет по источникам лист знаний — факты с номером
+источника, пояснения, термины, следствия для практиков, главный тезис и вопросы читателя; автор
+пишет с листом рядом с источниками (Generated Knowledge Prompting,
+`openspec/changes/post-knowledge-sheet-v1`). Это один структурный вызов на пост (≈ +5–10 % к стоимости
+поста); `EDITORIAL_KNOWLEDGE_ENABLED=false` выключает его без деплоя кода.
+
+**Досье автора.** `EDITORIAL_DOSSIER_ENABLED=true` добавляет ещё один структурный вызов на модели
+автора: лист задаёт пять вопросов к тезису, а `post_dossier` отвечает на них по источникам — цитаты,
+ответ, объяснение специалиста, проверка тезиса (`openspec/changes/post-author-dossier-v1`). Работает
+только вместе с листом знаний. Оценка прибавки на GigaChat-2-Max — ≈ +4 ₽ на пост, на DeepSeek —
+≈ +0,1 ₽. По умолчанию выключено: включать после замера на стенде (`docs/quality_lab.md`); при
+выключенном флаге промпты и черновики побайтно прежние.
+
+**Стоимость и задержка.** Каждый раунд добавляет 2–3 вызова текстовой модели
+поверх обычных пяти: редактор, фактчекер (читает каждую версию,
+`openspec/changes/editorial-chain-handoff-v1`) и правка автора. При
+`EDITORIAL_REVIEW_MAX_ROUNDS=2` пост в худшем случае стоит на 5 вызовов больше, и кнопка «Сгенерировать» в кабинете отвечает
 соответственно дольше — генерация синхронна. Типовой путь короче: одобрение
 приходит на первом или втором раунде. Аварийный выключатель —
 `EDITORIAL_REVIEW_MAX_ROUNDS=0`: цикл отключается полностью, поведение
@@ -326,7 +349,8 @@ EDITORIAL_FACT_CHECK_ENABLED=true
 
 **Проверка.** Сгенерируйте черновик и откройте **Editorial desk**:
 - блок **Редакторская проверка** показывает вердикт, израсходованные раунды,
-  оценки по критериям и нерешённые замечания;
+  оценки по критериям, нерешённые замечания и ленту «Цепочка проверки» — какую
+  версию прочитали редактор и фактчекер в каждом раунде и какая опубликуется;
 - блок **Промпты генерации** содержит саму переписку агентов — карточки
   `editorial_review`, `editorial_fact_check` и `editorial_revision` с номером
   раунда **и ответом агента**.

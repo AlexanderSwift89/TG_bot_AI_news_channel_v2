@@ -135,6 +135,22 @@ def owner_filter(
     return f" AND {column} = ?", (str(scope.viewing),)
 
 
+def scope_owners(service: AINewsService, scope: OwnerScope) -> frozenset[str | None] | None:
+    """The owners whose in-memory records the scope may read: the job registry.
+
+    `owner_filter` for what is not a table. `None` -- no limit -- for
+    `?owner=all`; the administrator's own view also takes a record filed under
+    no owner (a job opened outside any bill), for the reason `owner_filter`
+    gives for rows.
+    """
+
+    if scope.all:
+        return None
+    if scope.viewing == service.admin_account_id:
+        return frozenset({scope.viewing, None})
+    return frozenset({scope.viewing})
+
+
 def require_own_material(service: AINewsService, scope: OwnerScope, owner_account_id: str | None) -> None:
     """Refuse material that belongs to somebody else, as if it did not exist.
 

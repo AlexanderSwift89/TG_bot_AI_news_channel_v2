@@ -90,7 +90,7 @@
 | R-47 | закрыто (material-console-v1) | на ≤ 1100 px очередь и недели первыми; разделы свёрнуты | 12 U6 |
 | R-48 | частично | `deskDayError` — образец; 8 загрузчиков глотают 401/5xx | N-31 |
 | R-49 | закрыто (material-console-v1) | полоса со стадией, «≈ %» и ETA у всех длительных действий (`app/job_progress.py`, `/api/moderation/jobs/*`) | 06 F7 |
-| R-50 | открыто | GNews-описание не обрезается; разделителей `<source>` нет; теперь уходит в MAX | 07 шаг 6 |
+| R-50 | частично (2026-10-19, change `prompt-sources-as-data-v1`) | источники в промптах автора, редактора, фактчекера и правок огорожены метками и названы данными; описание GNews ≤ 800 знаков; осталось — `Protocol` провайдера, `app/providers/` | 07 шаг 6 |
 | R-51 | открыто, хуже | **70 маршрутов под ops-токеном** (было 42), включая поверхности | **N-05** |
 | R-52 | закрыто | `README.md:130` — гипотеза брифа §4.2 не подтвердилась | — |
 | R-53 | закрыто (2026-09-25, `dad0bcd`, change `presale-landing-leads-v1`) | уведомление о cookie и Метрике над футером на всём сайте, ссылка на `/privacy/`; на публичных страницах Метрика без `clickmap` | 10 шаг 13 |
@@ -100,7 +100,7 @@
 | R-57 | открыто | `runtime-config.js` заливается первым | N-32 |
 | R-58 | открыто, хуже | `edit_weekly_digest` — новая копия `edit_draft` | N-21 |
 | R-59 | частично | 1 шаг из 7: `api/web.py`, `api/feeds.py`; в `build_app()` 109 декораторов | **N-20** |
-| R-60 | частично | `migrations.py` есть; `_reconcile_persisted_data` по-прежнему безусловна | 03 шаг 16 |
+| R-60 | частично | `migrations.py` есть; `_reconcile_persisted_data` по-прежнему безусловна; 2026-10-19 из неё убран цикл `enforce_body_length` по текстам материалов (change `startup-keeps-material-text-v1`) | 03 шаг 16 |
 
 ---
 
@@ -364,7 +364,10 @@
 (README ≤ 200 строк RU, прежний — `docs/readme-archive-en.md`, 2026-12-09).
 
 1. 5.2 `app/queries/{public,desk,digests}.py` — SELECT из роутеров и десков — L по ≤ M — `Registry: N-24`
-2. 5.10 Промпты: снапшот → константы → `app/prompts/` — M — `Registry: R-50`
+2. 5.10 Промпты: снапшот → константы → `app/prompts/` — M — `Registry: R-50`. Частично (2026-10-11,
+   этап 2 Discovery, шаги DS-0.7a–b): снапшот, каталог `app/prompts/` и `app/edition.py` (ниша, без
+   бренда); 2026-10-19 — «источники — данные» и предел GNews 800 (change
+   `prompt-sources-as-data-v1`). Осталось — `Protocol` провайдера, `app/providers/`.
 3. 5.11 F10 ES-модули по областям → строгая CSP (Metrika — инлайн) — L — `Registry: N-33`
 4. 5.12 Ярус 3 (`regenerate*`, `review` под учётной записью) — S — по решению владельца — `Registry: N-12`
 5. 6.1–6.2 OpenSpec: `spec-consolidation-v1`, архивация — L — `Registry: N-35, N-36, N-37`

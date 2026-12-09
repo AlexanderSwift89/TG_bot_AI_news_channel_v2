@@ -1,29 +1,46 @@
 """The moderator's settings: what the console changes and the generation reads.
 
-Publication time, language quota, generation providers, tuning presets and
-the weekly topic plan -- five things kept in a `SettingsStore`
+Publication time, language quota, article length range, generation providers,
+tuning presets and the weekly topic plan -- six things kept in a `SettingsStore`
 (`app/owner_settings.py`; today `runtime_settings`), each with its `.env` seed
 as the fallback, each restored at startup and after every save. Moved out of
 `AINewsService` as written: the most isolated of its domains, one table, no
 network, no material.
 
 This object holds the values; the generator is told them. `load()` reads
-every setting into a field and `apply_to()` pushes the three the generator
-needs -- providers, profile, topic catalogue -- so the cards the console
-shows are computed from what is stored here and never from the generator's
-state. That distinction is invisible with one owner and decisive with
-several: the generator carries whichever owner's selection was applied last
-(`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
+every setting into a field and `apply_to()` pushes the five the generator
+needs -- providers, profile, topic catalogue, edition, AI top-up, length range -- so the cards the
+console shows are computed from what is stored here and never from the
+generator's state. That distinction is invisible with one owner and decisive
+with several: the generator carries whichever owner's selection was applied
+last (`docs/platform/adr/ADR-002-single-generator-owner-settings.md`).
 
 `load()` runs once at startup. Each `update_*` writes its row under `db.lock`
 and re-reads it, so the value in force is always the stored one.
+
+Two more values are the administrator's to set for an owner rather than the
+owner's: the feeds their day reads (`app/source_feeds.py`, step DS-0b.1 of the
+Discovery v2 stage 2 plan) and whether a short day of theirs is topped up with
+other AI material (step DS-0b.2). They are kept the same way, and only an
+administrator's route writes them (`app/api/settings.py`).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from app.body_length import (
+    BODY_LENGTH_SETTING_KEY,
+    MAX_BODY_CHARS_CEILING,
+    MIN_BODY_CHARS_FLOOR,
+    MIN_BODY_LENGTH_GAP,
+    BodyLength,
+    env_body_length,
+    normalize_body_length,
+    parse_stored,
+)
 from app.calendar_logic import draft_generation_time, normalize_publish_time
 from app.config import Settings
 from app.content_generation import (
@@ -38,6 +55,7 @@ from app.content_generation import (
 )
 from app.db import Database, synchronized
 from app.dedup import MAX_RU_PERCENT, MIN_RU_PERCENT, normalize_ru_percent, ru_percent_from_ratio
+from app.edition import AI_EDITION, Edition
 from app.generation_profile import (
     DEFAULT_PRESET_ID,
     MAX_NAME_CHARS,
@@ -57,6 +75,14 @@ from app.generation_profile import (
     validate_profile_payload,
 )
 from app.owner_settings import RuntimeSettingsStore, SettingsStore
+from app.source_feeds import (
+    MAX_FEED_URL_CHARS,
+    MAX_SOURCE_FEEDS,
+    SOURCE_FEEDS_SETTING_KEY,
+    read_stored_source_feeds,
+    serialize_source_feeds,
+    validate_source_feeds,
+)
 from app.topic_plan import (
     EMPTY_PLAN_DETAIL,
     TopicPlan,
@@ -71,6 +97,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.content_generation import ContentGenerator
 
 logger = logging.getLogger(__name__)
+
+# What a topic plan passes before it is written: the plan, the plan in force,
+# who saves. It raises to refuse the save (the topic policy, step DS-1.5).
+PlanCheck = Callable[[TopicPlan, TopicPlan, "str | None"], None]
 
 # `runtime_settings` keys holding the moderator's provider selection.
 CONTENT_PROVIDER_SETTING_KEY = "content_provider"
@@ -118,9 +148,17 @@ DAILY_SCHEDULE_SETTING_KEY = "daily_schedule_enabled"
 # in `.env`, so an installation that has never been edited behaves exactly as before.
 LANGUAGE_QUOTA_SETTING_KEY = "language_quota"
 
+# `account_settings` key holding whether a short day of this owner is topped up
+# with other AI material (`ContentGenerator.expand_topic_pool`, step DS-0b.2 of
+# the Discovery v2 stage 2 plan). Absent means the owner's own default: on for
+# the administrator, whose niche the AI top-up was written for, off for
+# everybody else -- for a niche that is not AI it brought somebody else's news.
+# Only the administrator switches it.
+AI_TOP_UP_SETTING_KEY = "ai_top_up"
+
 
 class EditorialSettings:
-    """The five moderator settings, each restored from the store or its `.env` seed."""
+    """The moderator's settings, each restored from the store or its `.env` seed."""
 
     def __init__(
         self,
@@ -130,6 +168,9 @@ class EditorialSettings:
         store: SettingsStore | None = None,
         default_daily_schedule: bool = True,
         seed_topics_from_config: bool = True,
+        edition: Edition | None = AI_EDITION,
+        plan_check: PlanCheck | None = None,
+        default_ai_top_up: bool = True,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -143,11 +184,31 @@ class EditorialSettings:
         # is the configuration, a moderator's is empty -- for them the
         # configuration is a template (`moderator-empty-topic-plan-v1`).
         self._seed_topics_from_config = seed_topics_from_config
+        # The niche the owner's prompts speak for (`app/edition.py`). The
+        # administrator's is AI; a moderator has none until a brief brings one,
+        # and `None` makes every prompt name the rubric of its material instead
+        # (step DS-0.7b, clarification У-5). Not stored: the owner decides it,
+        # not a setting a moderator edits.
+        self._edition = edition
+        # The topic policy's check of a plan before it is written: the rubrics
+        # a save adds or changes pass the dictionaries, and a forbidden one
+        # refuses the save (step DS-1.5, clarification U-4). The owner's
+        # service gives it; a set built bare checks nothing.
+        self._plan_check = plan_check
+        # Whether a short day borrows other AI material while the
+        # administrator has switched nothing for this owner (`AI_TOP_UP_SETTING_KEY`).
+        self._default_ai_top_up = default_ai_top_up
+        self._ai_top_up = default_ai_top_up
         self._topic_plan: TopicPlan
         self._topic_plan_error: str | None = None
         # The provider selection as stored: `None` is "auto", i.e. `.env` decides.
         self._content_provider: str | None = None
         self._image_provider: str | None = None
+        # The owner's own feeds; empty -- their day reads `RSS_URLS`.
+        self._source_feeds: tuple[str, ...] = ()
+        self._source_feeds_error: str | None = None
+        # The owner's article length range; `None` is "not saved", the `.env` pair.
+        self._body_length: BodyLength | None = None
 
     def load(self) -> None:
         """Restore every setting after a restart, in the order they depend on each other.
@@ -160,11 +221,14 @@ class EditorialSettings:
         self._apply_stored_generation_profile()
         self._apply_stored_topic_plan()
         self._apply_stored_publish_time()
+        self._apply_stored_body_length()
         self._apply_stored_daily_schedule()
         self._apply_stored_language_quota()
+        self._apply_stored_source_feeds()
+        self._apply_stored_ai_top_up()
 
     def apply_to(self, generator: "ContentGenerator | None" = None) -> None:
-        """Tell the generator the three things it reads from here.
+        """Tell the generator the five things it reads from here.
 
         The one place this object reaches the generator. It runs at the start of
         every generation for this owner: the generator serves one owner at a
@@ -179,6 +243,14 @@ class EditorialSettings:
         )
         generator.set_generation_profile(self._generation_profile)
         generator.set_topic_catalogue(self._topic_plan)
+        generator.set_body_length(self._body_length)
+        generator.set_edition(self._edition)
+        generator.set_ai_top_up(self._ai_top_up)
+
+    @property
+    def edition(self) -> Edition | None:
+        """The owner's edition; `None` -- their prompts name the rubric of the day."""
+        return self._edition
 
     @property
     def plan(self) -> TopicPlan:
@@ -396,6 +468,59 @@ class EditorialSettings:
         self.store.delete(LANGUAGE_QUOTA_SETTING_KEY)
         self._apply_stored_language_quota()
         return self.language_quota()
+
+    # --- Article length range chosen by the owner --------------------------
+
+    def _apply_stored_body_length(self) -> None:
+        """Restore the owner's length range after a restart.
+
+        An unreadable or out-of-bounds stored value falls back to `.env` with a
+        warning rather than stopping the service: the range is a preference,
+        and the operator's pair is always a valid one.
+        """
+        stored = self.store.read(BODY_LENGTH_SETTING_KEY)
+        self._body_length = parse_stored(stored)
+        if stored is not None and self._body_length is None:
+            logger.warning("stored body length %r is unreadable; the .env range applies", stored)
+
+    @property
+    def body_length(self) -> BodyLength:
+        """The range this owner's generations write to: their own, else `.env`."""
+        return self._body_length or env_body_length(self.settings)
+
+    def body_length_card(self) -> dict[str, object]:
+        """Current range, where it came from, and the bounds the console enforces."""
+        row = self.store.row(BODY_LENGTH_SETTING_KEY)
+        current = self.body_length
+        env = env_body_length(self.settings)
+        return {
+            "min_chars": current.min_chars,
+            "max_chars": current.max_chars,
+            "env_min_chars": env.min_chars,
+            "env_max_chars": env.max_chars,
+            "is_custom": self._body_length is not None,
+            "updated_at": str(row["updated_at"]) if row is not None else None,
+            "updated_by": str(row["updated_by"] or "") if row is not None else None,
+            "floor": MIN_BODY_CHARS_FLOOR,
+            "ceiling": MAX_BODY_CHARS_CEILING,
+            "min_gap": MIN_BODY_LENGTH_GAP,
+        }
+
+    @synchronized
+    def update_body_length(self, min_chars: object, max_chars: object, actor: str | None = None) -> dict[str, object]:
+        """Persist the length range for every following generation of this owner."""
+        normalized = normalize_body_length(min_chars, max_chars)
+        self.store.write(BODY_LENGTH_SETTING_KEY, normalized.serialize(), actor)
+        self._apply_stored_body_length()
+        return self.body_length_card()
+
+    @synchronized
+    def reset_body_length(self, actor: str | None = None) -> dict[str, object]:
+        """Drop the owner's range and fall back to `POST_BODY_MIN_CHARS`/`POST_BODY_MAX_CHARS`."""
+        _ = actor
+        self.store.delete(BODY_LENGTH_SETTING_KEY)
+        self._apply_stored_body_length()
+        return self.body_length_card()
 
     # --- Generation providers selected by the moderator -------------------
 
@@ -739,6 +864,9 @@ class EditorialSettings:
         never rewrites what has already been published.
         """
         plan = validate_plan_payload(payload)
+        if self._plan_check is not None:
+            # Before the write: a refusal leaves the plan in force as it was.
+            self._plan_check(plan, self._topic_plan, actor)
         self.store.write(TOPIC_PLAN_SETTING_KEY, serialize_plan(plan), actor)
         self._apply_stored_topic_plan()
         return self.topic_plan()
@@ -754,3 +882,104 @@ class EditorialSettings:
         self.store.delete(TOPIC_PLAN_SETTING_KEY)
         self._apply_stored_topic_plan()
         return self.topic_plan()
+
+    # --- The feeds of the owner's day, listed by the administrator ---------
+
+    def _apply_stored_source_feeds(self) -> None:
+        """Restore the owner's own feeds after a restart.
+
+        A row that cannot be read is no list, logged and shown on the card: the
+        day still has to be prepared, and it reads `RSS_URLS` meanwhile.
+        """
+        stored = read_stored_source_feeds(self.store.read(SOURCE_FEEDS_SETTING_KEY))
+        self._source_feeds = stored.feeds
+        self._source_feeds_error = stored.error
+        if stored.error:
+            logger.warning("stored source feeds not applied, RSS_URLS is in force: %s", stored.error)
+
+    @property
+    def source_feeds(self) -> tuple[str, ...]:
+        """The owner's own feeds, as the administrator listed them; empty when none."""
+        return self._source_feeds
+
+    @property
+    def day_feeds(self) -> list[str]:
+        """The feeds this owner's day reads: their own list, else `RSS_URLS`.
+
+        Read by `AINewsService.ingest_from_sources` for the owner of the
+        material -- the scheduler's day, «Собрать черновик дня» and
+        `/ops/ingest` alike -- so an owner with a list of their own never asks
+        the shared feeds (step DS-0b.1, decision R-D41).
+        """
+        return list(self._source_feeds or self.settings.rss_urls)
+
+    def source_feeds_card(self) -> dict[str, object]:
+        """What the owner's day is made of: their feeds, who listed them, and the top-up.
+
+        `RSS_URLS` is the operator's configuration: the card says how many
+        feeds it holds, never the addresses.
+        """
+        row = self.store.row(SOURCE_FEEDS_SETTING_KEY)
+        return {
+            "feeds": list(self._source_feeds),
+            "is_custom": bool(self._source_feeds),
+            "shared_feeds_count": len(self.settings.rss_urls),
+            "updated_at": str(row["updated_at"]) if row is not None else None,
+            "updated_by": (str(row["updated_by"]) if row is not None and row["updated_by"] else None),
+            "max_feeds": MAX_SOURCE_FEEDS,
+            "max_url_chars": MAX_FEED_URL_CHARS,
+            # Why the stored list is not the one in force, or `None`.
+            "feeds_error": self._source_feeds_error,
+            # Whether a short day borrows other AI material (step DS-0b.2), and
+            # whether that is the administrator's choice or the owner's default.
+            "ai_top_up": self._ai_top_up,
+            "ai_top_up_is_custom": self.store.row(AI_TOP_UP_SETTING_KEY) is not None,
+        }
+
+    @synchronized
+    def update_source_feeds(self, feeds: object, *, actor: str | None = None) -> dict[str, object]:
+        """Replace the owner's feeds; an empty list takes them back to `RSS_URLS`.
+
+        Checked as text and stored, nothing fetched (`validate_source_feeds`).
+        An empty list removes the row rather than storing `[]`: no feeds at all
+        would read the offline demo corpus outside production, and a list of
+        none is not what anybody means by emptying the field.
+        """
+        cleaned = validate_source_feeds(feeds)
+        if cleaned:
+            self.store.write(SOURCE_FEEDS_SETTING_KEY, serialize_source_feeds(cleaned), actor)
+        else:
+            self.store.delete(SOURCE_FEEDS_SETTING_KEY)
+        self._apply_stored_source_feeds()
+        return self.source_feeds_card()
+
+    # --- The top-up of a short day with AI material, switched by the administrator
+
+    def _apply_stored_ai_top_up(self) -> None:
+        """Restore whether a short day of this owner borrows other AI material.
+
+        Anything but the two words it writes reads as the owner's default, for
+        the reason an unreadable automation switch does: the day still has to
+        be prepared.
+        """
+        stored = self.store.read(AI_TOP_UP_SETTING_KEY)
+        if stored not in ("true", "false"):
+            self._ai_top_up = self._default_ai_top_up
+            return
+        self._ai_top_up = stored == "true"
+
+    @property
+    def ai_top_up(self) -> bool:
+        """Whether a short day of this owner is topped up with other AI material."""
+        return self._ai_top_up
+
+    @synchronized
+    def update_ai_top_up(self, enabled: bool, *, actor: str | None = None) -> dict[str, object]:
+        """Switch the top-up of this owner's short days on or off (step DS-0b.2).
+
+        Takes effect at the owner's next generation -- the day, «Собрать
+        черновик дня», a regeneration -- when `apply_to` tells the generator.
+        """
+        self.store.write(AI_TOP_UP_SETTING_KEY, "true" if enabled else "false", actor)
+        self._apply_stored_ai_top_up()
+        return self.source_feeds_card()

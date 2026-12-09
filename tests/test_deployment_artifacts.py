@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -373,6 +374,11 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
         "put dist/frontend/en/privacy/index.html en/privacy/index.html",
         "put dist/frontend/privacy/index.html privacy/index.html",
         "put dist/frontend/business/index.html business/index.html",
+        # The page the crawler's User-Agent names (Discovery v2, step DS-2.3b).
+        "-mkdir en/bot",
+        "-mkdir bot",
+        "put dist/frontend/en/bot/index.html en/bot/index.html",
+        "put dist/frontend/bot/index.html bot/index.html",
     ):
         assert line in workflow, line
     # The form follows the service alone (`GET /api/public/landing`): no flag
@@ -384,6 +390,8 @@ def test_deploy_parameterizes_and_verifies_frontend_site_url() -> None:
         '"$FRONTEND_URL/en/business/"',
         '"$FRONTEND_URL/privacy/"',
         '"$FRONTEND_URL/en/privacy/"',
+        '"$FRONTEND_URL/bot/"',
+        '"$FRONTEND_URL/en/bot/"',
         '"$FRONTEND_URL/landing.js"',
         '"$FRONTEND_URL/og-business.png"',
         '"$FRONTEND_URL/llms.txt"',
@@ -586,6 +594,8 @@ def test_smoke_login_probe_expects_what_production_actually_answers(service) -> 
 
     script = _deploy_script("smoke-test.sh")
     assert '"$bare_post_status" != "403"' in script
+    assert "The origin rule did not run" in script
+    assert "APP_ENV" in script
     assert "Origin: $FRONTEND_URL" in script
     assert "Sec-Fetch-Site: same-origin" in script
 
@@ -777,6 +787,63 @@ def test_the_act_commands_pasted_as_they_are_compare_nothing(tmp_path: Path, mon
         assert "baseline: " not in captured.err, line
 
 
+def test_the_disk_measurement_only_reads_and_runs_on_the_current_schema(tmp_path: Path) -> None:
+    """The block of §11.3 is pasted on the production VM: its shell lines only
+    measure and list, and its python part runs as it is against a database of
+    the current schema without changing a byte of it."""
+
+    import hashlib
+    import sqlite3
+    from datetime import datetime, timezone
+
+    from app.db import Database
+
+    guide = (ROOT / "docs" / "deployment" / "deployment-guide.ru.md").read_text(encoding="utf-8")
+    # §11.3 alone: up to the next heading, §11.4 (the search file) has a block of its own.
+    section = guide[guide.index("### 11.3 "):guide.index("### 11.4 ")]
+    (block,) = re.findall(r"```bash\n(.*?)```", section, re.S)
+    shell, _, rest = block.partition(" <<'PY'\n")
+    script, _, tail = rest.partition("\nPY\n")
+    assert script and tail == ""
+    assert ">" not in shell
+    for line in shell.splitlines():
+        for command in line.split("#")[0].split("|"):
+            words = command.split()
+            words = words[1:] if words[:1] == ["sudo"] else words
+            assert words and words[0] in {"cd", "df", "du", "ls", "grep", "python3"}, line
+    assert "?mode=ro" in script
+    assert re.search(r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|VACUUM|REPLACE)\b", script, re.I) is None
+
+    vm = tmp_path / "opt-signal-desk"
+    path = vm / "data" / "service.sqlite3"
+    database = Database(str(path))
+    database.init_schema()
+    database.conn.close()
+    conn = sqlite3.connect(path)
+    conn.executemany(
+        "INSERT INTO post_images(sha256, media_type, bytes, created_at) VALUES(?, 'image/png', zeroblob(?), ?)",
+        [
+            ("old", 3 * 2**20, "2026-01-05 06:00:00"),
+            ("new", 2**20, datetime.now(timezone.utc).replace(tzinfo=None).isoformat()),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    result = subprocess.run(
+        [sys.executable, "-", "data/service.sqlite3"],
+        input=script, cwd=vm, capture_output=True, text=True, timeout=60, check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "covers: 2, 4.0 MiB, 2.00 MiB each",
+        "covers, 30 days: 1, 1.0 MiB, 1.00 MiB each",
+    ]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+
+
 def test_backups_are_compact_verified_and_kept_by_age() -> None:
     script = (ROOT / "deploy" / "backup-backend.sh").read_text(encoding="utf-8")
     deploy = (ROOT / "deploy" / "deploy-backend.sh").read_text(encoding="utf-8")
@@ -810,6 +877,59 @@ def test_the_image_and_ci_install_from_the_hashed_lock() -> None:
     for requirement in declared:
         name = re.split(r"[<>=!~\[ ]", requirement, 1)[0].lower()
         assert name in pinned, f"{name} declared in pyproject but absent from requirements.lock"
+
+
+def test_ci_installs_the_test_tools_from_the_hashed_dev_lock() -> None:
+    """An unpinned `pip install .[dev]` let a new httpx2 release (2.16.0,
+    2026-10-22) fail a test on `main` with no change in the repository, and
+    the production deploy waits on a green CI. The test tools come from the
+    hashed export of `uv.lock` with the `dev` extra; its runtime pins must be
+    exactly those of `requirements.lock`, or the second install in CI would
+    move a runtime package away from what the image runs."""
+
+    import tomllib
+
+    def blocks(text: str) -> dict[str, str]:
+        found: dict[str, str] = {}
+        name = ""
+        for line in text.splitlines():
+            # `# via` annotations name the dependents, which differ between the two exports.
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line.startswith(" "):
+                name = line.split("==")[0].lower()
+                found[name] = ""
+            found[name] += line.strip()
+        return found
+
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "--require-hashes -r requirements-dev.lock" in workflow
+    assert "pip install --no-deps ." in workflow
+    assert ".[dev]" not in workflow
+
+    runtime = blocks((ROOT / "requirements.lock").read_text(encoding="utf-8"))
+    dev = blocks((ROOT / "requirements-dev.lock").read_text(encoding="utf-8"))
+    for name, block in runtime.items():
+        assert dev.get(name) == block, f"{name} differs between requirements.lock and requirements-dev.lock"
+
+    resolved = {package["name"]: package["version"] for package in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]}
+    for name, block in dev.items():
+        assert block.split()[0] == f"{name}=={resolved.get(name)}", f"{name} in requirements-dev.lock is not the uv.lock version"
+    declared = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]["dev"]
+    for requirement in declared:
+        name = re.split(r"[<>=!~\[ ]", requirement, 1)[0].lower()
+        assert name in dev, f"{name} declared in the dev extra but absent from requirements-dev.lock"
+
+
+def test_the_image_smoke_checks_the_extraction_stack() -> None:
+    """Discovery v2 parses XML and HTML from the open web. CI prints the expat
+    the image really carries -- defusedxml refuses entity expansion, not
+    expat's own bugs (docs/discovery/stage2/plan.md, R13) -- and the
+    extraction stack must import in the image, not only in a developer's venv."""
+
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "pyexpat.EXPAT_VERSION" in workflow
+    assert "import pyexpat, resource, trafilatura, defusedxml.ElementTree" in workflow
 
 
 def test_the_operator_cli_ships_in_the_image() -> None:
@@ -928,3 +1048,176 @@ def test_production_documents_run_the_operator_cli_with_the_production_compose_f
         assert PRODUCTION_OPERATOR_COMMAND in text, name
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert PRODUCTION_OPERATOR_COMMAND in readme
+
+
+def test_the_deploy_runner_stays_on_ubuntu_24_04_and_repairs_the_ssh_key() -> None:
+    """ubuntu-latest moves to Ubuntu 26.04 on 2026-10-19. The deploy of
+    2026-10-16 failed before that, on the key: GitHub stores a secret without
+    its final newline, OpenSSH said ``error in libcrypto``, and the smoke test
+    then parsed the empty body of a refused connection as JSON."""
+
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "runs-on: ubuntu-latest" not in deploy
+    assert "runs-on: ubuntu-latest" not in ci
+    assert deploy.count("runs-on: ubuntu-24.04") == 1
+    assert ci.count("runs-on: ubuntu-24.04") == 3
+    assert "scripts/normalize_ssh_material.py" in deploy
+    assert "printf '%s' \"$YC_SSH_PRIVATE_KEY\"" not in deploy
+    assert "YC_SSH_KEY_PASSPHRASE" in deploy
+    assert "steps.backend.outcome != 'skipped'" in deploy
+    assert "vars.PRODUCTION_SMOKE_EXPECT_CONTENT || 'false'" in deploy
+
+    smoke = (ROOT / "deploy" / "smoke-test.sh").read_text(encoding="utf-8")
+    assert '"$API_BASE_URL/healthz" | python' not in smoke
+    assert "--retry-connrefused" in smoke
+    assert "did not answer" in smoke
+
+
+def test_ssh_material_repairs_the_forms_a_github_secret_stores(tmp_path: Path) -> None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from normalize_ssh_material import normalize_ssh_material
+
+    pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nABC\n-----END OPENSSH PRIVATE KEY-----\n"
+    assert normalize_ssh_material(pem[:-1]) == pem
+    assert normalize_ssh_material(pem.replace("\n", "\r\n")) == pem
+    assert normalize_ssh_material(pem.strip("\n").replace("\n", "\\n")) == pem
+    assert normalize_ssh_material('"' + pem.strip("\n") + '"') == pem
+    assert normalize_ssh_material("\ufeff" + pem) == pem
+
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not available")
+    key_file = tmp_path / "id_ed25519"
+    subprocess.run(
+        [ssh_keygen, "-t", "ed25519", "-N", "", "-q", "-f", str(key_file)],
+        check=True,
+    )
+    original = key_file.read_bytes()
+    stored = original.replace(b"\n", b"\r\n").removesuffix(b"\r\n")
+    env = os.environ.copy()
+    env["YC_SSH_PRIVATE_KEY"] = stored.decode("ascii")
+    env["YC_SSH_KNOWN_HOSTS"] = "vm.example ssh-ed25519 AAAAtest\r\n"
+    env["REG_RU_SSH_KNOWN_HOSTS"] = "sftp.example ssh-ed25519 BBBBtest"
+    out_key = tmp_path / "yc_deploy"
+    out_hosts = tmp_path / "known_hosts"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "normalize_ssh_material.py"),
+            "--private-key",
+            str(out_key),
+            "--known-hosts",
+            str(out_hosts),
+        ],
+        check=False,
+        capture_output=True,
+        env=env,
+    )
+    assert out_key.read_bytes() == original
+    hosts = out_hosts.read_bytes()
+    assert b"\r" not in hosts
+    assert hosts == b"vm.example ssh-ed25519 AAAAtest\nsftp.example ssh-ed25519 BBBBtest\n"
+    # OpenSSH on Windows rejects the POSIX 0600 this writer sets, before it
+    # reads the key. The runner is Linux, where that mode is what ssh-keygen
+    # requires; there the load has to succeed.
+    if result.returncode != 0 and os.name == "nt" and b"bad permissions" in result.stderr:
+        return
+    assert result.returncode == 0, result.stderr
+    loaded = subprocess.run(
+        [ssh_keygen, "-y", "-P", "", "-f", str(out_key)],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert loaded.stdout.startswith(b"ssh-ed25519 ")
+
+
+def test_an_encrypted_deploy_key_is_named_and_unlocked_only_with_its_passphrase(
+    tmp_path: Path,
+) -> None:
+    """OpenSSH reports a truncated body and a real passphrase with the same
+    sentence. The deploy of 2026-10-16 19:58 hit that sentence after the
+    newline repair. The cipher name in the key is what tells them apart."""
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from normalize_ssh_material import normalize_ssh_material, private_key_protection
+
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not available")
+    encrypted = tmp_path / "encrypted"
+    subprocess.run(
+        [ssh_keygen, "-t", "ed25519", "-N", "desk-pass", "-q", "-f", str(encrypted)],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    plain = tmp_path / "plain"
+    subprocess.run(
+        [ssh_keygen, "-t", "ed25519", "-N", "", "-q", "-f", str(plain)],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    encrypted_text = encrypted.read_text(encoding="ascii")
+    plain_text = plain.read_text(encoding="ascii")
+    assert private_key_protection(encrypted_text) == "encrypted"
+    assert private_key_protection(plain_text) == "unencrypted"
+
+    lines = plain_text.strip().splitlines()
+    one_line = f"{lines[0]} {' '.join(lines[1:-1])} {lines[-1]}"
+    assert normalize_ssh_material(one_line) == normalize_ssh_material(plain_text)
+
+    public = subprocess.run(
+        [ssh_keygen, "-y", "-P", "desk-pass", "-f", str(encrypted)],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+
+    def run(passphrase: str | None) -> subprocess.CompletedProcess[bytes]:
+        env = os.environ.copy()
+        env["YC_SSH_PRIVATE_KEY"] = encrypted_text
+        env["YC_SSH_KNOWN_HOSTS"] = "vm.example ssh-ed25519 AAAAtest"
+        env.pop("YC_SSH_KEY_PASSPHRASE", None)
+        env.pop("REG_RU_SSH_KNOWN_HOSTS", None)
+        if passphrase is not None:
+            env["YC_SSH_KEY_PASSPHRASE"] = passphrase
+        out_key = tmp_path / ("yc_deploy" if passphrase else "yc_deploy_locked")
+        return subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "normalize_ssh_material.py"),
+                "--private-key",
+                str(out_key),
+                "--known-hosts",
+                str(tmp_path / ("hosts" if passphrase else "hosts_locked")),
+            ],
+            check=False,
+            capture_output=True,
+            env=env,
+        )
+
+    refused = run(None)
+    assert refused.returncode != 0
+    assert b"encrypted" in refused.stderr
+    assert b"BEGIN" not in refused.stderr
+    assert b"desk-pass" not in refused.stderr
+
+    # OpenSSH on Windows rejects the POSIX 0600 this writer sets, before it
+    # reads the key. Classifying the key does not need that read; unlocking it
+    # does, and that is what the Linux runner does.
+    if os.name == "nt":
+        return
+    unlocked = run("desk-pass")
+    assert unlocked.returncode == 0, unlocked.stderr
+    loaded = subprocess.run(
+        [ssh_keygen, "-y", "-P", "", "-f", str(tmp_path / "yc_deploy")],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert loaded.stdout == public.stdout
+    wrong = run("not-the-passphrase")
+    assert wrong.returncode != 0
+    assert b"did not unlock" in wrong.stderr
+    assert b"not-the-passphrase" not in wrong.stderr

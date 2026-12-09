@@ -38,9 +38,10 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
+from app.ai_disclosure import ai_disclosure_ru
 from app.calendar_logic import week_key_for_date
 from app.config import Settings
-from app.content_generation import LLM_TEXT_PROVIDERS, generated_by_label
+from app.content_generation import LLM_TEXT_PROVIDERS
 from app.db import Database, synchronized
 from app.job_progress import STAGES_SURFACE_ADAPT, JobRegistry, job_progress
 from app.material import (
@@ -53,6 +54,7 @@ from app.material import (
     parse_editorial_review,
     row_metadata,
 )
+from app.policy_marks import copy_marks
 from app.security_audit import (
     EVENT_SURFACE_CHECKED,
     EVENT_SURFACE_DELETED,
@@ -1086,21 +1088,42 @@ class SurfaceService:
                 )
                 public_url = showcase or self.public_post_url(post_date, entity_key)
 
+        image_absolute_url = self.absolute_image_url(image_url)
+        links = source_links if isinstance(source_links, list) else []
         return SurfacePayload(
             entity_kind=entity_kind,
             entity_key=entity_key,
             title=title,
             body=body or "",
             image_url=image_url,
-            image_absolute_url=self.absolute_image_url(image_url),
-            source_links=source_links if isinstance(source_links, list) else [],
+            image_absolute_url=image_absolute_url,
+            source_links=links,
             public_url=public_url,
             link_label=link_label,
+            # The footnotes on organisations from the registers, by what this
+            # copy's own text names (`app/policy_marks.py`, decision R-D46): a
+            # messenger its text, Dzen its headline and text -- a source's
+            # headline or address never counts (decision 21). Read from the
+            # text at hand on every build: whatever version names an
+            # organisation is marked, with the moderator's own wording of the
+            # article's footnotes when the version names what the article does.
+            policy_marks=copy_marks(
+                body,
+                language="ru",
+                metadata=metadata if isinstance(metadata, dict) else {},
+                article=str(entity["body_ru"] or ""),
+                title=None if for_messenger else title,
+            ),
             topic=str(metadata.get("topic") or ""),
             topic_label=str(metadata.get("topic_label") or ""),
-            credit=generated_by_label(
+            # The last line of every copy says a model prepared it, never which
+            # one (`app/ai_disclosure.py`). A cover counts only when the surface
+            # can fetch it: without an address the message goes out without
+            # the picture, and must not call one the work of AI.
+            credit=ai_disclosure_ru(
                 str(metadata.get("content_provider") or ""),
                 str(metadata.get("image_provider") or ""),
+                has_cover=bool(image_absolute_url),
             ),
             published_at=str(
                 (published["created_at"] if published is not None else None)
@@ -1194,11 +1217,20 @@ class SurfaceService:
         # The owner of the material pays for its adaptation and it runs under
         # their preset, whoever pressed «Адаптировать» -- and a spent month stops
         # it here, before the call, with the message landing on the job.
-        with self.owner_generation(self.owner_of_material(entity_kind, entity_key)), \
-                self._adapt_call, job_progress(
-            self.jobs, "surface_adapt", f"{entity_kind}/{entity_key}/{surface_id}",
-            STAGES_SURFACE_ADAPT, provider=str(self.generator.resolve_content_provider()),
-            rounds=int(self.settings.messenger_editorial_review_max_rounds),
+        # Lock first, owner second: `owner_generation` writes the owner's
+        # settings into the shared generator, which serves whoever holds the
+        # lock -- entered while still waiting for it, it would re-point a
+        # generation running for somebody else. The job comes last: the
+        # provider it shows is read from the generator, which names this
+        # owner's only once their settings are in it.
+        with (
+            self._adapt_call,
+            self.owner_generation(self.owner_of_material(entity_kind, entity_key)),
+            job_progress(
+                self.jobs, "surface_adapt", f"{entity_kind}/{entity_key}/{surface_id}",
+                STAGES_SURFACE_ADAPT, provider=str(self.generator.resolve_content_provider()),
+                rounds=int(self.settings.messenger_editorial_review_max_rounds),
+            ),
         ):
             self.generator.drain_prompt_logs()
             adapted = self.generator.adapt_for_surface(
@@ -1409,11 +1441,6 @@ class SurfaceService:
                 raise ValueError(
                     "editorial review is disabled: set EDITORIAL_REVIEW_ENABLED=true to run extra cycles"
                 )
-            provider = self.generator.resolve_review_provider()
-            if provider not in LLM_TEXT_PROVIDERS:
-                raise ValueError(
-                    f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
-                )
             entity = self._entity_row(entity_kind, entity_key)
             if entity is None:
                 raise ValueError("material not found")
@@ -1425,9 +1452,19 @@ class SurfaceService:
         # (`_prompt_logs`, `last_editorial_review`), and the adaptation worker
         # thread uses the same instance. Without the lock a manual review could
         # drain the worker's prompt logs into this material's metadata. And the
-        # same owner: extra editorial cycles are paid calls, billed to whoever
-        # owns the material rather than to whoever asked for them.
-        with self.owner_generation(self.owner_of_material(entity_kind, entity_key)), self._adapt_call:
+        # same owner, entered inside the lock as there: extra editorial cycles
+        # are paid calls, billed to whoever owns the material rather than to
+        # whoever asked for them, and run under that owner's settings.
+        with self._adapt_call, self.owner_generation(self.owner_of_material(entity_kind, entity_key)):
+            # Whether there is an editor is the owner's provider, and only from
+            # here on does the shared generator name it: before the lock it held
+            # whoever ran last. The offline provider has no critic -- the loop
+            # would hand the text back untouched, read as a review that passed.
+            provider = self.generator.resolve_review_provider()
+            if provider not in LLM_TEXT_PROVIDERS:
+                raise ValueError(
+                    f"editorial review needs a DeepSeek or GigaChat provider; current is '{provider}'"
+                )
             self.generator.drain_prompt_logs()
             reviewed = self.generator.run_messenger_editorial_review(
                 body,
@@ -1815,9 +1852,13 @@ class SurfaceService:
             # the old message cannot be removed by the bot; the new one still
             # goes out -- that is what the moderator asked for -- and the
             # publication says so, so someone removes the old one by hand.
+            # Not for a text over the surface's limit: `publish` refuses it
+            # before the network, and taking the old message down first left
+            # the channel with neither version and the row without its
+            # message. The old one stays; the refusal is the surface's own.
             warning = ""
             previous = self._previous_receipt(record)
-            if previous is not None:
+            if previous is not None and not rendered.over_budget:
                 try:
                     publisher.retract(previous)
                 except SurfaceError as exc:

@@ -61,7 +61,7 @@ MODERATOR_TOKEN=change-me-token
 SCHEDULER_ENABLED=false
 SOURCE_PROVIDER=local
 DAILY_TOPICS=["llm_and_agents","ai_in_business","ai_in_development","robotics_and_hardware","ai_regulation_and_security"]
-TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt","агент","промпт","нейросет","языков"],"ai_in_business":["startup","funding","enterprise","рынок","бизнес","productivity","стартап","внедрен","корпоратив"],"ai_in_development":["open source","framework","model release","api","benchmark","sdk","фреймворк","релиз","открыт","разработк"],"robotics_and_hardware":["robot","drone","chip","npu","gpu","edge ai","робот","роботов","дрон","чип","железо","нейроморф"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk","регулирован","этик","безопасност","конфиденциальн","риск"]}
+TOPIC_KEYWORDS={"llm_and_agents":["llm","agent","copilot","gpt","claude","prompt","агент","агенты","агентов","ии-агент*","ai-агент*","агентн*","промпт*","нейросет*","языков* модел*"],"ai_in_business":["startup","funding","enterprise","productivity","рынок","рынк*","бизнес","бизнеса","бизнесу","бизнесе","стартап*","внедрен*","корпоративн*"],"ai_in_development":["open source","open-source","framework","model release","api","benchmark","sdk","фреймворк*","релиз*","открытый код","открытым кодом","открытого кода","разработчик*"],"robotics_and_hardware":["robot*","drone","chip","npu","gpu","edge ai","робот*","дрон","дроны","дронов","чип","чипы","чипов","железо","нейроморф*"],"ai_regulation_and_security":["safety","regulation","compliance","ethics","privacy","risk","регулирован*","этика","этики","этике","безопасност*","конфиденциальн*","риск*"]}
 RSS_URLS=[]
 GNEWS_API_KEY=
 SQLITE_PATH=data/service.sqlite3
@@ -106,7 +106,7 @@ Important:
 - Source behavior follows the exact `SOURCE_PROVIDER=auto` rule above; content/image `auto` behavior depends on their credentials.
 - `CONTENT_PROVIDER=auto` prefers DeepSeek, then GigaChat, then local fallback.
 - `IMAGE_PROVIDER=auto` selects Alice AI ART when both `YANDEX_ART_API_KEY` and `YANDEX_ART_FOLDER_ID` exist; external generation failures are not replaced by a local placeholder.
-- The published `body_ru` is enforced to 900–1400 characters. Sources are rendered as a numbered list whose article titles link to their permalinks; the first three are visible immediately, the rest stay collapsed under «Ещё N источников».
+- The published `body_ru` stays within the length range it was written to: the owner's (Release control → «Объём статьи»), a one-off range of «Сгенерировать сейчас», else `POST_BODY_MIN_CHARS`–`POST_BODY_MAX_CHARS`, 900–1400 by default (`openspec/changes/post-body-length-range-v1`). Sources are rendered as a numbered list whose article titles link to their permalinks; the first three are visible immediately, the rest stay collapsed under «Ещё N источников».
 - Model Markdown artifacts are removed before persistence; the web UI safely renders paragraphs and short subheadings without exposing `**`, `__`, `#`, or backticks.
 - Required Alice AI ART flow is `body_ru -> dedicated DeepSeek/GigaChat image-prompt call -> compact final positive prompt to 500 characters -> Alice AI ART`. The implementation performs that second call over the complete article; provider smoke tests should capture both text calls and the prompt supplied to Alice AI ART. The local prompt is only for the offline image provider.
 - Real publication in local mode means: draft approved and published, then visible through `GET /feed` and on the local web site.
@@ -131,7 +131,7 @@ and chat retry without verification when Python lacks Минцифры НУЦ. P
 `python -m scripts.check_sources` for a check that matches the app.
 
 ```bash
-curl -sS https://gigachat.devices.sberbank.ru/api/v1/chat/completions \
+curl -sS https://api.giga.chat/v1/chat/completions \
   -H "Authorization: Bearer <GIGACHAT_ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"model":"GigaChat-2-Max","messages":[{"role":"user","content":"Return exactly: OK-GIGACHAT"}],"temperature":0}'
@@ -176,7 +176,7 @@ The default local profile (`SOURCE_PROVIDER=local` or `auto` with empty RSS/GNew
 After `POST /ops/ingest` → approve → `POST /ops/publish-approved` (or a scheduler tick after approve), the public feed should show:
 - a Russian headline of the form `<day's topic>: <fact or question>` (first line of `body_ru`), without the meta phrase `Тема дня:` and without `RSS item from ...`; the rubric is named exactly once in that line -- `ИИ в городской среде: Технологии: ИИ в городской среде` is a headline defect;
 - an analytical `body_ru` built from current article titles and RSS/GNews descriptions, laid out as blocks separated by blank lines -- a headline line, a lead paragraph, 2-4 blocks each opening with its own subheading line ending in a colon, and a `Что это значит для индустрии:` block followed by the verdict -- not a wall of text and not a numbered list of feed URLs;
-- a publication meta line like `2026-09-06 · 08:30 · RU · ИИ: Local/Local` -- date, publication time, the locale currently shown, and a credit matching the selected providers;
+- a publication meta line like `2026-09-06 · 08:30 · RU` -- date, publication time and the locale currently shown, with no network names; with the offline providers (both `local`) the card has no AI disclosure line, while a model's text or cover ends the card with one after its sources (`ai-content-disclosure-v1`);
 - a numbered `Статьи-источники` block with unique article-title hyperlinks to current permalinks, not visible raw URLs and not repeated sources; the first three links are visible immediately, the rest stay collapsed under «Ещё N источников» until expanded;
 - a visible cover image (an inline SVG for the offline image provider), served from `/api/images/<id>`.
 
@@ -472,8 +472,10 @@ curl -sS "$BASE_URL/api/moderation/providers" -H "X-Moderator-Token: $MODERATOR_
 curl -sS -X POST "$BASE_URL/api/moderation/providers"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"content_provider":"deepseek","image_provider":"yandexart"}'
 ```
 
-5. Generate and publish a draft: the public post and digest cards carry the
-   `ИИ: DeepSeek/Alice AI ART` credit in their subtitle.
+5. Generate and publish a draft: the public post and digest cards end with
+   «Текст и обложка подготовлены с помощью ИИ и могут содержать неточности»
+   after their sources, and the console's draft card names the networks
+   (`DeepSeek/Alice AI ART`).
 
 The selection is stored in the `runtime_settings` table and survives a restart.
 It takes precedence over `CONTENT_PROVIDER`/`IMAGE_PROVIDER` from `.env`, and
@@ -559,8 +561,9 @@ system:configuration, …», mark `runtime_settings.topic_plan_moderators_seeded
 curl -sS -X POST "$BASE_URL/api/moderation/$DRAFT_ID/review"   -H "X-Moderator-Token: $MODERATOR_TOKEN" -H "Content-Type: application/json"   -d '{"rounds":3}'
 ```
 
-5. Open the draft's prompt log: `editorial_review` entries appear with their round
-   numbers, plus `editorial_fact_check` when the editor doubts the sourcing.
+5. Open the draft's prompt log: every round carries `editorial_review` and
+   `editorial_fact_check` with its number, plus `editorial_revision` when the author
+   rewrote the text; the review panel lists the same rounds under «Цепочка проверки».
 
 The cycles run over the stored text and check it against the sources it was written
 from: the source list and the cover stay as they are. A changed Russian text pulls the
@@ -584,8 +587,9 @@ Everything in 7.9 asks the machine to try again. This card is the other half: th
 moderator already knows what is wrong and says so.
 
 1. Open **Editorial desk**, select a draft, and scroll to the `Правки черновика` card.
-   Five fields are prefilled from the draft: the Russian body, the English body, a
-   recommendation for the text, a recommendation for the cover, and the image prompt.
+   The fields are prefilled from the draft: the Russian body, the English body, each
+   followed by its footnote field, a recommendation for the text, a recommendation for the
+   cover, and the image prompt.
    The prompt field shows *your* override, not the model's prompt -- see the gallery
    below for what the model actually sent.
 2. Edit any of them. `Сохранить правки` is inactive until a field, a checkbox or the
@@ -674,7 +678,7 @@ Only a cover from *this* post's history can be chosen: the id is looked up in
 belonging to another post answers `404`, exactly as an id that exists nowhere does.
 
 The chosen cover's prompt, prompt source and provider are copied onto the post, because
-they describe the cover in force and the provider feeds the public `generated_by` byline.
+they describe the cover in force and the provider feeds `generated_by` and the AI disclosure.
 Any `image_generation_error`, `image_fallback` and `image_inherited_from` are cleared,
 and `image_selected_at` / `image_selected_by` are written -- a cover a human picked is not
 a fallback. The switch appears in the decision history as `select_image`.
@@ -784,7 +788,8 @@ stored value and returns to `RU_RATIO`/`EN_RATIO` from `.env`.
 The 1-99 band mirrors the `.env` bounds, where both ratios are strictly between 0 and 1:
 a post here is bilingual by definition and neither language can be switched off.
 
-Selection takes the best `round(ITEMS_PER_POST * share)` Russian items by `quality_score`
+Selection takes the first `round(ITEMS_PER_POST * share)` Russian items in the order of
+relevance -- the model's ranking, then the topic keywords (`source-relevance-order-v1`) --
 and fills the rest with English ones. When one language runs short the post is still
 completed to `ITEMS_PER_POST` from the other, and the reason -- requested versus
 available per language -- lands in `metadata_json.quota_fallback_reason` and in the daily
@@ -975,8 +980,8 @@ Notes:
 
 - The loop never fails a generation. An unreachable provider, an unreadable
   verdict and an empty revision all end it and keep the text that entered it; the
-  reason lands in `metadata_json.editorial_review_error` and the panel reports
-  that no review ran.
+  reason lands in `metadata_json.editorial_review_error` and the panel shows
+  «Сбой проверки» with it (`structured-answers-v1`).
 - An empty **decision history** on a new draft is not a failed review: the auto
   cycle writes its protocol to `metadata_json` and the prompt log, not to
   `moderation_events`. If the text network returned no body, the offline
@@ -990,10 +995,10 @@ Notes:
   `empty completion (finish_reason=length, reasoning_tokens=…)` without the
   chain-of-thought text. To turn reasoning off, set `disabled` in fine-tuning.
 - `EDITORIAL_REVIEW_MAX_ROUNDS=0` disables the loop entirely. It is the kill
-  switch when generation gets too slow: each round costs 1-2 extra model calls
-  and generation is synchronous.
-- `EDITORIAL_FACT_CHECK_ENABLED` turns on a separate fact-checking pass. It runs
-  on the first round only, and only when the editor raised a `grounding` issue.
+  switch when generation gets too slow: each round costs 2-3 extra model calls
+  (editor, fact-checker, revision) and generation is synchronous.
+- `EDITORIAL_FACT_CHECK_ENABLED` turns on the fact-checker, which reads every
+  version the editor reads (`openspec/changes/editorial-chain-handoff-v1`).
   It verifies claims **against the supplied sources**: there is no external
   verification in this service, so a plausible error copied faithfully from a
   source will not be caught. Doubts the model raises from its own knowledge
