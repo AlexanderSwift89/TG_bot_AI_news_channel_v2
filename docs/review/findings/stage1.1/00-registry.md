@@ -360,7 +360,8 @@
 репозиторной части; из волны 5 сделаны 5.1, 5.2–5.3, 5.6 (транспорт: `build_app` — composition root),
 5.4/5.6 (сервис: `EditorialSettings`, `CoverStore`, `DraftStore`, `DigestDesk`, `DraftDesk`, `SitePublisher`), 5.5 (часть:
 `PeriodicJob` + метки в `/readyz`), 5.7 (N-16 целиком), 5.8 (N-17), 5.11 F1–F4 + F3b + F6 + F7,
-5.12 (ярус 2). Журнал — `docs/review/refactoring-log-stage1.1.md`.
+5.12 (ярус 2). Журнал — `docs/review/refactoring-log-stage1.1.md`; из волны 6 — 6.4
+(README ≤ 200 строк RU, прежний — `docs/readme-archive-en.md`, 2026-12-09).
 
 1. 5.2 `app/queries/{public,desk,digests}.py` — SELECT из роутеров и десков — L по ≤ M — `Registry: N-24`
 2. 5.10 Промпты: снапшот → константы → `app/prompts/` — M — `Registry: R-50`. Частично (2026-10-11,
@@ -370,7 +371,7 @@
 3. 5.11 F10 ES-модули по областям → строгая CSP (Metrika — инлайн) — L — `Registry: N-33`
 4. 5.12 Ярус 3 (`regenerate*`, `review` под учётной записью) — S — по решению владельца — `Registry: N-12`
 5. 6.1–6.2 OpenSpec: `spec-consolidation-v1`, архивация — L — `Registry: N-35, N-36, N-37`
-6. 6.4 `CHANGELOG.md`; README ≤ 200 строк RU — после решения владельца по языку — M — `Registry: N-38`
+6. 6.4 `CHANGELOG.md`; README ≤ 200 строк RU — после решения владельца по языку — M — `Registry: N-38` — **выполнено 2026-12-09**: README на русском (190 строк), прежний перенесён в `docs/readme-archive-en.md`, запись в CHANGELOG; продуктовые разделы («Дальнейшие шаги», «Деплой — почему», «Куда дальше») расширены; две версии — `README.md` (RU) и `README.en.md` (EN), секция «In English» удалена (решение 19)
 
 Пункт покидает очередь коммитом со строкой `Registry:`. **Владелец:** учение по восстановлению (3.1),
 M-01…M-10, escrow секретов, корень НУЦ в `app/certs/` и `TLS_INSECURE_RETRY=false`, слияние ветки.
