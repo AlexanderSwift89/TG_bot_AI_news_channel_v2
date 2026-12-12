@@ -38,7 +38,7 @@ dependencies = [
   # copy of the database, so `app/surface_secrets.py` seals them with AES-GCM.
   # There is no AEAD in the standard library, and hand-rolling one is the worse
   # trade: this is the single dependency that buys it.
-  "cryptography>=50,<51",
+  "cryptography>=50,<52",
   # Discovery v2 reads articles from the open web and needs their main text and
   # date (docs/discovery/stage2/plan.md, step 2.4). Only `trafilatura.extract` is
   # used, on a string our own fetcher decoded: never its downloader (20 MB
